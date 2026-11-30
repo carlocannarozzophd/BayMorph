@@ -40,7 +40,10 @@ median is not exactly its level, is fitted together with the galaxy as the
     per pixel.
 
 The default prior of `background_level`, −50 to 50, is not scaled to your
-image: choose a range of a few times the noise scale. The
+image: choose a range of a few times the noise scale. A prior under a name
+not shown above is refused, and so is a gradient prior with `model:
+constant` that differs from the default, because the fit would not use it.
+The
 [Sky and Background](../models/BACKGROUND.md) page defines both models.
 
 ### Is the sky tilted?

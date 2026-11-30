@@ -308,7 +308,12 @@ The background priors are declared under `fit.background.priors`:
 | `fit.background.priors.background_gradient_y` | uniform −0.1 to 0.1 per pixel, used by `plane` |
 
 A `sky` prior under `fit.priors.<model>` is rejected: the residual background
-belongs to `fit.background`.
+belongs to `fit.background`. `fit.background` accepts only `model` and
+`priors`, both as mappings. A prior under `fit.background.priors` that the
+background model does not read, such as a misspelt `background_level`, is
+rejected with the parameters of the model, and so is a gradient prior with
+`constant` that differs from the default: every resolved configuration
+carries the default gradient priors, which `constant` does not use.
 
 ## `diagnostics`
 

@@ -27,6 +27,14 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A prior under `fit.background.priors` that the background model does not
+  read, such as a misspelt `background_level`, `sky`, or a gradient prior
+  with the `constant` model, was accepted and had no effect: the fit kept
+  the default prior of `background_level`, or fitted no gradient. It is now
+  refused with the parameters of the model; a gradient prior equal to the
+  default, which every resolved configuration carries, is still accepted.
+  An unknown entry of `fit.background`, such as `prior`, is refused too, and
+  so is a `fit.background` or `fit.background.priors` that is not a mapping.
 * BayMorph depends on scikit-image, which Photutils 3.0, the newest
   Photutils for Python 3.11, needs to deblend sources. Before, on Python
   3.11 without scikit-image, the preparation of an image stopped with an

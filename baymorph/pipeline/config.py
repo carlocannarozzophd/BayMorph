@@ -768,6 +768,25 @@ def validate_config(config: dict[str, Any]) -> None:
 
         resolve_fast_settings(fit_config["fast"])
 
+    # An unknown entry of fit.background, such as a misspelt 'priors', would be
+    # ignored silently; it is refused instead, and so is a section or a block
+    # of priors that is not a mapping.
+    if "background" in fit_config:
+        _background_priors(fit_config["background"])
+
+        allowed_background_keys = {"model", "priors"}
+
+        unknown_background_keys = sorted(
+            set(fit_config["background"]) - allowed_background_keys
+        )
+
+        if unknown_background_keys:
+            raise ValueError(
+                "Unsupported configuration entries in section 'fit.background': "
+                f"{unknown_background_keys}. Available entries: "
+                f"{sorted(allowed_background_keys)}."
+            )
+
     background_config = fit_config.get("background", {})
 
     if "model" in background_config:
@@ -1017,6 +1036,115 @@ def validate_prior_names(model_name: str, priors: Mapping[str, Any]) -> None:
     raise ValueError(message + ".")
 
 
+def _background_priors(background_config: Any) -> Mapping[str, Any]:
+    """Return the priors of a fit.background section, refusing a non-mapping."""
+    if not isinstance(background_config, Mapping):
+        raise TypeError("fit.background must be a mapping.")
+
+    priors = background_config.get("priors", {})
+
+    if not isinstance(priors, Mapping):
+        raise TypeError("fit.background.priors must be a mapping.")
+
+    return priors
+
+
+def validate_background_prior_names(background_config: Mapping[str, Any]) -> None:
+    """Refuse background priors declared under names that the model does not read.
+
+    The residual background samples the parameters of ``fit.background.model``:
+    ``background_level`` for ``constant``, and also ``background_gradient_x``
+    and ``background_gradient_y`` for ``plane``. A prior under any other name,
+    such as a misspelt ``background_level``, would have no effect, and the
+    parameter it was meant for would keep its default prior. So would a
+    gradient prior with the ``constant`` model.
+
+    Parameters
+    ----------
+    background_config : mapping
+        The ``fit.background`` section, with or without the defaults merged in.
+        Without a ``model``, the default model applies.
+
+    Raises
+    ------
+    TypeError
+        If the section or its priors are not a mapping.
+    ValueError
+        If a name is not a parameter of any background model, if a gradient
+        prior that differs from the default is declared with the ``constant``
+        model, or if a parameter of the model has no prior. The message names
+        each such prior or parameter and, for a name that no background model
+        reads, the parameters of the model.
+    """
+    from baymorph.observation.background import (
+        BACKGROUND_PARAMETER_NAMES,
+        background_parameter_names,
+    )
+
+    priors = _background_priors(background_config)
+    defaults = DEFAULT_CONFIG["fit"]["background"]
+    model = str(background_config.get("model", defaults["model"])).strip().lower()
+    parameter_names = background_parameter_names(model)
+    known = {name for names in BACKGROUND_PARAMETER_NAMES.values() for name in names}
+
+    unknown = []
+    other_model_parameters = []
+
+    for key, prior in priors.items():
+        name = str(key)
+
+        if name not in known:
+            unknown.append(name)
+        # Every resolved configuration carries the default gradient priors,
+        # whatever the model, so only a declared prior that differs from them
+        # can be told apart. A declaration identical to the default is not
+        # used, just like the default.
+        elif name not in parameter_names and not (
+            isinstance(prior, Mapping) and dict(prior) == defaults["priors"].get(name)
+        ):
+            other_model_parameters.append(name)
+
+    def no_effect(names: list[str]) -> str:
+        declared = " and ".join(f"fit.background.priors.{name}" for name in names)
+        noun = "parameter" if len(names) == 1 else "parameters"
+
+        return (
+            f"{declared} would have no effect: the {model!r} background model "
+            f"has no {noun} {' and '.join(names)}."
+        )
+
+    messages = []
+
+    if unknown:
+        message = (
+            f"{no_effect(sorted(unknown))} Its parameters are "
+            f"{', '.join(parameter_names)}."
+        )
+
+        if "sky" in unknown:
+            message += " The residual background level is background_level."
+
+        messages.append(message)
+
+    if other_model_parameters:
+        messages.append(
+            f"{no_effect(sorted(other_model_parameters))} Set "
+            "fit.background.model to 'plane' to fit a gradient."
+        )
+
+    if messages:
+        raise ValueError(" ".join(messages))
+
+    declared_names = {str(name) for name in priors}
+    missing = [name for name in parameter_names if name not in declared_names]
+
+    if missing:
+        raise ValueError(
+            f"Missing prior configuration for the background model {model!r}: "
+            f"{', '.join(missing)}."
+        )
+
+
 def validate_fit_priors(config: dict[str, Any]) -> None:
     """Validate that every sampled morphology parameter has a typed prior.
 
@@ -1028,6 +1156,11 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
     when the model has a default prior for every component parameter that it
     would serve, because those defaults take precedence and it would have no
     effect.
+
+    When the configuration has a ``fit.background`` section, its priors are
+    checked too: a prior that the background model does not read is refused,
+    and every parameter of the model needs one (see
+    :func:`validate_background_prior_names`).
     """
     from baymorph.models import get_model
     from baymorph.models.validated_domains import validated_domain
@@ -1112,6 +1245,9 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
             raise ValueError(
                 f"Missing prior configuration for model " f"{model_name!r}: {names}."
             )
+
+    if "background" in fit_config:
+        validate_background_prior_names(fit_config["background"])
 
 
 def resolve_likelihood_config(likelihood: Any) -> Any:
