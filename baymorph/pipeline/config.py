@@ -5,10 +5,12 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from copy import deepcopy
+from datetime import date, time
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 
 from baymorph.core.correlated_noise import (
@@ -123,6 +125,45 @@ PSF_CONSTRUCTION_KEYS = (
     "support_half_size",
 )
 """Entries of ``psf.empirical.construction``; any other is refused."""
+
+TOP_LEVEL_SECTIONS = (
+    "object",
+    "data",
+    "outputs",
+    "preparation",
+    "psf",
+    "fit",
+    "diagnostics",
+    "simulation",
+)
+"""Top-level sections of a single-observation configuration; any other is
+refused."""
+
+CLOSED_SECTION_KEYS = {
+    "object": ("name",),
+    "outputs": ("root", "overwrite"),
+    "data.cutout": (
+        "mode",
+        "size",
+        "initial_factor",
+        "min_size",
+        "max_size",
+        "sky_margin",
+    ),
+    "preparation": ("background", "noise", "masking", "detection"),
+    "preparation.background": ("box_size", "filter_size"),
+    "preparation.detection": ("n_sigma", "n_levels", "n_pixels"),
+    "psf": ("type", "gaussian", "empirical"),
+    "psf.gaussian": ("fwhm",),
+    "psf.empirical": ("candidate_selection", "construction"),
+    "fit.comparison": ("enabled", "metric"),
+}
+"""Entries of further sections, by dotted path; any other entry is refused.
+
+The sections ``data``, ``fit``, ``fit.background``, ``preparation.masking``,
+``preparation.noise`` and the two sections under ``psf.empirical`` are closed
+by their own checks.
+"""
 
 
 DEFAULT_CONFIG = {
@@ -546,7 +587,12 @@ def validate_config(config: dict[str, Any]) -> None:
     Raises
     ------
     ValueError
-        If a required top-level section or required entry is missing.
+        If a required top-level section or required entry is missing, if a
+        top-level section or an entry of a closed section is unknown, if
+        ``outputs.overwrite`` is not a boolean, or if a number is not finite.
+    TypeError
+        If a closed section is not a mapping, or if the configuration holds a
+        non-string key, a date or a set.
     """
     missing = [key for key in REQUIRED_TOP_LEVEL_KEYS if key not in config]
 
@@ -933,6 +979,114 @@ def validate_config(config: dict[str, Any]) -> None:
             raise ValueError(
                 "Config preparation.masking.negative_threshold_sigma must be "
                 "finite and positive."
+            )
+
+    _refuse_unknown_entries(config)
+
+    overwrite = config["outputs"].get("overwrite", False)
+
+    # bool() would read the string 'false' as true.
+    if not isinstance(overwrite, bool):
+        raise ValueError(
+            f"Config outputs.overwrite must be true or false, not {overwrite!r}."
+        )
+
+    _refuse_unrecordable_values(config, "")
+
+
+def _refuse_unrecordable_values(value: Any, path: str) -> None:
+    """Refuse a value of a YAML file that the provenance of a fit cannot record.
+
+    The completion marker of a fit and the signature of its checkpoint hash
+    the whole configuration. A YAML file can hold a date, a set, a
+    non-finite number or a non-string key, which they cannot hash, so the run
+    would stop only after the sampling; these are refused here, before any
+    work, with the key path. ``null`` stays legal. A Python object passed in
+    a dictionary configuration, such as a native sampler option, is not
+    judged here: the fit checks that it can record the configuration before
+    it samples.
+    """
+    where = path or "the top level"
+
+    if isinstance(value, np.generic):
+        value = value.item()
+
+    if isinstance(value, Real) and not isinstance(value, Integral):
+        if not math.isfinite(float(value)):
+            raise ValueError(
+                f"Config entry '{where}' is {value!r}, which is not finite: "
+                "every number of a configuration must be finite. Omit the "
+                "entry to keep its default, such as the unlimited default of "
+                "a native sampler option, or declare a finite value."
+            )
+
+        return
+
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError(
+                    f"Config entry '{where}' has the key {key!r} of type "
+                    f"{type(key).__name__}: every key of a configuration "
+                    "must be a string; quote it in YAML."
+                )
+
+            _refuse_unrecordable_values(item, f"{path}.{key}" if path else key)
+
+        return
+
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _refuse_unrecordable_values(item, f"{where}[{index}]")
+
+        return
+
+    if isinstance(value, (date, time, set, frozenset)):
+        raise TypeError(
+            f"Config entry '{where}' holds a {type(value).__name__} value, "
+            f"{value!r}, which BayMorph cannot record in the provenance of a "
+            "fit. Quote it in YAML to keep it as a string."
+        )
+
+
+def _refuse_unknown_entries(config: Mapping[str, Any]) -> None:
+    """Refuse an unknown top-level section or entry of a closed section.
+
+    An unknown entry would be merged beside the defaults and ignored, so a
+    misspelt setting, such as ``preparation.detection.nsigma``, would leave
+    the default in force; it is refused instead, with the accepted entries.
+    """
+    unknown_sections = sorted(set(config) - set(TOP_LEVEL_SECTIONS), key=str)
+
+    if unknown_sections:
+        raise ValueError(
+            f"Unsupported top-level configuration sections: {unknown_sections}. "
+            f"Available sections: {sorted(TOP_LEVEL_SECTIONS)}."
+        )
+
+    for section, known in CLOSED_SECTION_KEYS.items():
+        entries: Any = config
+        absent = False
+
+        for key in section.split("."):
+            if not isinstance(entries, Mapping) or key not in entries:
+                absent = True
+                break
+
+            entries = entries[key]
+
+        if absent:
+            continue
+
+        if not isinstance(entries, Mapping):
+            raise TypeError(f"Config section '{section}' must be a mapping.")
+
+        unknown = sorted(set(entries) - set(known), key=str)
+
+        if unknown:
+            raise ValueError(
+                f"Unsupported configuration entries in section '{section}': "
+                f"{unknown}. Available entries: {sorted(known)}."
             )
 
 

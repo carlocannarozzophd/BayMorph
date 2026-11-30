@@ -44,6 +44,16 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* An unknown top-level section, or an unknown entry of `object`,
+  `outputs`, `data.cutout`, `preparation` and its subsections, `psf`,
+  `psf.gaussian`, `psf.empirical` or `fit.comparison`, is now rejected with
+  the accepted names. Before, a misspelt key such as
+  `preparation.detection.nsigma` was ignored and its default used.
+  `outputs.overwrite` accepts only `true` or `false`: a quoted `"false"`
+  used to turn the overwrite on.
+* A configuration holding an unquoted date, a set, `.inf`, `.nan` or a
+  non-string key is rejected with its key path before any work. Before, the
+  fit sampled to the end and then failed to write its completion marker.
 * A prior under `fit.background.priors` that the background model does not
   read, such as a misspelt `background_level`, `sky`, or a gradient prior
   with the `constant` model, was accepted and had no effect: the fit kept

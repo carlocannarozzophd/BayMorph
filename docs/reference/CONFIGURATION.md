@@ -8,11 +8,25 @@ observations is described in
 [Several Observations](../guide/MULTI_OBSERVATION.md).
 
 Three keys are required: `object.name`, `data.image_path` and `outputs.root`.
-Unknown entries in the `data` and `fit` sections, and in
-`psf.empirical.candidate_selection` and `psf.empirical.construction`, are
-rejected. An unknown top-level
-section is not read: a `sampler` block written at the top level, for
-instance, is ignored, and the default backend is used.
+The top-level sections are `object`, `data`, `outputs`, `preparation`, `psf`,
+`fit`, `diagnostics` and `simulation`; any other section is rejected, so a
+`sampler` block written at the top level, or a misspelt `fitt`, stops the run
+with the accepted sections. The same holds for an unknown entry of `object`,
+`data`, `data.cutout`, `outputs`, `preparation` and each of its subsections,
+`psf`, `psf.gaussian`, `psf.empirical` and its two subsections, `fit`,
+`fit.comparison` and `fit.background`: a misspelt key would otherwise leave
+its default in force. The rule does not cover the other sections, such as
+`diagnostics` and `simulation`, nor the native sampler options of
+`fit.sampler.init` and `fit.sampler.run`, which BayMorph passes unchanged to
+the sampler.
+
+The completion marker of a fit records a digest of the whole configuration,
+so every key must be a string and every number finite, anywhere in the file:
+an unquoted date such as `2024-05-01`, a set, `.inf`, `.nan` or a key such as
+`1:` is rejected with its key path before any work. Quote a date to keep it
+as a string, and omit a native sampler option whose default is unlimited,
+such as the Nautilus `timeout`, instead of writing `.inf`. `null` stays
+accepted.
 
 ## What a change invalidates
 
@@ -64,7 +78,7 @@ replaced by `data.mask_path`.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `outputs.root` | path | required | Root of the run directories. A relative path, here and in `data.image_path`, is read from the working directory; when the configuration file lives in a `configs/` directory, it is read from the parent of `configs/`, the project directory. |
-| `outputs.overwrite` | boolean | `false` | Allow the products of an existing run to be rebuilt. With `false`, completed preparation and PSF products are reused and a completed fit raises `FileExistsError`. |
+| `outputs.overwrite` | boolean | `false` | Allow the products of an existing run to be rebuilt. With `false`, completed preparation and PSF products are reused and a completed fit raises `FileExistsError`. Only `true` or `false` is accepted: a quoted `"false"` is rejected. A signed sampler checkpoint is not removed; see [The Runner](../guide/RUNNER.md#running-again). |
 
 ## `preparation`
 
@@ -82,8 +96,8 @@ replaced by `data.mask_path`.
 
 `preparation.detection.npixels` (now `n_pixels`), a top-level `masking`
 section, a `method` under `preparation.background` or
-`preparation.noise`, and any other entry under `preparation.masking` or
-`preparation.noise` are rejected.
+`preparation.noise`, and any other entry of `preparation` or of its
+subsections are rejected.
 
 ## `psf`
 
