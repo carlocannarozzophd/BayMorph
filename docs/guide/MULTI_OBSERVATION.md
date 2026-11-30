@@ -117,6 +117,11 @@ fit:
       # ...one entry for every parameter
 ```
 
+The `outputs` section is required: the joint fit writes its products and
+its completion marker under `outputs.root`, in the folder
+`outputs.analysis_name`, and a joint configuration without it is refused
+before any image is prepared.
+
 To make a parameter hierarchical, write `coupling: hierarchical` with one
 `prior`, the prior of each image's value. For `coupling: wavelength`, also
 give each image its wavelength:

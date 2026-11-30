@@ -151,13 +151,36 @@ def run_multi_observation_inference_from_config(
 
 def run_multi_observation_fit_from_config(
     config: str | Path | Mapping[str, Any],
+    *,
+    require_outputs: bool = True,
 ) -> MultiObservationFitProducts:
     """Run a joint multi-observation analysis and build fit products.
 
     Pre-fit blank-sky cross-observation noise diagnostics are evaluated
     before sampling and stored in the canonical inference diagnostics.
+
+    Parameters
+    ----------
+    config : str, pathlib.Path, or mapping
+        Joint configuration, or the path of its YAML file.
+    require_outputs : bool, default=True
+        Require a valid ``outputs`` mapping before any work, so that the
+        products of the fit are saved with their completion marker. With
+        ``False`` a configuration without ``outputs`` is fitted in memory
+        only: the products are returned and nothing is written.
     """
     raw_config, base_dir = _load_multi_observation_config(config)
+
+    if require_outputs:
+        try:
+            multi_observation_paths(raw_config)
+        except ValueError as exc:
+            raise ValueError(
+                f"{exc} Without it the joint fit would sample and save nothing. "
+                "Declare outputs.root and outputs.analysis_name, or call "
+                "run_multi_observation_fit_from_config with require_outputs=False "
+                "to keep the result in memory only."
+            ) from exc
 
     fit_config = raw_config["fit"]
     model_name = fit_config["models"][0]

@@ -31,6 +31,7 @@ from baymorph.pipeline.multi_observation_config import (
 from baymorph.pipeline.multi_observation_fit import (
     run_multi_observation_fit_from_config,
 )
+from baymorph.pipeline.multi_observation_outputs import multi_observation_paths
 from baymorph.pipeline.psf_candidate_screen import (
     PointSourceScreenChangeError,
     PointSourceScreenError,
@@ -848,6 +849,11 @@ class BayMorphRunner:
         """
         if not self.is_multi_observation and "simulation" in self.config:
             self.simulate()
+
+        if self.is_multi_observation:
+            # A joint analysis without outputs would prepare, sample and save
+            # nothing: refuse it before any work.
+            multi_observation_paths(self.config)
 
         self.prepare_image()
 

@@ -722,7 +722,8 @@ def test_multi_observation_fit_builds_joint_and_observation_products(
     result = (
         multi_observation_fit
         .run_multi_observation_fit_from_config(
-            _config()
+            _config(),
+            require_outputs=False,
         )
     )
 

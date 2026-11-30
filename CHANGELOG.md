@@ -48,6 +48,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A joint configuration without an `outputs` section is refused before
+  any image is prepared. Before, `baymorph run` prepared the images and ran
+  the whole joint sampling, then saved nothing. Fitting in memory only
+  needs `require_outputs=False` in `run_multi_observation_fit_from_config`.
 * The checkpoint signature of a joint fit now covers the physical prior of
   each hierarchical or wavelength-coupled parameter, its correlation prior
   and the wavelength of each image. Before, a joint fit interrupted and run

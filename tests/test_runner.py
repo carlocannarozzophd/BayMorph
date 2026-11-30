@@ -639,6 +639,10 @@ def _multi_observation_runner_config():
                 "config_path": "r.yaml",
             },
         },
+        "outputs": {
+            "root": "runs",
+            "analysis_name": "joint",
+        },
         "fit": {
             "models": [
                 "single_sersic",
