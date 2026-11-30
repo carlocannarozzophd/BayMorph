@@ -35,6 +35,14 @@ and the project follows Semantic Versioning in spirit.
   default, which every resolved configuration carries, is still accepted.
   An unknown entry of `fit.background`, such as `prior`, is refused too, and
   so is a `fit.background` or `fit.background.priors` that is not a mapping.
+* `weighted_credible_interval` and `calibration_from_inference_result` now
+  use the weighted quantile of the posterior summaries, so for one posterior
+  they report the same median and credible intervals as
+  `PosteriorSamples.summary()`. Before, they interpolated the plain
+  cumulative weights, which placed the median and the interval bounds
+  slightly lower, by about half the spacing between neighbouring samples
+  with equal weights. The rule is documented in `weighted_quantile` and in
+  the Results guide.
 * BayMorph depends on scikit-image, which Photutils 3.0, the newest
   Photutils for Python 3.11, needs to deblend sources. Before, on Python
   3.11 without scikit-image, the preparation of an image stopped with an

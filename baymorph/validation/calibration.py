@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from baymorph.results import InferenceResult
+from baymorph.stats import weighted_quantile
 from baymorph.validation.metrics import (
     interval_contains_truth,
     weighted_credible_interval,
@@ -98,17 +99,10 @@ def calibration_from_inference_result(
             np.sum(weights * samples)
         )
 
-        order = np.argsort(samples)
-        ordered_samples = samples[order]
-        ordered_weights = weights[order]
-        cumulative = np.cumsum(ordered_weights)
-
-        posterior_median = float(
-            np.interp(
-                0.5,
-                cumulative,
-                ordered_samples,
-            )
+        posterior_median = weighted_quantile(
+            samples,
+            0.5,
+            weights,
         )
 
         parameters[name] = ParameterCalibration(

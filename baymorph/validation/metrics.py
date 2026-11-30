@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from baymorph.stats import weighted_quantile
+
 
 def parameter_bias(estimate: float, truth: float) -> float:
     """Return signed parameter bias, ``estimate - truth``."""
@@ -113,6 +115,11 @@ def weighted_credible_interval(
 ) -> tuple[float, float]:
     """Return an equal-tailed weighted posterior credible interval.
 
+    The bounds are the weighted quantiles at the levels
+    ``(1 - probability) / 2`` and ``1 - (1 - probability) / 2``, computed with
+    :func:`baymorph.stats.weighted_quantile`, the rule of the posterior
+    summaries.
+
     Parameters
     ----------
     samples : numpy.ndarray
@@ -122,27 +129,27 @@ def weighted_credible_interval(
     probability : float
         Central posterior probability contained by the interval.
     """
-    samples, weights = _normalized_weighted_samples(samples, weights)
+    samples, _ = _normalized_weighted_samples(samples, weights)
 
     if not np.isfinite(probability) or not 0.0 < probability < 1.0:
         raise ValueError("Credible probability must lie strictly between zero and one.")
 
-    order = np.argsort(samples)
-    ordered_samples = samples[order]
-    ordered_weights = weights[order]
-    cumulative = np.cumsum(ordered_weights)
-
+    # weighted_quantile normalizes the weights itself, so it receives the
+    # validated weights of the caller rather than the normalized copy: a second
+    # normalization can change the last bit and move the bounds away from the
+    # same quantiles computed directly.
+    weights = np.asarray(weights, dtype=float)
     tail = 0.5 * (1.0 - probability)
 
-    lower = np.interp(
+    lower = weighted_quantile(
+        samples,
         tail,
-        cumulative,
-        ordered_samples,
+        weights,
     )
-    upper = np.interp(
+    upper = weighted_quantile(
+        samples,
         1.0 - tail,
-        cumulative,
-        ordered_samples,
+        weights,
     )
 
     return float(lower), float(upper)

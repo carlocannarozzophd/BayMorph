@@ -23,6 +23,11 @@ the marginal posterior, the usual 68 percent credible interval. On the
 example image, whose galaxy has a true effective radius of 15 px, the fit
 gives `re` = 15.01 (+0.21/−0.21) px.
 
+The quantiles place each sample at the middle of its weight in the
+cumulative distribution and interpolate linearly between samples (with equal
+weights, this is the Hazen rule of `numpy.quantile`). The validation helpers
+of `baymorph.validation` use the same rule.
+
 A table of every parameter:
 
 ```python

@@ -261,6 +261,19 @@ def weighted_quantile(
         If the value and weight arrays have different shapes, if the quantile
         lies outside ``[0, 1]``, if any weight is negative, or if the total
         weight is not positive.
+
+    Notes
+    -----
+    The weights are normalized by their sum and the samples are sorted. Each
+    sample is placed at the middle of its own weight in the cumulative
+    distribution: the ``i``-th smallest sample sits at the level
+    ``F_i - w_i / 2``, where ``w_i`` is its normalized weight and ``F_i`` is
+    the cumulative weight up to and including it. The quantile is the linear
+    interpolation (:func:`numpy.interp`) between these points, padded with the
+    points ``(0, smallest sample)`` and ``(1, largest sample)``. Below the
+    level of the smallest sample the result is therefore the smallest sample,
+    and above the level of the largest sample it is the largest. With equal
+    weights this is the ``"hazen"`` method of :func:`numpy.quantile`.
     """
     values = np.asarray(values, dtype=float)
     weights = np.asarray(weights, dtype=float)

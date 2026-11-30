@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import numpy as np
 import pytest
 
@@ -58,6 +60,29 @@ def test_weighted_credible_interval():
 
     assert lower == pytest.approx(0.16, abs=2.0e-4)
     assert upper == pytest.approx(0.84, abs=2.0e-4)
+
+
+def test_weighted_credible_interval_matches_weighted_quantile():
+    """The bounds are the weighted quantiles of the posterior summaries.
+
+    With unequal weights, the interval of probability ``p`` is the pair of
+    ``weighted_quantile`` values at the levels ``(1 - p) / 2`` and
+    ``1 - (1 - p) / 2``, computed from the same samples and weights, exactly.
+    """
+    from baymorph.stats import weighted_quantile
+    from baymorph.validation.metrics import weighted_credible_interval
+
+    rng = np.random.default_rng(20261134)
+    samples = rng.normal(loc=1.0, scale=2.0, size=300)
+    weights = rng.lognormal(mean=0.0, sigma=1.0, size=300)
+
+    for probability in (0.68, 0.95):
+        expected = (
+            weighted_quantile(samples, (1.0 - probability) / 2.0, weights),
+            weighted_quantile(samples, 1.0 - (1.0 - probability) / 2.0, weights),
+        )
+
+        assert weighted_credible_interval(samples, weights, probability) == expected
 
 
 def test_weighted_posterior_metrics_reject_invalid_weights():
