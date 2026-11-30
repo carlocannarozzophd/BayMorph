@@ -48,6 +48,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A Dynesty fit stopped by `maxiter`, `maxcall`, `logl_max` or, in
+  dynamic mode, `maxbatch` before reaching its convergence target now stops
+  with an error and saves no result, as a Nautilus fit already did.
 * The radial-profile figure no longer hides annuli whose median is zero
   or negative, which made the outskirts of a correct fit look brighter than
   the model.

@@ -293,6 +293,18 @@ def test_dynesty_generic_accepts_sampling_options(
                 ),
             )
 
+            # State of a converged run: the live points hold a negligible
+            # part of the evidence, delta ln Z ~ exp(-50) < dlogz.
+            self.it = 2
+            self.nlive = 2
+            self.live_logl = np.array(
+                [-1.0, -0.5]
+            )
+            self.saved_run = {
+                "logvol": [-50.0],
+                "logz": [0.0],
+            }
+
         def run_nested(
             self,
             **kwargs,

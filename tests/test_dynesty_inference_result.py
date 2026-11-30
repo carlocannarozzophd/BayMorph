@@ -200,7 +200,8 @@ def test_dynesty_dynamic_returns_canonical_inference_result():
         run_kwargs={
             "nlive_init": 20,
             "nlive_batch": 20,
-            "maxbatch": 1,
+            "n_effective": 100,
+            "maxbatch": 20,
             "dlogz_init": 5.0,
             "print_progress": False,
         },

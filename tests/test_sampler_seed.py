@@ -129,6 +129,11 @@ def fake_dynesty(monkeypatch):
             captured["class"] = type(self).__name__
             captured["init"] = kwargs
             self.results = _fake_dynesty_results()
+            # State of a converged run: delta ln Z ~ exp(-50) < dlogz.
+            self.it = 2
+            self.nlive = 2
+            self.live_logl = np.array([-1.0, -0.5])
+            self.saved_run = {"logvol": [-50.0], "logz": [0.0]}
 
         def run_nested(self, **kwargs):
             captured["run"] = kwargs

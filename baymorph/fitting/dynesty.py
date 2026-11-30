@@ -17,6 +17,178 @@ from baymorph.results import (
 )
 
 
+class DynestyIncompleteRunError(RuntimeError):
+    """Report a Dynesty run that has not reached its requested target."""
+
+    status = "INCOMPLETE"
+    reason_code = "DYNESTY_INCOMPLETE"
+
+    def __init__(
+        self,
+        *,
+        mode: str,
+        reason: str,
+    ) -> None:
+        self.mode = mode
+        self.reason = reason
+
+        super().__init__(
+            f"Dynesty {mode} run status is INCOMPLETE: {reason}. "
+            "No posterior or evidence result was created."
+        )
+
+
+def _static_stop_reason(
+    sampler,
+    run_config,
+) -> str | None:
+    """Return why a static run stopped short of its target, or None.
+
+    The target of a static run is the remaining-evidence criterion
+    ``delta ln Z < dlogz``. It is evaluated at the last dead point, as Dynesty
+    evaluates it, so a stop forced by ``maxiter``, ``maxcall`` or
+    ``logl_max`` is detected whichever of them ended the run. A run stopped on
+    a likelihood plateau is complete: its live points close the integral.
+    """
+    live_logl = np.asarray(
+        sampler.live_logl,
+        dtype=float,
+    )
+
+    if np.ptp(
+        live_logl
+    ) == 0.0:
+        return None
+
+    dead_points = int(
+        sampler.it
+    ) - 1
+
+    if dead_points < 1:
+        return (
+            "the run stopped before its first iteration, before the "
+            "remaining-evidence criterion was reached"
+        )
+
+    dlogz = run_config.get(
+        "dlogz"
+    )
+
+    if dlogz is None:
+        dlogz = (
+            1.0e-3
+            * (
+                sampler.nlive
+                - 1.0
+            )
+            + 0.01
+            if run_config.get(
+                "add_live",
+                True,
+            )
+            else 0.01
+        )
+
+    remaining = float(
+        np.logaddexp(
+            0.0,
+            np.max(
+                live_logl
+            )
+            + float(
+                sampler.saved_run["logvol"][
+                    dead_points - 1
+                ]
+            )
+            - float(
+                sampler.saved_run["logz"][
+                    dead_points - 1
+                ]
+            ),
+        )
+    )
+
+    # Dynesty stops at the first iteration below dlogz; the relative slack
+    # absorbs the rounding of the evidence that Dynesty recomputes at the end.
+    if remaining < float(
+        dlogz
+    ) * (
+        1.0
+        + 1.0e-6
+    ):
+        return None
+
+    return (
+        f"the run stopped after {dead_points} iterations with a remaining "
+        f"evidence delta ln Z = {remaining:.6g}, not below the requested "
+        f"dlogz = {float(dlogz):.6g} (stopped by maxiter, maxcall or "
+        "logl_max)"
+    )
+
+
+def _dynamic_stop_reason(
+    sampler,
+    run_config,
+) -> str | None:
+    """Return which limit ended a dynamic run before its stopping rule.
+
+    A dynamic run is complete when its stopping rule ends it. It stops short
+    when it exhausts ``maxbatch``, ``maxcall`` or ``maxiter`` first: Dynesty
+    then ends the run without evaluating the rule on the last batch.
+    """
+    reached = []
+
+    # Dynesty counts batches, calls and iterations (``it`` is one ahead).
+    for key, attribute, offset in (
+        (
+            "maxbatch",
+            "batch",
+            0,
+        ),
+        (
+            "maxcall",
+            "ncall",
+            0,
+        ),
+        (
+            "maxiter",
+            "it",
+            -1,
+        ),
+    ):
+        limit = run_config.get(
+            key
+        )
+
+        if limit is None:
+            continue
+
+        used = int(
+            getattr(
+                sampler,
+                attribute,
+            )
+        ) + offset
+
+        if used >= int(
+            limit
+        ):
+            reached.append(
+                f"{key} = {int(limit)}"
+            )
+
+    if not reached:
+        return None
+
+    return (
+        "the run reached "
+        + ", ".join(
+            reached
+        )
+        + " before its stopping rule was met"
+    )
+
+
 class DynestyFitter:
     """Fit a backend-neutral inference problem with Dynesty.
 
@@ -213,6 +385,16 @@ class DynestyFitter:
         InferenceResult
             Canonical backend-neutral BayMorph inference result.
 
+        Raises
+        ------
+        DynestyIncompleteRunError
+            If the run stopped before its convergence target: in static mode
+            when the remaining evidence ``delta ln Z`` at the stop is not
+            below ``dlogz`` (a stop forced by ``maxiter``, ``maxcall`` or
+            ``logl_max``), in dynamic mode when ``maxbatch``, ``maxcall`` or
+            ``maxiter`` ended the run before its stopping rule. No result is
+            returned, as for an incomplete Nautilus run.
+
         Notes
         -----
         BayMorph owns the likelihood, prior transform, and problem
@@ -373,6 +555,21 @@ class DynestyFitter:
             sampler.run_nested(
                 **runtime_run_config
             )
+
+            stop_reason = (
+                _static_stop_reason
+                if mode == "static"
+                else _dynamic_stop_reason
+            )(
+                sampler,
+                run_config,
+            )
+
+            if stop_reason is not None:
+                raise DynestyIncompleteRunError(
+                    mode=mode,
+                    reason=stop_reason,
+                )
 
             results = sampler.results
 
