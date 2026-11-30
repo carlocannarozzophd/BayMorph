@@ -16,7 +16,7 @@ from baymorph.fitting.parameters import Parameter
 from baymorph.models import get_model
 from baymorph.models.geometry import sky_parameter_names
 from baymorph.observation.background import background_parameter_names
-from baymorph.pipeline.config import load_config, resolve_config
+from baymorph.pipeline.config import DEFAULT_CONFIG, load_config, resolve_config
 from baymorph.pipeline.prior_config import _require_exact_keys, parse_prior_config
 
 
@@ -211,7 +211,15 @@ def multi_observation_background_model(config: Mapping[str, Any]) -> str:
 def _require_consistent_child_background(
     observation_fit: Mapping[str, Any], *, observation: str, background_model: str
 ) -> None:
-    """Reject a child configuration declaring a different background family."""
+    """Reject a child background that the joint fit would not use.
+
+    One joint problem has one background family, declared in the joint
+    ``fit.background`` section, and its background priors are declared under
+    ``fit.multi_observation.parameters``. A child that declares another family,
+    or a background prior that differs from the default (a resolved child
+    configuration carries the defaults), is refused: the joint fit would
+    ignore it silently.
+    """
     background = observation_fit.get("background")
 
     if background is None:
@@ -221,6 +229,36 @@ def _require_consistent_child_background(
         raise TypeError(
             f"Observation '{observation}' fit.background must be a mapping."
         )
+
+    child_priors = background.get("priors")
+
+    if child_priors is not None:
+        if not isinstance(child_priors, Mapping):
+            raise TypeError(
+                f"Observation '{observation}' fit.background.priors must be a "
+                "mapping."
+            )
+
+        default_priors = DEFAULT_CONFIG["fit"]["background"]["priors"]
+        ignored = sorted(
+            str(name)
+            for name, prior in child_priors.items()
+            if not (
+                isinstance(prior, Mapping)
+                and dict(prior) == default_priors.get(str(name))
+            )
+        )
+
+        if ignored:
+            declared = ", ".join(
+                f"fit.background.priors.{name}" for name in ignored
+            )
+            raise ValueError(
+                f"Observation '{observation}' declares {declared}, which a joint "
+                "fit does not read. Declare the background priors of a joint fit "
+                "under fit.multi_observation.parameters, with coupling "
+                "'independent' and one prior per observation."
+            )
 
     child_model = background.get("model")
 

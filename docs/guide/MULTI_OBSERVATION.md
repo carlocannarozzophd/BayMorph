@@ -21,7 +21,10 @@ For every parameter you choose a *coupling*:
 With `hierarchical` and `wavelength`, the images share information without
 being forced to agree: if they agree, the values are pulled together; if
 they do not, they stay apart. Each image's value keeps exactly the prior you
-declare. [Hierarchical Models](../theory/HIERARCHICAL_MODELS.md) explains
+declare. The priors of the residual background, too, are declared here, one
+per image: a `fit.background.priors` entry in an image's own configuration
+that differs from the default is refused, because the joint fit would not
+read it. [Hierarchical Models](../theory/HIERARCHICAL_MODELS.md) explains
 how.
 
 ## Sky coordinates

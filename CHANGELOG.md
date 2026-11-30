@@ -48,6 +48,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* In a joint fit, a background prior declared in an image's own
+  configuration, under `fit.background.priors`, was ignored without a word:
+  the joint fit reads its background priors from
+  `fit.multi_observation.parameters`. Such a prior is now refused, unless it
+  equals the default that every resolved configuration carries.
 * A joint configuration without an `outputs` section is refused before
   any image is prepared. Before, `baymorph run` prepared the images and ran
   the whole joint sampling, then saved nothing. Fitting in memory only
