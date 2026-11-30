@@ -22,12 +22,14 @@ PSF_SHIFT_RINGING_TOLERANCE = 1.0e-2
 Cubic-spline (``order=3``) sub-pixel shifting of an already valid (finite,
 non-negative, centred) PSF kernel can introduce small negative "ringing"
 values as a pure numerical artifact, not as evidence of an invalid input
-kernel. Measured worst-case negative-flux fractions after shifting a
-Gaussian kernel: about 1.1e-3 at Nyquist sampling (FWHM=2.0 px), about
-3.7e-3 at FWHM=1.5 px, rising sharply beyond that (about 0.13 at FWHM=1.2
-px). This tolerance comfortably passes any reasonably sampled empirical
-PSF while still rejecting near-pathological, undersampled kernels or
-excessive shifts.
+kernel. The fraction is not monotonic in the width of the kernel: for a
+point-sampled Gaussian kernel of 25 px shifted by half a pixel on both axes
+it is 0.13 at FWHM = 1.2 px, 3.7e-3 at 1.5 px, 1.1e-2 at 1.6 px, 1.3e-2 at
+1.7 px, 9.8e-3 at 1.8 px, 1.1e-3 at 2.0 px and 7e-7 at 2.5 px, so the
+tolerance rejects such a kernel at FWHM 1.6-1.7 px for some sub-pixel
+positions only. The shift is used only by PSFs that have no sub-pixel
+kernels and are not Gaussian: a Gaussian PSF places a point source by
+evaluating the shifted Gaussian exactly at the pixel centres.
 """
 
 
@@ -114,9 +116,17 @@ def render_shifted_psf(
     footprint. Flux falling outside the footprint is therefore lost rather
     than redistributed into the retained pixels.
 
+    A Gaussian PSF places the source by evaluating the Gaussian, centred at
+    the sub-pixel position, at the centres of the pixels of a
+    ``kernel_size`` kernel normalized to unit sum. This is the point-sampled
+    convention of :meth:`GaussianPSF.kernel`, with which extended components
+    are convolved, so a point source and a very compact component are drawn
+    alike; at a pixel centre the kernel equals ``GaussianPSF.kernel()``.
+
     Numerical approximation
     ------------------------
-    Sub-pixel positioning uses cubic-spline interpolation
+    For any other PSF without sub-pixel kernels, sub-pixel positioning uses
+    cubic-spline interpolation
     (:func:`scipy.ndimage.shift`, ``order=3``), which can introduce small
     negative "ringing" values even for an already valid input kernel. This
     is treated as a declared, bounded numerical approximation, not as
@@ -201,6 +211,18 @@ def render_shifted_psf(
             "(AD-046)."
         )
 
+    if isinstance(psf, GaussianPSF):
+        # A Gaussian centred at a sub-pixel offset is evaluated exactly at
+        # the pixel centres, instead of shifting the point-sampled kernel by
+        # spline interpolation.
+        shifted_kernel = _shifted_gaussian_kernel(
+            psf.sigma,
+            shift_x,
+            shift_y,
+            kernel_size,
+        ) * float(flux)
+        return _place_kernel(shifted_kernel, shape, anchor_x, anchor_y)
+
     kernel = normalized_psf_kernel(
         psf,
         kernel_size=kernel_size,
@@ -253,6 +275,56 @@ def render_shifted_psf(
     shifted_kernel *= float(flux)
 
     return _place_kernel(shifted_kernel, shape, anchor_x, anchor_y)
+
+
+def _shifted_gaussian_kernel(
+    sigma: float,
+    shift_x: float,
+    shift_y: float,
+    kernel_size: int,
+) -> FloatArray:
+    """Return a Gaussian kernel centred at a sub-pixel offset.
+
+    Parameters
+    ----------
+    sigma : float
+        Standard deviation of the circular Gaussian, in pixels.
+    shift_x, shift_y : float
+        Offset of the centre of the Gaussian from the centre of the kernel,
+        in pixels.
+    kernel_size : int
+        Side of the square kernel, a positive odd integer.
+
+    Returns
+    -------
+    ndarray
+        Kernel whose pixel ``[b, a]`` is the Gaussian evaluated at the centre
+        of the pixel at offset ``(a - h, b - h)`` from the centre of the
+        kernel, ``h = kernel_size // 2``, normalized to unit sum. With no
+        offset it equals ``GaussianPSF.kernel(kernel_size)`` bit for bit.
+    """
+    if (
+        not isinstance(kernel_size, (int, np.integer))
+        or kernel_size <= 0
+        or kernel_size % 2 == 0
+    ):
+        raise ValueError(
+            "Gaussian PSF kernel size must be a positive odd integer."
+        )
+
+    center = kernel_size // 2
+    y, x = np.mgrid[0:kernel_size, 0:kernel_size]
+
+    radius_squared = (
+        (x - center - float(shift_x)) ** 2
+        + (y - center - float(shift_y)) ** 2
+    )
+
+    kernel = np.exp(
+        -0.5 * radius_squared / float(sigma) ** 2
+    )
+
+    return kernel / kernel.sum()
 
 
 def _place_kernel(

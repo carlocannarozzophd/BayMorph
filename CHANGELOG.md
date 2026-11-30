@@ -61,6 +61,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A point source under a Gaussian PSF is now the Gaussian centred at its
+  position and evaluated at the pixel centres, the convention with which
+  the extended components are convolved. Before, it was placed by a spline
+  shift of the kernel, which failed at some sub-pixel positions for a FWHM
+  of 1.6-1.7 px and was off by up to a few per cent of the peak elsewhere.
 * A joint fit in the `detector` frame now stops, before sampling and
   before writing anything, when the centre the preparation measured in a
   cutout lies outside the priors of `x0` or `y0`, which are pixels of the
