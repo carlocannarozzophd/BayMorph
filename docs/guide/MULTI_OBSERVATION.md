@@ -45,6 +45,12 @@ The other parameters, such as `n` and `q`, keep their meaning. Every image
 needs a celestial WCS in its FITS header. Note that `position_angle` is not
 the astronomical position angle, which is measured from north through east.
 
+In the `detector` frame, `x0` and `y0` are pixels of each prepared cutout,
+as in a fit of one image, so their priors must be written in cutout pixels:
+the target position minus the cutout origin. Before sampling, the joint fit
+checks that the centre the preparation measured in each cutout lies within
+them, and stops otherwise, with the same priors read in whole-image pixels.
+
 ## Building the configuration
 
 A joint analysis has one configuration per image and one joint

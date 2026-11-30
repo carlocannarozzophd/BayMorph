@@ -55,6 +55,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A joint fit in the `detector` frame now stops, before sampling and
+  before writing anything, when the centre the preparation measured in a
+  cutout lies outside the priors of `x0` or `y0`, which are pixels of the
+  cutout. Before, priors written in whole-image pixels confined the model
+  far from the galaxy, and the fit converged on its wings or on the sky
+  without a warning.
 * In a joint fit, a background prior declared in an image's own
   configuration, under `fit.background.priors`, was ignored without a word:
   the joint fit reads its background priors from

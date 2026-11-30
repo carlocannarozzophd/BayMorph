@@ -140,6 +140,12 @@ def _products(
             shape[0] - 1
         )
         / 2.0,
+        cutout_bounds={
+            "xmin": 0,
+            "xmax": shape[1],
+            "ymin": 0,
+            "ymax": shape[0],
+        },
     )
 
 

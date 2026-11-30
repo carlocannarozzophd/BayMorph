@@ -482,6 +482,81 @@ def _build_multi_observation_problem(
     return _build_multi_observation_context(raw_config, base_dir=base_dir).problem
 
 
+def _observation_centre_prior(layout, name: str, observation: str):
+    """Return the prior of a centre parameter as one observation sees it."""
+    for specification in layout.specifications:
+        if specification.name != name:
+            continue
+
+        if specification.coupling == "shared":
+            return specification.shared.prior
+
+        if specification.coupling == "independent":
+            return specification.by_observation[observation].prior
+
+        return specification.physical_prior
+
+    return None
+
+
+def _require_detector_centres_within_priors(layout, image_products) -> None:
+    """Stop a detector-frame joint fit whose centre priors miss the target.
+
+    In the detector frame the joint fit samples ``x0`` and ``y0`` in the pixels
+    of each prepared cutout. The centre that the preparation measured on the
+    target in each cutout must lie within the bounds of their priors, as in a
+    fit of one observation; otherwise the model would be confined away from
+    the galaxy and the fit would converge on its wings or on the sky. A prior
+    without bounds is not checked.
+    """
+    problems = []
+
+    for observation in layout.observations:
+        products = image_products[observation]
+        # Products prepared without a measured geometry fall back to the target
+        # position, as in a fit of one observation.
+        geometry = getattr(products, "geometry", None)
+        centre = (
+            (float(products.target_x), float(products.target_y))
+            if geometry is None
+            else (float(geometry.x0), float(geometry.y0))
+        )
+        origin = (
+            float(products.cutout_bounds["xmin"]),
+            float(products.cutout_bounds["ymin"]),
+        )
+
+        for index, name in enumerate(("x0", "y0")):
+            prior = _observation_centre_prior(layout, name, observation)
+            lower = getattr(prior, "lower", None)
+            upper = getattr(prior, "upper", None)
+
+            if lower is None or upper is None:
+                continue
+
+            if float(lower) <= centre[index] <= float(upper):
+                continue
+
+            problems.append(
+                f"observation {observation!r}: the prior of {name} spans "
+                f"[{float(lower):.6g}, {float(upper):.6g}] in cutout pixels, "
+                f"while the measured centre is at {centre[index]:.6g} in cutout "
+                f"pixels (the cutout starts at {origin[index]:.6g} of the whole "
+                f"image, so the prior reads [{float(lower) + origin[index]:.6g}, "
+                f"{float(upper) + origin[index]:.6g}] in whole-image pixels)"
+            )
+
+    if problems:
+        raise ValueError(
+            "The centre priors of this joint fit do not contain the target: "
+            + "; ".join(problems)
+            + ". In the detector frame a joint fit samples x0 and y0 in the "
+            "pixels of each prepared cutout: declare their priors in cutout "
+            "pixels, the target position minus the cutout origin, or use "
+            "fit.multi_observation.parameter_frame: sky. Nothing was written."
+        )
+
+
 def _build_multi_observation_context(
     raw_config: Mapping[str, Any], *, base_dir: str | Path
 ) -> _MultiObservationBuildContext:
@@ -519,6 +594,9 @@ def _build_multi_observation_context(
             raise FileNotFoundError(
                 "PSF products are required for observation " f"'{observation_name}'."
             ) from exc
+
+    if parameter_frame == "detector":
+        _require_detector_centres_within_priors(parameter_layout, image_products)
 
     likelihoods = {}
     likelihood_states = {}
