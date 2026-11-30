@@ -193,7 +193,19 @@ the best model, the residuals and the parameters in the pixel frame of that
 image. A hierarchical parameter appears in the posterior through its sampled
 coordinates, `<name>__rho` (`<name>__rstar` with `coupling: wavelength`) and
 one latent value `<name>__z__<image>` per image; its value in each image at
-the best sample is in `result.observations`.
+the best sample is in `result.observations`. The parameter layout turns
+every weighted sample into the physical values of each image, with the same
+weights and no resampling:
+
+```python
+from baymorph.pipeline.multi_observation_config import (
+    build_multi_observation_parameter_layout,
+)
+
+layout = build_multi_observation_parameter_layout(joint_config)
+physical = layout.physical_posterior(result.posterior.posterior)
+physical["g"].summary("n")                 # the index in the g image
+```
 
 ## Limits
 
@@ -206,5 +218,5 @@ the best sample is in `result.observations`.
   declare `data.hdu` or `data.calibration`: each image is the one BayMorph
   selects by default in its file, and its header is read as it is.
 - The posterior holds the latent coordinates of a hierarchical or
-  wavelength parameter: BayMorph does not yet turn its samples into the
-  value of that parameter in each image.
+  wavelength parameter, and the joint corner plot shows them;
+  `physical_posterior` gives the value of that parameter in each image.

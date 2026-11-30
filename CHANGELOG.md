@@ -11,6 +11,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Added
 
+* `MultiObservationParameterLayout.physical_posterior` turns the weighted
+  joint posterior into the weighted posterior of each image's physical
+  values. A hierarchical or wavelength-coupled parameter is sampled through
+  latent coordinates; each sample is mapped through the same routing the
+  likelihood evaluated, and keeps its weight, so the value of that
+  parameter in each image can be summarized like any other.
 * A fast inference mode. With `fit.mode: fast`, or `baymorph run --mode
   fast`, BayMorph approximates the posterior in minutes instead of running
   a nested sampler. It finds the posterior modes from several starting

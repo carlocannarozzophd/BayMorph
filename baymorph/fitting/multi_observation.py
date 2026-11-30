@@ -29,6 +29,7 @@ from baymorph.fitting.priors import (
 from baymorph.fitting.routing import (
     ProjectionParameterRouter,
 )
+from baymorph.results.samples import PosteriorSamples
 
 
 CouplingMode = Literal[
@@ -519,6 +520,120 @@ class MultiObservationParameterLayout:
         return self._router.route(
             complete
         )
+
+    def physical_posterior(
+        self,
+        posterior: PosteriorSamples,
+    ) -> dict[str, PosteriorSamples]:
+        """Return the weighted posterior of each observation's physical values.
+
+        A hierarchical or wavelength-coupled parameter is sampled through a
+        correlation and standard-normal latents. This method maps every
+        weighted sample through :meth:`route`, the deterministic map the
+        likelihood evaluated, so each observation gets the physical value of
+        every parameter, sample by sample, with the original weights: no
+        resampling. Shared, independent and fixed values are routed alike.
+
+        Parameters
+        ----------
+        posterior : PosteriorSamples
+            Weighted joint posterior whose parameter names are the sampled
+            global parameters of this layout.
+
+        Returns
+        -------
+        dict of str to PosteriorSamples
+            For each observation, in routing order, the weighted samples of
+            its physical parameters, with the weights and log-likelihoods of
+            ``posterior``.
+
+        Raises
+        ------
+        TypeError
+            If ``posterior`` is not a ``PosteriorSamples``.
+        ValueError
+            If its parameter names are not the sampled parameters of this
+            layout.
+        """
+        if not isinstance(
+            posterior,
+            PosteriorSamples,
+        ):
+            raise TypeError(
+                "posterior must be a PosteriorSamples instance."
+            )
+
+        names = list(
+            posterior.parameter_names
+        )
+
+        if sorted(names) != sorted(
+            self._parameter_set.names
+        ):
+            raise ValueError(
+                "The posterior parameters do not match the sampled parameters "
+                f"of this layout: {names} against "
+                f"{self._parameter_set.names}."
+            )
+
+        samples = np.asarray(
+            posterior.samples,
+            dtype=float,
+        )
+
+        routed = [
+            self.route(
+                dict(
+                    zip(
+                        names,
+                        row,
+                    )
+                )
+            )
+            for row in samples
+        ]
+
+        physical = {}
+
+        for observation in self._observations:
+            parameter_names = list(
+                routed[0][observation]
+            ) if routed else []
+
+            values = np.asarray(
+                [
+                    [
+                        sample[observation][name]
+                        for name in parameter_names
+                    ]
+                    for sample in routed
+                ],
+                dtype=float,
+            ).reshape(
+                len(routed),
+                len(parameter_names),
+            )
+
+            physical[observation] = PosteriorSamples(
+                samples=values,
+                weights=np.array(
+                    posterior.weights,
+                    dtype=float,
+                    copy=True,
+                ),
+                parameter_names=parameter_names,
+                log_likelihood=(
+                    None
+                    if posterior.log_likelihood is None
+                    else np.array(
+                        posterior.log_likelihood,
+                        dtype=float,
+                        copy=True,
+                    )
+                ),
+            )
+
+        return physical
 
     def _validate(self) -> None:
         if not self._observations:
