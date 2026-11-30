@@ -274,12 +274,59 @@ def _require_evidence_safe_likelihoods(
     require_complete_likelihood_normalization(context.likelihood_states)
 
 
+def _coupling_checkpoint_state(layout) -> dict[str, Any]:
+    """Return the cross-observation coupling of a joint layout for a signature.
+
+    A hierarchical or wavelength-coupled parameter is sampled through a
+    correlation and standard-normal latents, so its declared physical prior,
+    its correlation prior and the wavelength coordinates enter the likelihood
+    only through the layout's routing. They are signed here, so that a
+    checkpoint is never resumed under another physical prior or another
+    wavelength of an observation.
+    """
+    couplings = []
+
+    for specification in layout.specifications:
+        couplings.append(
+            {
+                "name": specification.name,
+                "coupling": specification.coupling,
+                "physical_prior": (
+                    None
+                    if specification.physical_prior is None
+                    else _prior_checkpoint_signature(specification.physical_prior)
+                ),
+                "correlation_prior": (
+                    None
+                    if specification.correlation_prior is None
+                    else _prior_checkpoint_signature(specification.correlation_prior)
+                ),
+            }
+        )
+
+    wavelength_coordinates = layout.wavelength_coordinates
+
+    return {
+        "parameters": couplings,
+        "wavelength_coordinates": (
+            None
+            if wavelength_coordinates is None
+            else {
+                name: float(wavelength_coordinates[name])
+                for name in sorted(wavelength_coordinates)
+            }
+        ),
+    }
+
+
 def _multi_observation_problem_signature(
     *, model_name: str, context: _MultiObservationBuildContext
 ) -> str:
     """Return a strict signature of one joint multi-observation target.
 
-    Covers the shared global parameter state, the model factory used across
+    Covers the shared global parameter state, the cross-observation couplings
+    (physical and correlation priors of hierarchical and wavelength-coupled
+    parameters, and the wavelength coordinates), the model factory used across
     observations, and each observation's own PSF, likelihood, data, noise,
     mask, and correlation kernel. One joint problem has one deterministic
     global parameter state; this signature is the multi-observation
@@ -341,10 +388,11 @@ def _multi_observation_problem_signature(
         }
 
     payload = {
-        "schema": "baymorph_multi_observation_problem_v1",
+        "schema": "baymorph_multi_observation_problem_v2",
         "problem_class": _qualified_class_name(context.problem),
         "model": model_state,
         "parameters": parameter_state,
+        "couplings": _coupling_checkpoint_state(context.problem.parameter_layout),
         "observations": observation_state,
         "baymorph_source": _baymorph_source_signature(),
         "runtime_versions": _checkpoint_runtime_versions(),

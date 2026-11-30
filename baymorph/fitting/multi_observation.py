@@ -314,6 +314,22 @@ class MultiObservationParameterLayout:
         return self._specifications
 
     @property
+    def wavelength_coordinates(
+        self,
+    ) -> dict[str, float] | None:
+        """Return the wavelength coordinate of each observation, if declared.
+
+        The values are the coordinates the wavelength coupling evaluates, or
+        ``None`` when the layout has none. A copy is returned.
+        """
+        if self._wavelength_coordinates is None:
+            return None
+
+        return dict(
+            self._wavelength_coordinates
+        )
+
+    @property
     def parameter_set(self) -> ParameterSet:
         """Return the global parameter set consumed by the sampler."""
         return self._parameter_set

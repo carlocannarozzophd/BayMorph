@@ -48,6 +48,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The checkpoint signature of a joint fit now covers the physical prior of
+  each hierarchical or wavelength-coupled parameter, its correlation prior
+  and the wavelength of each image. Before, a joint fit interrupted and run
+  again with another physical prior, or with a corrected wavelength,
+  resumed the old checkpoint and mixed two different models in one
+  posterior and one evidence.
 * The sky plateau of an image in small physical units, for example
   erg/s/cm²/Å per pixel, is no longer found at radius 0.
 * A Dynesty fit stopped by `maxiter`, `maxcall`, `logl_max` or, in
