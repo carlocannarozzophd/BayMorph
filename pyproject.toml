@@ -108,3 +108,4 @@ line-length = 88
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+markers = ["truth: truth test registered in tests/truth_tests.txt (set by conftest)"]
