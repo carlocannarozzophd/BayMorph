@@ -244,22 +244,21 @@ def calibrate_correlated_gaussian_noise(
     if minimum_spectrum <= 0.0 and field_separated:
         raise ValueError(
             "The field-separated sky correlation is not positive definite: "
-            f"the spectrum of its kernel reaches {minimum_spectrum:.3e}. "
-            "AD-051 rejects such a kernel instead of repairing it."
+            f"the spectrum of its kernel reaches {minimum_spectrum:.3e}"
+            f"{_spectrum_minimum_place(kernel)}. AD-051 rejects such a kernel "
+            "instead of repairing it."
+            + _band_limited_note(kernel, sky_pixels=int(np.count_nonzero(mask)))
         )
 
     if minimum_spectrum <= 0.0:
         raise ValueError(
-            "The sky correlation is not positive definite: the spectrum of "
-            f"its kernel reaches {minimum_spectrum:.3e}. AD-047 rejects such a "
-            "kernel instead of repairing it. A sky that holds correlated "
-            "structure on scales larger than the kernel, such as a "
-            "large-scale background field, needs the field-separated "
-            "estimator: declare preparation.noise.sky_correlation: "
-            "field_separated, which requires preparation.masking."
-            f"contaminant_growth_pixels: {FIELD_SEPARATED_GROWTH_PIXELS}, the "
-            "default with data.mask_mode: union, and prepare the image in a "
-            "new output namespace."
+            _autocovariance_rejection_message(
+                minimum_spectrum,
+                kernel=kernel,
+                diagnostic=correlation[near, near],
+                pairs=pairs[near, near],
+                sky_pixels=int(np.count_nonzero(mask)),
+            )
         )
 
     if field_separated:
@@ -582,6 +581,15 @@ def minimum_stationary_spectrum(
     grid_size: int,
 ) -> float:
     """Return the minimum of the spectrum of a finite stationary kernel."""
+    return float(np.min(_stationary_spectrum(kernel, grid_size=grid_size)))
+
+
+def _stationary_spectrum(
+    kernel: NDArray[np.floating],
+    *,
+    grid_size: int,
+) -> NDArray[np.floating]:
+    """Return the spectrum of a finite stationary kernel on a square grid."""
     values = np.asarray(kernel, dtype=float)
     lag_y = values.shape[0] // 2
     lag_x = values.shape[1] // 2
@@ -594,4 +602,116 @@ def minimum_stationary_spectrum(
     columns = np.arange(-lag_x, lag_x + 1)[None, :] % grid_size
     grid[rows, columns] = values
 
-    return float(np.min(np.fft.fft2(grid).real))
+    return np.fft.fft2(grid).real
+
+
+NYQUIST_NEIGHBOURHOOD = 0.375
+"""Frequency, in cycles per pixel, from which a spectrum minimum lies near the
+Nyquist frequency of 0.5 cycles per pixel (a period of 2 pixels)."""
+
+
+def _spectrum_minimum_frequency(
+    kernel: NDArray[np.floating],
+) -> tuple[float, float]:
+    """Return the absolute frequencies ``(fx, fy)`` of the spectrum minimum."""
+    spectrum = _stationary_spectrum(kernel, grid_size=SPECTRUM_GRID_SIZE)
+    row, column = np.unravel_index(int(np.argmin(spectrum)), spectrum.shape)
+    frequencies = np.fft.fftfreq(SPECTRUM_GRID_SIZE)
+
+    return (abs(float(frequencies[column])), abs(float(frequencies[row])))
+
+
+def _spectrum_minimum_place(kernel: NDArray[np.floating]) -> str:
+    """Describe where the spectrum of a kernel reaches its minimum."""
+    fx, fy = _spectrum_minimum_frequency(kernel)
+
+    return f" at {fx:.3f} cycles per pixel along x and {fy:.3f} along y"
+
+
+def _band_limited_note(kernel: NDArray[np.floating], *, sky_pixels: int) -> str:
+    """Explain a spectrum minimum near the Nyquist frequency, if it is one."""
+    fx, fy = _spectrum_minimum_frequency(kernel)
+
+    if max(fx, fy) < NYQUIST_NEIGHBOURHOOD:
+        return ""
+
+    return (
+        " The minimum lies near the Nyquist frequency, a period of 2 pixels: "
+        "this is the mark of band-limited noise, as in resampled, drizzled, "
+        "smoothed or PSF-matched images, whose noise has almost no power at "
+        f"the finest scales, which an estimate from {sky_pixels} sky pixels "
+        "cannot tell from zero. No estimator setting removes it, and a larger "
+        "sky region helps only if the minimum lies within the sampling error "
+        "of zero."
+    )
+
+
+def _autocovariance_rejection_message(
+    minimum_spectrum: float,
+    *,
+    kernel: NDArray[np.floating],
+    diagnostic: NDArray[np.floating],
+    pairs: NDArray[np.integer],
+    sky_pixels: int,
+) -> str:
+    """Return the rejection message of a kernel that is not positive definite.
+
+    The correlation beyond the kernel tells the two usual causes apart: a
+    large-scale field leaves it positive, band-limited noise leaves it
+    consistent with zero. Its mean over the lags beyond the kernel is compared
+    with the sampling error of one estimated correlation, the square root of
+    the sum of the squared kernel correlations over the number of pixel pairs.
+    The comparison chooses only the wording; it decides nothing.
+    """
+    centre = diagnostic.shape[0] // 2
+    ring = np.ones(diagnostic.shape, dtype=bool)
+    ring[
+        centre - CORRELATION_MAX_LAG:centre + CORRELATION_MAX_LAG + 1,
+        centre - CORRELATION_MAX_LAG:centre + CORRELATION_MAX_LAG + 1,
+    ] = False
+    beyond = float(np.mean(diagnostic[ring]))
+    error = float(
+        np.sqrt(
+            np.sum(np.square(np.asarray(kernel, dtype=float)))
+            / max(float(np.median(pairs[ring])), 1.0)
+        )
+    )
+    ratio = beyond / error if error > 0.0 else float("inf")
+    remedy = (
+        "the field-separated estimator: declare "
+        "preparation.noise.sky_correlation: field_separated, which requires "
+        "preparation.masking.contaminant_growth_pixels: "
+        f"{FIELD_SEPARATED_GROWTH_PIXELS}, the default with data.mask_mode: "
+        "union, and prepare the image in a new output namespace"
+    )
+    opening = (
+        "The sky correlation is not positive definite: the spectrum of its "
+        f"kernel reaches {minimum_spectrum:.3e}{_spectrum_minimum_place(kernel)}. "
+        "AD-047 rejects such a kernel instead of repairing it. The mean sky "
+        f"correlation at lags {CORRELATION_MAX_LAG + 1} to "
+        f"{TRUNCATION_DIAGNOSTIC_MAX_LAG}, beyond the kernel, is {beyond:.3e}, "
+        f"{ratio:.1f} times its sampling error."
+    )
+
+    if ratio > 2.0:
+        return (
+            f"{opening} The sky is still correlated beyond the kernel: it holds "
+            "structure larger than the kernel, such as a large-scale background "
+            f"field or unmasked wings of sources, which needs {remedy}."
+        )
+
+    note = _band_limited_note(kernel, sky_pixels=sky_pixels)
+
+    if note:
+        return (
+            f"{opening} The correlation beyond the kernel is consistent with "
+            f"zero.{note} The field-separated estimator does not help here, "
+            "because it removes structure larger than the kernel only; it would "
+            f"need {remedy}."
+        )
+
+    return (
+        f"{opening} Neither reading is clear: a sky with structure larger than "
+        f"the kernel needs {remedy}; a sky whose noise has little power at "
+        "small scales cannot be helped by any estimator setting."
+    )

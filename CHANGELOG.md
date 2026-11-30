@@ -32,6 +32,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Changed
 
+* When the sky correlation of an image is rejected because its kernel is
+  not positive definite, the message now says where the spectrum reaches
+  its minimum and how strong the correlation beyond the kernel is, and
+  names the likely cause: a large-scale field, for which it advises the
+  field-separated estimator, or band-limited noise, as in resampled or
+  drizzled images, for which no estimator setting helps. The rule itself is
+  unchanged.
 * The residual panel of the radial-profile figure shows the fractional
   residual (I − I_ML)/I_ML instead of Δlog10 I. Medians the logarithmic
   panel cannot draw, and residuals beyond the axis range, are marked with
