@@ -86,6 +86,20 @@ sampler keeps one: set `fit.sampler.init.filepath: auto` for Nautilus, or
 different data, priors or sampler settings is refused rather than resumed.
 Dynesty keeps no checkpoint.
 
+`outputs.overwrite: true` does not remove a checkpoint. When the model was
+fitted with a checkpoint, an unchanged configuration resumes the checkpoint
+of the earlier fit instead of starting anew, and a changed one, such as a
+wider prior, is refused, as is an existing Nautilus checkpoint with
+`fit.sampler.init.resume: false`. To fit the changed problem, give the
+analysis a new `object.name`, or delete the checkpoint and its `.target.json`
+signature, both in the directory of the model fit.
+
+A fit of one observation stopped before its sampling starts, by its priors,
+its inputs or its checkpoint, leaves the earlier products of the model as
+they were: the completion marker `COMPLETE.json` and the
+`config_resolved.yaml` of the model are replaced only once every check has
+passed.
+
 !!! note "Changing the configuration"
 
     The image, the cutout, the masks, the PSF and the priors define the

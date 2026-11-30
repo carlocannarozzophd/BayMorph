@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import math
 import warnings
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 from baymorph.pipeline.diagnostics_common import (
     diagnostic_title,
@@ -137,11 +138,11 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
                 "namespace, or set outputs.overwrite=true explicitly."
             )
 
-        if completion_path.exists():
-            completion_path.unlink()
+        _require_recordable_fit_config(model_config, model_name)
 
-        save_fit_resolved_config(model_config, model_name)
-
+        # The earlier marker and configuration of the model are replaced only
+        # after the priors, the problem and the checkpoint have been validated,
+        # so a refused run leaves the earlier products byte-identical.
         products = _execute_single_model_fit(
             model_name=model_name,
             image_products=image_products,
@@ -157,6 +158,12 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
             checkpoint_directory=model_paths["dir"],
             mode=model_config["fit"].get("mode", "evidence"),
             fast_cfg=model_config["fit"].get("fast"),
+            before_sampling=partial(
+                _start_model_fit_output,
+                model_config,
+                model_name=model_name,
+                completion_path=completion_path,
+            ),
         )
 
         save_real_fit_products(
@@ -202,6 +209,61 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
         save_bayesian_model_comparison(resolved, comparison)
 
     return all_products
+
+
+def _require_recordable_fit_config(config: dict[str, Any], model_name: str) -> None:
+    """Refuse a configuration that the fit cannot record.
+
+    The completion marker records a digest of the whole model configuration,
+    and ``config_resolved.yaml`` its YAML form. A value that either cannot
+    take, such as a Python object passed as a native sampler option, would
+    stop the run after the earlier products of the model were removed, or
+    after the sampling; it is refused before any of them changes.
+    """
+    advice = (
+        "Every entry must be a string, a finite number, a boolean, null, a "
+        "list or a mapping with string keys. The fit was stopped before any "
+        "of its products changed."
+    )
+
+    try:
+        _checkpoint_signature_value(config)
+    except (TypeError, ValueError) as exc:
+        raise type(exc)(
+            f"The configuration of model {model_name!r} cannot be recorded in "
+            f"its completion marker: {exc} {advice}"
+        ) from exc
+
+    try:
+        yaml.safe_dump(config)
+    except yaml.YAMLError as exc:
+        raise TypeError(
+            f"The configuration of model {model_name!r} cannot be written as "
+            f"YAML: {exc}. {advice}"
+        ) from exc
+
+
+def _start_model_fit_output(
+    config: dict[str, Any], *, model_name: str, completion_path: Path
+) -> None:
+    """Replace the completion marker and configuration of a model fit.
+
+    Called after every identity and checkpoint check of the fit has passed
+    and before the sampler starts: the earlier marker is removed and the
+    configuration of this fit is written in its place.
+    """
+    if completion_path.exists():
+        completion_path.unlink()
+
+    save_fit_resolved_config(config, model_name)
+
+
+_CHECKPOINT_REFUSAL_ADVICE = (
+    "outputs.overwrite does not remove a sampler checkpoint, and a checkpoint "
+    "is resumed only with the data, priors and sampler settings it was made "
+    "with. To fit anew, write the analysis under a new object.name, or delete "
+    "the checkpoint and its '.target.json' signature."
+)
 
 
 def _single_model_fit_config(config: dict[str, Any], model_name: str) -> dict[str, Any]:
@@ -407,12 +469,15 @@ def _execute_single_model_fit(
     checkpoint_directory=None,
     mode="evidence",
     fast_cfg=None,
+    before_sampling: Callable[[], None] | None = None,
 ):
     """Execute one complete Bayesian fit for one morphology model.
 
     ``mode`` selects the inference of AD-057: ``"evidence"`` runs the nested
     sampler of ``sampler_cfg`` with its signed checkpoint, ``"fast"`` runs the
-    fast backend with ``fast_cfg`` and writes no evidence.
+    fast backend with ``fast_cfg`` and writes no evidence. ``before_sampling``
+    is called once the parameters, the problem, the signed checkpoint and the
+    backend are all validated, and before the sampler starts.
     """
     parameter_names, parameters = _build_parameter_set(
         model_name,
@@ -442,19 +507,33 @@ def _execute_single_model_fit(
             "name": "fast",
         }
     else:
-        runtime_sampler_cfg = _prepare_sampler_checkpoint(
-            sampler_cfg,
-            model_name=model_name,
-            problem=problem,
-            likelihood_cfg=likelihood_cfg,
-            data_fit=image_products.prepared_data,
-            noise_fit=likelihood_state.noise,
-            mask_fit=image_products.fitting_mask,
-            correlation_kernel_fit=(likelihood_state.correlation_kernel),
-            checkpoint_directory=checkpoint_directory,
-        )
+        try:
+            runtime_sampler_cfg = _prepare_sampler_checkpoint(
+                sampler_cfg,
+                model_name=model_name,
+                problem=problem,
+                likelihood_cfg=likelihood_cfg,
+                data_fit=image_products.prepared_data,
+                noise_fit=likelihood_state.noise,
+                mask_fit=image_products.fitting_mask,
+                correlation_kernel_fit=(likelihood_state.correlation_kernel),
+                checkpoint_directory=checkpoint_directory,
+            )
+        except (FileExistsError, RuntimeError) as exc:
+            resume = (
+                "Set fit.sampler.init.resume: true to continue the checkpoint. "
+                if isinstance(exc, FileExistsError)
+                else ""
+            )
+            raise type(exc)(
+                f"{exc}. The fit of model {model_name!r} was refused before any "
+                f"of its products changed. {resume}{_CHECKPOINT_REFUSAL_ADVICE}"
+            ) from exc
 
     backend = make_sampler(runtime_sampler_cfg, problem=problem)
+
+    if before_sampling is not None:
+        before_sampling()
 
     result = backend.fit(progress_label=model_name)
 

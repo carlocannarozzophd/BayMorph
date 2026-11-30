@@ -44,6 +44,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A fit refused by its priors, its inputs or its sampler checkpoint now
+  leaves the earlier products of the model unchanged: `COMPLETE.json` and
+  `config_resolved.yaml` are replaced only after every check has passed, and
+  the refusal says how to fit anew. A configuration a fit cannot record,
+  such as a Python object passed as a native sampler option, is refused
+  before sampling instead of after it.
 * An unknown top-level section, or an unknown entry of `object`,
   `outputs`, `data.cutout`, `preparation` and its subsections, `psf`,
   `psf.gaussian`, `psf.empirical` or `fit.comparison`, is now rejected with
