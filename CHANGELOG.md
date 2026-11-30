@@ -44,6 +44,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The prior-boundary check now flags a posterior that presses against a
+  bound of its prior however wide it is; before, only posteriors narrower
+  than about 8 % of the prior range were flagged. It reads bounds written in
+  YAML as `5e3` as numbers instead of skipping the parameter, lists every
+  parameter it cannot check with the reason, and leaves out position angles
+  whose prior covers their whole period.
 * A fit refused by its priors, its inputs or its sampler checkpoint now
   leaves the earlier products of the model unchanged: `COMPLETE.json` and
   `config_resolved.yaml` are replaced only after every check has passed, and

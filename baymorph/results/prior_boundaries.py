@@ -2,126 +2,96 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
 
+from baymorph.fitting.parameters import Parameter
+from baymorph.fitting.priors import (
+    LogUniformPrior,
+    Prior,
+    UniformPrior,
+)
 from baymorph.results.samples import PosteriorSamples
+from baymorph.stats.weighted import weighted_quantile
 
 
-_SYMBOLIC_BOUNDS = {
-    "-pi": -np.pi,
-    "-pi/2": -np.pi / 2.0,
-    "0": 0.0,
-    "pi/2": np.pi / 2.0,
-    "pi": np.pi,
-}
+# Below this posterior half-width in prior-measure coordinates the density
+# comparison is not made: such a posterior is a point at the precision of the
+# prior measure, and only the edge-mass test applies.
+_MINIMUM_MEASURE_WIDTH = 1.0e-12
 
-def _numeric_bound(
-    value: Any,
-) -> float | None:
-    """Resolve a finite numeric or supported symbolic prior bound."""
-    if isinstance(
-        value,
-        str,
-    ):
-        normalized = value.strip().lower().replace(
-            " ",
-            "",
-        )
-        resolved = _SYMBOLIC_BOUNDS.get(
-            normalized
-        )
 
-        return (
-            None
-            if resolved is None
-            else float(
-                resolved
-            )
-        )
+def _parsed_prior(
+    parameter_name: str,
+    prior: Mapping[str, Any],
+) -> Prior:
+    """Parse one prior configuration with the parser of the fit."""
+    # Imported here: the prior parser belongs to the configuration layer,
+    # which itself imports the result containers.
+    from baymorph.pipeline.prior_config import parse_prior_config
 
     try:
-        resolved = float(
-            value
+        return parse_prior_config(
+            prior
         )
     except (
         TypeError,
         ValueError,
-    ):
-        return None
-
-    if not np.isfinite(
-        resolved
-    ):
-        return None
-
-    return resolved
+    ) as error:
+        raise ValueError(
+            f"The prior of parameter {parameter_name!r} cannot be audited "
+            f"because the fit would not accept it: {error}"
+        ) from error
 
 
 def _prior_measure_positions(
     values: np.ndarray,
-    prior: Mapping[str, Any],
+    prior: Prior,
 ) -> np.ndarray | None:
-    """Map samples to their position in a supported prior measure."""
-    if prior.get(
-        "relative_to"
-    ) is not None:
-        return None
+    """Map samples to their position in a supported prior measure.
 
-    lower = _numeric_bound(
-        prior.get(
-            "lower"
-        )
-    )
-    upper = _numeric_bound(
-        prior.get(
-            "upper"
-        )
-    )
-
-    if (
-        lower is None
-        or upper is None
-        or not lower < upper
-    ):
-        return None
-
-    prior_type = str(
-        prior.get(
-            "type",
-            "uniform",
-        )
-    ).strip().lower()
-
+    Position 0 is the lower bound and position 1 the upper bound. A sample
+    below or above the support maps below 0 or above 1; a non-positive sample
+    under a log-uniform prior maps to minus infinity.
+    """
     samples = np.asarray(
         values,
         dtype=float,
     )
 
-    if prior_type == "uniform":
+    if isinstance(
+        prior,
+        UniformPrior,
+    ):
         return (
             samples
-            - lower
+            - prior.lower
         ) / (
-            upper
-            - lower
+            prior.upper
+            - prior.lower
         )
 
-    if prior_type == "log_uniform":
+    if isinstance(
+        prior,
+        LogUniformPrior,
+    ):
         positions = np.full(
             samples.shape,
-            np.nan,
+            -np.inf,
             dtype=float,
         )
+        positions[
+            np.isnan(
+                samples
+            )
+        ] = np.nan
 
         positive = (
             samples > 0.0
         )
-
-        if lower <= 0.0:
-            return None
 
         positions[
             positive
@@ -130,11 +100,11 @@ def _prior_measure_positions(
                 samples[
                     positive
                 ]
-                / lower
+                / prior.lower
             )
             / np.log(
-                upper
-                / lower
+                prior.upper
+                / prior.lower
             )
         )
 
@@ -143,12 +113,169 @@ def _prior_measure_positions(
     return None
 
 
+def _edge_density_ratios(
+    positions: np.ndarray,
+    weights: np.ndarray,
+) -> tuple[float | None, float | None, float | None]:
+    """Compare the posterior density at each bound with its peak density.
+
+    Parameters
+    ----------
+    positions : ndarray
+        Sample positions in prior-measure coordinates.
+    weights : ndarray
+        Normalized non-negative sample weights.
+
+    Returns
+    -------
+    tuple
+        The lower-edge ratio, the upper-edge ratio and the bin width in
+        prior-measure coordinates, or three ``None`` when the posterior inside
+        the support is narrower than the precision of the comparison.
+
+    Notes
+    -----
+    The bin width is half the weighted 16-84 % half-width of the posterior in
+    prior-measure coordinates, so it scales with the posterior and not with
+    the prior. For each bound the support is cut into bins of that width
+    starting at the bound (the last bin absorbs the remainder), and the ratio
+    is the weighted density of the bin at the bound divided by the largest
+    bin density.
+    """
+    inside = (
+        (
+            positions
+            >= 0.0
+        )
+        & (
+            positions
+            <= 1.0
+        )
+    )
+    inside_weight = float(
+        np.sum(
+            weights[
+                inside
+            ]
+        )
+    )
+
+    if inside_weight <= 0.0:
+        return None, None, None
+
+    measure = positions[
+        inside
+    ]
+    measure_weights = (
+        weights[
+            inside
+        ]
+        / inside_weight
+    )
+
+    half_width = 0.5 * (
+        weighted_quantile(
+            measure,
+            0.84,
+            measure_weights,
+        )
+        - weighted_quantile(
+            measure,
+            0.16,
+            measure_weights,
+        )
+    )
+
+    if not half_width > _MINIMUM_MEASURE_WIDTH:
+        return None, None, None
+
+    bin_width = 0.5 * half_width
+    full_bins = int(
+        math.floor(
+            1.0
+            / bin_width
+        )
+    )
+    last_width = (
+        1.0
+        - (
+            full_bins
+            - 1
+        )
+        * bin_width
+    )
+
+    ratios = []
+
+    for distance in (
+        measure,
+        1.0 - measure,
+    ):
+        index = np.minimum(
+            np.floor(
+                distance
+                / bin_width
+            ),
+            full_bins - 1,
+        ).astype(
+            np.int64
+        )
+        occupied, inverse = np.unique(
+            index,
+            return_inverse=True,
+        )
+        density = np.bincount(
+            inverse,
+            weights=measure_weights,
+        ) / np.where(
+            occupied
+            == full_bins - 1,
+            last_width,
+            bin_width,
+        )
+        edge_density = (
+            float(
+                density[
+                    0
+                ]
+            )
+            if occupied[
+                0
+            ]
+            == 0
+            else 0.0
+        )
+
+        ratios.append(
+            edge_density
+            / float(
+                np.max(
+                    density
+                )
+            )
+        )
+
+    return (
+        ratios[
+            0
+        ],
+        ratios[
+            1
+        ],
+        float(
+            bin_width
+        ),
+    )
+
+
 def audit_posterior_prior_boundaries(
     posterior: PosteriorSamples,
     priors: Mapping[str, Mapping[str, Any]],
     *,
+    periods: Mapping[str, float] | None = None,
     edge_fraction: float = 1.0e-3,
     mass_threshold: float = 1.0e-2,
+    density_ratio_threshold: float = math.exp(-2.0),
 ) -> dict[str, Any]:
     """Measure weighted posterior mass near supported prior boundaries.
 
@@ -157,19 +284,56 @@ def audit_posterior_prior_boundaries(
     posterior : PosteriorSamples
         Weighted backend-neutral posterior samples.
     priors : mapping
-        Prior configurations keyed by model parameter name.
+        Prior configurations keyed by model parameter name. Each prior is
+        read by the parser of the fit, so a bound written as a numeric
+        string (for instance ``"5e3"`` from YAML) is the number it denotes.
+    periods : mapping, optional
+        Declared periods of the periodic parameters, keyed by name. A
+        parameter whose prior is uniform over exactly one period has no
+        boundary and is not audited.
     edge_fraction : float, default=1e-3
         Width of each inspected edge in prior-measure coordinates.
     mass_threshold : float, default=1e-2
-        Posterior-mass threshold used to declare boundary contact.
+        Posterior-mass threshold of the edge-mass test.
+    density_ratio_threshold : float, default=exp(-2)
+        Threshold of the edge-density test, on the ratio of the posterior
+        density at a bound to its peak density.
 
     Returns
     -------
     dict
         JSON-compatible overall and per-parameter diagnostics.
 
+    Raises
+    ------
+    TypeError
+        If the posterior is not a :class:`PosteriorSamples` or a supplied
+        prior is not a mapping.
+    ValueError
+        If a threshold is out of range or a prior is one the fit would not
+        accept.
+
     Notes
     -----
+    Positions are measured in the coordinates of the prior measure: linear
+    for a uniform prior, logarithmic for a log-uniform one. A parameter is
+    flagged when posterior mass lies outside the support, when at least
+    ``mass_threshold`` of the weighted mass lies within ``edge_fraction`` of
+    a bound (the edge-mass test), or when the posterior density next to a
+    bound reaches ``density_ratio_threshold`` times its peak density (the
+    edge-density test). The density test compares the posterior with itself,
+    in bins of half its weighted 16-84 % half-width, so it does not depend on
+    how wide the posterior is relative to the prior: a posterior cut by a
+    bound, rising towards it, or as broad as the prior is flagged at any
+    width. With the default threshold, a Gaussian marginal is flagged when
+    its mode lies within about 2.3 standard deviations of a bound (the bins
+    average the density over a quarter of a standard deviation).
+
+    A parameter that cannot be audited (no prior, a prior relative to an
+    unresolved reference, a full-period prior of a periodic parameter, or a
+    prior type without a bounded uniform measure) is listed with the reason
+    under ``not_evaluated_parameters``; it is never dropped silently.
+
     A boundary-contact status does not make the numerical evidence undefined.
     It indicates that posterior summaries and evidence interpretation may be
     sensitive to the declared prior support.
@@ -200,8 +364,26 @@ def audit_posterior_prior_boundaries(
             "mass_threshold must lie in (0, 1]."
         )
 
+    if not (
+        0.0
+        < density_ratio_threshold
+        <= 1.0
+    ):
+        raise ValueError(
+            "density_ratio_threshold must lie in (0, 1]."
+        )
+
+    periods = (
+        {}
+        if periods is None
+        else dict(
+            periods
+        )
+    )
+
     parameter_diagnostics: dict[str, dict[str, Any]] = {}
     flagged_parameters: list[str] = []
+    not_evaluated: dict[str, str] = {}
 
     for column, parameter_name in enumerate(
         posterior.parameter_names
@@ -212,10 +394,53 @@ def audit_posterior_prior_boundaries(
             prior_name
         )
 
+        if prior is None:
+            not_evaluated[
+                parameter_name
+            ] = "no prior was supplied"
+            continue
+
         if not isinstance(
             prior,
             Mapping,
         ):
+            raise TypeError(
+                f"The prior of parameter {parameter_name!r} must be a "
+                "mapping."
+            )
+
+        if prior.get(
+            "relative_to"
+        ) is not None:
+            not_evaluated[
+                parameter_name
+            ] = (
+                "the prior is relative to a reference that was not resolved "
+                "to absolute coordinates"
+            )
+            continue
+
+        parsed_prior = _parsed_prior(
+            parameter_name,
+            prior,
+        )
+
+        if (
+            parameter_name in periods
+            and Parameter(
+                parameter_name,
+                prior=parsed_prior,
+                period=periods[
+                    parameter_name
+                ],
+            ).is_cyclic
+        ):
+            not_evaluated[
+                parameter_name
+            ] = (
+                "the prior is uniform over one full period of a periodic "
+                "parameter, so its bounds are not boundaries"
+            )
             continue
 
         positions = _prior_measure_positions(
@@ -223,14 +448,20 @@ def audit_posterior_prior_boundaries(
                 :,
                 column,
             ],
-            prior,
+            parsed_prior,
         )
 
         if positions is None:
+            not_evaluated[
+                parameter_name
+            ] = (
+                f"a {type(parsed_prior).__name__} has no bounded uniform "
+                "measure to audit"
+            )
             continue
 
         valid = (
-            np.isfinite(
+            ~np.isnan(
                 positions
             )
             & np.isfinite(
@@ -251,6 +482,9 @@ def audit_posterior_prior_boundaries(
         )
 
         if valid_weight <= 0.0:
+            not_evaluated[
+                parameter_name
+            ] = "no sample has a valid value and a positive weight"
             continue
 
         normalized_weights = (
@@ -297,6 +531,25 @@ def audit_posterior_prior_boundaries(
             )
         )
 
+        (
+            lower_ratio,
+            upper_ratio,
+            bin_width,
+        ) = _edge_density_ratios(
+            valid_positions,
+            normalized_weights,
+        )
+
+        density_contact = any(
+            ratio is not None
+            and ratio
+            >= density_ratio_threshold
+            for ratio in (
+                lower_ratio,
+                upper_ratio,
+            )
+        )
+
         boundary_contact = bool(
             lower_mass
             >= mass_threshold
@@ -304,6 +557,7 @@ def audit_posterior_prior_boundaries(
             >= mass_threshold
             or outside_mass
             > 0.0
+            or density_contact
         )
 
         parameter_diagnostics[
@@ -319,6 +573,9 @@ def audit_posterior_prior_boundaries(
             "lower_edge_mass": lower_mass,
             "upper_edge_mass": upper_mass,
             "outside_prior_mass": outside_mass,
+            "lower_edge_density_ratio": lower_ratio,
+            "upper_edge_density_ratio": upper_ratio,
+            "density_bin_width": bin_width,
             "boundary_contact": boundary_contact,
         }
 
@@ -342,9 +599,13 @@ def audit_posterior_prior_boundaries(
         "mass_threshold": float(
             mass_threshold
         ),
+        "density_ratio_threshold": float(
+            density_ratio_threshold
+        ),
         "flagged_parameters": flagged_parameters,
         "evidence_prior_sensitivity_warning": bool(
             flagged_parameters
         ),
         "parameters": parameter_diagnostics,
+        "not_evaluated_parameters": not_evaluated,
     }

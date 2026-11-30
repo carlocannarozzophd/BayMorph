@@ -609,7 +609,9 @@ def save_real_fit_products(
         )
 
         prior_boundary_diagnostics = audit_posterior_prior_boundaries(
-            products.posterior.posterior, model_priors
+            products.posterior.posterior,
+            model_priors,
+            periods=parameter_periods(model_name),
         )
 
         products.posterior.diagnostics["prior_boundary_diagnostics"] = (

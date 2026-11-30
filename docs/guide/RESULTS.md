@@ -73,6 +73,24 @@ degrees of freedom: close to 1 when the model and the noise model describe
 the image, larger when the galaxy has structure the model lacks or the
 noise model misses something.
 
+## Posteriors against a prior bound
+
+When the posterior of a parameter presses against a bound of its prior, its
+median, its interval and the evidence depend on where the bound was put.
+After a fit run from a configuration, BayMorph checks every parameter and
+writes the verdict in `fit.summary()["prior_boundary_diagnostics"]` and in
+`fit_summary.json`. A parameter is flagged, with a warning, when posterior
+mass lies outside the prior, when at least 1 % of it lies within 0.1 % of the
+prior range from a bound, or when the posterior density next to a bound
+reaches exp(−2), about 0.14, of its peak. The last test compares the
+posterior with itself, so it flags a posterior cut by a bound however wide it
+is: a Gaussian posterior is flagged when its peak lies within about 2.3
+standard deviations of a bound. Positions are measured in the coordinates of
+the prior, linear for a uniform prior and logarithmic for a log-uniform one,
+and the bounds are read as the fit reads them, so `5e3` written in YAML is
+the number 5000. A parameter that cannot be checked, for instance one with a
+normal prior, is listed under `not_evaluated_parameters` with the reason.
+
 ## Images
 
 | Attribute | Content |
