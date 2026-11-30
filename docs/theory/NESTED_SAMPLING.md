@@ -81,8 +81,8 @@ posterior is computed, never the scientific problem.
   that uncertainty says nothing.
 - **Several modes.** A posterior with separate modes, such as the two
   exchangeable components of `double_sersic`, needs enough live points to
-  find all of them. Repeating a run with another `seed` is the simplest
-  check that a result is stable.
+  find all of them. Repeating a run with another `fit.sampler.seed` is the
+  simplest check that a result is stable.
 - **Interrupted runs** resume from a checkpoint with
   `fit.sampler.init.filepath: auto` for Nautilus; see
   [The Runner](../guide/RUNNER.md#running-again).

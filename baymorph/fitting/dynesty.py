@@ -175,6 +175,8 @@ class DynestyFitter:
         init_kwargs=None,
         run_kwargs=None,
         execution: SamplerExecution | None = None,
+        seed: int | None = None,
+        seed_source: str = "configured",
         progress_label: str | None = None,
     ) -> InferenceResult:
         """Run Dynesty using native constructor and run keyword arguments.
@@ -191,6 +193,18 @@ class DynestyFitter:
         run_kwargs : mapping, optional
             Native keyword arguments forwarded unchanged to
             ``sampler.run_nested``.
+        execution : SamplerExecution, optional
+            Resolved process count and progress display.
+        seed : int, optional
+            Seed of the run, ``0 <= seed < 2**32``, passed to both modes as
+            ``rstate=numpy.random.default_rng(seed)``. It owns the native
+            ``init_kwargs`` option ``rstate``, which is then refused. When
+            given, the seed, `seed_source` and
+            ``resumed_from_checkpoint=False`` are recorded in the result
+            provenance: this adapter always starts a new Dynesty sampler.
+            ``None`` forwards ``init_kwargs`` unchanged and records no seed.
+        seed_source : {"configured", "drawn"}, default="configured"
+            Whether `seed` was configured or drawn at run time.
         progress_label : str, optional
             Human-readable BayMorph label displayed around the fit.
 
@@ -272,6 +286,26 @@ class DynestyFitter:
                     "fit.sampler.execution.progress."
                 )
 
+        if seed is not None:
+            from baymorph.fitting.backends import (
+                validate_sampler_seed,
+                validate_seed_source,
+            )
+
+            seed = validate_sampler_seed(
+                seed,
+                key="Dynesty seed",
+            )
+            seed_source = validate_seed_source(
+                seed_source
+            )
+
+            if "rstate" in init_config:
+                raise ValueError(
+                    "Dynesty constructor option 'rstate' is owned by "
+                    "fit.sampler.seed."
+                )
+
         if progress_label is not None:
             print()
             print(
@@ -310,6 +344,13 @@ class DynestyFitter:
             runtime_run_config[
                 "print_progress"
             ] = execution.progress
+
+        if seed is not None:
+            runtime_init_config[
+                "rstate"
+            ] = np.random.default_rng(
+                seed
+            )
 
         with sampler_pool(
             processes
@@ -417,6 +458,15 @@ class DynestyFitter:
             sampler_configuration[
                 "execution"
             ] = execution.as_dict()
+
+        if seed is not None:
+            sampler_configuration.update(
+                {
+                    "seed": seed,
+                    "seed_source": seed_source,
+                    "resumed_from_checkpoint": False,
+                }
+            )
 
         evidence = EvidenceEstimate(
             logz=final_logz,

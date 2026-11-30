@@ -164,11 +164,11 @@ is missed without a flag. For final results, run the evidence mode.
 fit:
   sampler:
     name: nautilus          # nautilus, dynesty or pocomc
+    seed: 42                # makes the run reproducible; drawn when absent
     execution:
       processes: auto       # number of parallel processes
     init:                   # options of the sampler, with their native names
       n_live: 2000
-      seed: 42
       filepath: auto        # keep a checkpoint, so an interrupted fit resumes
     run:
       n_eff: 10000
@@ -188,8 +188,21 @@ is Nautilus's `discard_exploration`, which BayMorph sets to `true` unless
 you declare it. BayMorph owns the likelihood, the priors and the
 parameters, which cannot be overridden there, and `execution` owns the
 parallel pool and the progress output. `processes: auto` uses the
-available processors minus two, at most ten. A `seed` makes the run
-reproducible.
+available processors minus two, at most ten.
+
+`seed` belongs to BayMorph, not to the sampler: an integer from 0 to
+`2**32 - 1` that seeds Nautilus, Dynesty and pocoMC alike. Without it
+BayMorph draws a seed for each fit. Either way the seed used is written in
+`fit_summary.json` and `posterior.npz`, under `sampler`, with `seed_source:
+configured` or `drawn`, so a fit can be run again with the same seed. A fit
+that resumed a checkpoint records `resumed_from_checkpoint: true`: its
+random state continued from the checkpoint, and the seed alone does not
+repeat it. A declared seed is part of the checkpoint signature, so a
+checkpoint resumes only with the same seed; a drawn seed is not, so an
+interrupted fit without a seed still resumes. Nautilus's `init.seed` and
+pocoMC's `init.random_state` are still read as the seed when `seed` is
+absent, and declaring both is an error; Dynesty's `init.rstate` is refused,
+and `seed` replaces it.
 
 pocoMC accepts only `uniform`, `normal` and `beta` priors: a fit with a
 `log_uniform` prior runs with Nautilus or Dynesty.

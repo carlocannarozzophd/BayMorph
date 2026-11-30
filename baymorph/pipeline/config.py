@@ -17,6 +17,7 @@ from baymorph.core.correlated_noise import (
 )
 from baymorph.core.header_metadata import validate_declarations
 from baymorph.core.observation import Observation, resolve_seeing_fwhm_pixels
+from baymorph.fitting.backends import resolve_configured_sampler_seed
 from baymorph.fitting.execution import resolve_sampler_execution
 from baymorph.fitting.fast import FAST_DEFAULTS, resolve_fast_settings
 from baymorph.likelihood.factory import normalize_likelihood_type
@@ -1592,7 +1593,9 @@ def validate_sampler_config(sampler_config: dict[str, Any]) -> None:
 
     Native sampler keyword arguments are intentionally not interpreted here.
     They are forwarded by the selected backend to the corresponding upstream
-    constructor or run method.
+    constructor or run method. The one exception is the seed: the
+    backend-neutral ``fit.sampler.seed`` owns the native seed or random
+    state, and is validated by the same rule as the backend applies.
     """
     name = str(sampler_config.get("name", "")).strip().lower()
 
@@ -1626,3 +1629,5 @@ def validate_sampler_config(sampler_config: dict[str, Any]) -> None:
 
     elif "mode" in sampler_config:
         raise ValueError(f"Sampler {name!r} does not define a BayMorph mode.")
+
+    resolve_configured_sampler_seed(name, sampler_config)

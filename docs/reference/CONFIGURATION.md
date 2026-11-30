@@ -177,6 +177,7 @@ fit:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `fit.sampler.seed` | drawn for each fit | Integer from 0 to `2**32 - 1` that seeds Nautilus, Dynesty or pocoMC. The seed used and its source (configured or drawn) are written in `fit_summary.json` and `posterior.npz`. A declared seed is part of the checkpoint signature. It replaces Nautilus `init.seed` and pocoMC `init.random_state`, which are still read when it is absent (declaring both is an error); Dynesty `init.rstate` is refused. |
 | `fit.sampler.mode` | `static` | Dynesty only: `static` uses `dynesty.NestedSampler`, `dynamic` uses `dynesty.DynamicNestedSampler`. |
 | `fit.sampler.execution.processes` | `auto` | Worker processes; `auto` uses the available CPUs minus two, at most ten. |
 | `fit.sampler.execution.progress` | `true` | Show the sampler's progress. |

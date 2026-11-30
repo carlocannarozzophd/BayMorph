@@ -105,11 +105,9 @@ def test_dynesty_runs_multi_observation_problem():
         {
             "name": "dynesty",
             "mode": "static",
+            "seed": 123,
             "init": {
                 "nlive": 20,
-                "rstate": np.random.default_rng(
-                    123
-                ),
             },
             "execution": {
                 "processes": 1,

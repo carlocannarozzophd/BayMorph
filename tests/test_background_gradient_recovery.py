@@ -81,12 +81,10 @@ def _fit_problem(
         {
             "name": "dynesty",
             "mode": "static",
+            "seed": seed,
             "init": {
                 "nlive": 30,
                 "sample": "rwalk",
-                "rstate": np.random.default_rng(
-                    seed
-                ),
             },
             "execution": {
                 "processes": 1,

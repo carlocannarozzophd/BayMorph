@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 
 import numpy as np
 from scipy.stats import (
@@ -84,6 +85,8 @@ class PocoMCFitter:
         init_kwargs=None,
         run_kwargs=None,
         execution: SamplerExecution | None = None,
+        seed: int | None = None,
+        seed_source: str = "configured",
         progress_label: str | None = None,
     ) -> InferenceResult:
         """Run pocoMC using native constructor and run keyword arguments.
@@ -96,6 +99,18 @@ class PocoMCFitter:
         run_kwargs : mapping, optional
             Native keyword arguments forwarded unchanged to
             ``pocomc.Sampler.run``.
+        execution : SamplerExecution, optional
+            Resolved process count and progress display.
+        seed : int, optional
+            Seed of the run, ``0 <= seed < 2**32``, passed as
+            ``Sampler(random_state=seed)``; pocoMC then seeds the global
+            NumPy and PyTorch generators. It owns the native ``init_kwargs``
+            option ``random_state``, which may only repeat the same value.
+            When given, the seed, `seed_source` and whether the run resumed
+            a native state file are recorded in the result provenance.
+            ``None`` forwards ``init_kwargs`` unchanged and records no seed.
+        seed_source : {"configured", "drawn"}, default="configured"
+            Whether `seed` was configured or drawn at run time.
         progress_label : str, optional
             Human-readable BayMorph label displayed around the fit.
 
@@ -154,6 +169,43 @@ class PocoMCFitter:
                     "fit.sampler.execution.progress."
                 )
 
+        if seed is not None:
+            from baymorph.fitting.backends import (
+                validate_sampler_seed,
+                validate_seed_source,
+            )
+
+            seed = validate_sampler_seed(
+                seed,
+                key="pocoMC seed",
+            )
+            seed_source = validate_seed_source(
+                seed_source
+            )
+            native_seed = init_config.get(
+                "random_state"
+            )
+
+            if (
+                native_seed is not None
+                and native_seed != seed
+            ):
+                raise ValueError(
+                    "pocoMC constructor option 'random_state' is owned by "
+                    "fit.sampler.seed and differs from the seed of this "
+                    f"run: {native_seed!r} != {seed}."
+                )
+
+        resume_state_path = run_config.get(
+            "resume_state_path"
+        )
+        resumed_from_checkpoint = bool(
+            resume_state_path is not None
+            and Path(
+                resume_state_path
+            ).exists()
+        )
+
         try:
             import pocomc as pc
         except ImportError as exc:
@@ -203,6 +255,11 @@ class PocoMCFitter:
             runtime_run_config[
                 "progress"
             ] = execution.progress
+
+        if seed is not None:
+            runtime_init_config[
+                "random_state"
+            ] = seed
 
         with sampler_pool(
             processes
@@ -356,6 +413,15 @@ class PocoMCFitter:
             sampler_configuration[
                 "execution"
             ] = execution.as_dict()
+
+        if seed is not None:
+            sampler_configuration.update(
+                {
+                    "seed": seed,
+                    "seed_source": seed_source,
+                    "resumed_from_checkpoint": resumed_from_checkpoint,
+                }
+            )
 
         evidence = EvidenceEstimate(
             logz=logz_value,

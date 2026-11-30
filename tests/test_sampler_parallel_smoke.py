@@ -134,11 +134,9 @@ def test_dynesty_runs_with_two_processes() -> None:
                 "processes": 2,
                 "progress": False,
             },
+            "seed": 123,
             "init": {
                 "nlive": 30,
-                "rstate": np.random.default_rng(
-                    123
-                ),
             },
             "run": {
                 "dlogz": 5.0,

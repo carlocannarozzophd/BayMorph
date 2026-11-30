@@ -105,12 +105,10 @@ def test_sersic_point_source_recovers_extended_and_unresolved_fluxes() -> None:
         {
             "name": "dynesty",
             "mode": "static",
+            "seed": 12345,
             "init": {
                 "nlive": 20,
                 "sample": "rwalk",
-                "rstate": np.random.default_rng(
-                    12345
-                ),
             },
             "execution": {
                 "processes": 1,

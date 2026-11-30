@@ -68,10 +68,10 @@ def test_bulge_disk_ring_sampler_recovers_the_ring() -> None:
         {
             "name": "dynesty",
             "mode": "static",
+            "seed": 12345,
             "init": {
                 "nlive": 60,
                 "sample": "unif",
-                "rstate": np.random.default_rng(12345),
             },
             "execution": {"processes": 1, "progress": False},
             "run": {"dlogz": 0.5},

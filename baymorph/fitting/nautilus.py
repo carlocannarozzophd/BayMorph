@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 from baymorph.fitting.execution import (
@@ -153,9 +155,37 @@ class NautilusFitter:
         init_kwargs=None,
         run_kwargs=None,
         execution: SamplerExecution | None = None,
+        seed: int | None = None,
+        seed_source: str = "configured",
         progress_label: str | None = None,
     ) -> InferenceResult:
-        """Run Nautilus using native constructor and run keyword arguments."""
+        """Run Nautilus using native constructor and run keyword arguments.
+
+        Parameters
+        ----------
+        init_kwargs : mapping, optional
+            Native keyword arguments forwarded to :class:`nautilus.Sampler`.
+        run_kwargs : mapping, optional
+            Native keyword arguments forwarded to ``Sampler.run``.
+        execution : SamplerExecution, optional
+            Resolved process count and progress display.
+        seed : int, optional
+            Seed of the run, ``0 <= seed < 2**32``, passed as
+            ``Sampler(seed=seed)``. It owns the native ``init_kwargs`` option
+            ``seed``, which may only repeat the same value. When given, the
+            seed, `seed_source` and whether the run resumed a native
+            checkpoint are recorded in the result provenance. ``None``
+            forwards ``init_kwargs`` unchanged and records no seed.
+        seed_source : {"configured", "drawn"}, default="configured"
+            Whether `seed` was configured or drawn at run time.
+        progress_label : str, optional
+            Human-readable BayMorph label displayed around the fit.
+
+        Returns
+        -------
+        InferenceResult
+            Canonical backend-neutral BayMorph inference result.
+        """
         init_config = dict(
             {}
             if init_kwargs is None
@@ -206,6 +236,47 @@ class NautilusFitter:
                     "fit.sampler.execution.progress."
                 )
 
+        if seed is not None:
+            from baymorph.fitting.backends import (
+                validate_sampler_seed,
+                validate_seed_source,
+            )
+
+            seed = validate_sampler_seed(
+                seed,
+                key="Nautilus seed",
+            )
+            seed_source = validate_seed_source(
+                seed_source
+            )
+            native_seed = init_config.get(
+                "seed"
+            )
+
+            if (
+                native_seed is not None
+                and native_seed != seed
+            ):
+                raise ValueError(
+                    "Nautilus constructor option 'seed' is owned by "
+                    "fit.sampler.seed and differs from the seed of this "
+                    f"run: {native_seed!r} != {seed}."
+                )
+
+        checkpoint_filepath = init_config.get(
+            "filepath"
+        )
+        resumed_from_checkpoint = bool(
+            checkpoint_filepath is not None
+            and init_config.get(
+                "resume",
+                True,
+            )
+            and Path(
+                checkpoint_filepath
+            ).exists()
+        )
+
         run_config.setdefault(
             "discard_exploration",
             True,
@@ -252,6 +323,11 @@ class NautilusFitter:
             runtime_run_config[
                 "verbose"
             ] = execution.progress
+
+        if seed is not None:
+            runtime_init_config[
+                "seed"
+            ] = seed
 
         with sampler_pool(
             processes,
@@ -494,6 +570,15 @@ class NautilusFitter:
             sampler_configuration[
                 "execution"
             ] = execution.as_dict()
+
+        if seed is not None:
+            sampler_configuration.update(
+                {
+                    "seed": seed,
+                    "seed_source": seed_source,
+                    "resumed_from_checkpoint": resumed_from_checkpoint,
+                }
+            )
 
         evidence_statistical_uncertainty = (
             1.0

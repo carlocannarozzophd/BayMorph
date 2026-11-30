@@ -24,9 +24,19 @@ and the project follows Semantic Versioning in spirit.
   is reliable. It is not when its weighted draws are too poor or when the
   posterior has several modes; then `baymorph run` ends with exit status 3
   and the evidence mode is the one to run. Its settings live in `fit.fast`.
+* `fit.sampler.seed`, one seed for the three nested samplers, Nautilus,
+  Dynesty and pocoMC. Without it BayMorph draws a seed for each fit. The
+  seed used, whether it was declared or drawn, and whether the fit resumed a
+  checkpoint are written in `fit_summary.json` and `posterior.npz`, so every
+  fit of the evidence mode can be run again with its seed.
 
 ### Changed
 
+* Dynesty's `fit.sampler.init.rstate` is no longer accepted: declare
+  `fit.sampler.seed` instead. Nautilus's `init.seed` and pocoMC's
+  `init.random_state` still work when `fit.sampler.seed` is absent;
+  declaring both is an error. The example configuration declares
+  `fit.sampler.seed`.
 * `run_corner_diagnostics`, `run_residual_map_diagnostics` and
   `run_radial_profile_diagnostics` take a `base_dir` keyword, the folder
   against which the configuration of each image is found, for a joint

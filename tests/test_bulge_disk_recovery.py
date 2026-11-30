@@ -172,12 +172,10 @@ def test_bulge_disk_sampler_recovers_linear_gaussian_posterior() -> None:
         {
             "name": "dynesty",
             "mode": "static",
+            "seed": 12345,
             "init": {
                 "nlive": 20,
                 "sample": "rwalk",
-                "rstate": np.random.default_rng(
-                    12345
-                ),
             },
             "execution": {
                 "processes": 1,

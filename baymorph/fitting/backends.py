@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Mapping
+from numbers import Integral
 from typing import Any
 
 from baymorph.fitting.backend import (
@@ -17,6 +19,218 @@ from baymorph.fitting.nautilus import NautilusFitter
 from baymorph.fitting.pocomc import PocoMCFitter
 from baymorph.fitting.problem import InferenceProblem
 from baymorph.results import InferenceResult
+
+
+SAMPLER_SEED_BOUND = 2**32
+"""Exclusive upper bound of a sampler seed: ``0 <= seed < 2**32``."""
+
+_NATIVE_SEED_OPTIONS = {
+    "nautilus": "seed",
+    "pocomc": "random_state",
+}
+"""Native ``init`` seed option still accepted when ``seed`` is absent."""
+
+_OWNED_RANDOM_STATE_OPTIONS = {
+    "dynesty": "rstate",
+}
+"""Native ``init`` random-state option owned by the ``seed`` option."""
+
+_SAMPLER_DISPLAY_NAMES = {
+    "dynesty": "Dynesty",
+    "nautilus": "Nautilus",
+    "pocomc": "pocoMC",
+}
+
+
+def draw_sampler_seed() -> int:
+    """Draw one sampler seed from operating-system entropy.
+
+    Returns
+    -------
+    int
+        Seed with ``0 <= seed < 2**32``, used when the sampler configuration
+        fixes none.
+    """
+    return secrets.randbits(
+        32
+    )
+
+
+def validate_sampler_seed(
+    value: Any,
+    *,
+    key: str = "fit.sampler.seed",
+) -> int:
+    """Return one validated sampler seed.
+
+    Parameters
+    ----------
+    value : int
+        Candidate seed.
+    key : str, default="fit.sampler.seed"
+        Configuration key named in error messages.
+
+    Returns
+    -------
+    int
+        The seed as a Python integer.
+
+    Raises
+    ------
+    TypeError
+        If `value` is a bool or not an integer.
+    ValueError
+        If `value` lies outside ``0 <= seed < 2**32``.
+    """
+    if (
+        isinstance(
+            value,
+            bool,
+        )
+        or not isinstance(
+            value,
+            Integral,
+        )
+    ):
+        raise TypeError(
+            f"{key} must be an integer with 0 <= seed < 2**32; got "
+            f"{value!r} of type {type(value).__name__}."
+        )
+
+    seed = int(
+        value
+    )
+
+    if not 0 <= seed < SAMPLER_SEED_BOUND:
+        raise ValueError(
+            f"{key} must satisfy 0 <= seed < 2**32; got {seed}."
+        )
+
+    return seed
+
+
+def validate_seed_source(
+    value: Any,
+) -> str:
+    """Return one validated seed source, ``"configured"`` or ``"drawn"``."""
+    if value not in {
+        "configured",
+        "drawn",
+    }:
+        raise ValueError(
+            "Sampler seed source must be 'configured' or 'drawn'; got "
+            f"{value!r}."
+        )
+
+    return str(
+        value
+    )
+
+
+def resolve_configured_sampler_seed(
+    name: str,
+    sampler_config: Mapping[str, Any],
+) -> int | None:
+    """Return the seed fixed by one sampler configuration, if any.
+
+    The backend-neutral option is ``fit.sampler.seed``. When it is absent,
+    the native Nautilus ``init.seed`` and pocoMC ``init.random_state`` are
+    accepted as the configured seed. Dynesty's ``init.rstate`` is refused,
+    because the Dynesty random state is owned by ``fit.sampler.seed``. A
+    seed declared as ``None`` counts as absent.
+
+    Parameters
+    ----------
+    name : str
+        Sampler name, ``"nautilus"``, ``"dynesty"`` or ``"pocomc"``.
+    sampler_config : mapping
+        Sampler-configuration envelope, as under ``fit.sampler``.
+
+    Returns
+    -------
+    int or None
+        The validated configured seed, or ``None`` when the configuration
+        fixes none and a seed must be drawn at run time.
+
+    Raises
+    ------
+    TypeError
+        If ``init`` is not a mapping or a seed is not an integer.
+    ValueError
+        If a seed is out of range, if both the backend-neutral and the
+        native seed are given, or if Dynesty ``init.rstate`` is given.
+    """
+    normalized = str(
+        name
+    ).strip().lower()
+    display_name = _SAMPLER_DISPLAY_NAMES.get(
+        normalized,
+        normalized,
+    )
+    init_config = sampler_config.get(
+        "init",
+        {},
+    )
+
+    if not isinstance(
+        init_config,
+        Mapping,
+    ):
+        raise TypeError(
+            "fit.sampler.init must be a mapping."
+        )
+
+    owned_option = _OWNED_RANDOM_STATE_OPTIONS.get(
+        normalized
+    )
+
+    if (
+        owned_option is not None
+        and owned_option in init_config
+    ):
+        raise ValueError(
+            f"{display_name} option fit.sampler.init.{owned_option} is not "
+            f"accepted: the {display_name} random state is owned by "
+            "fit.sampler.seed. Set an integer fit.sampler.seed instead."
+        )
+
+    seed = sampler_config.get(
+        "seed"
+    )
+
+    native_option = _NATIVE_SEED_OPTIONS.get(
+        normalized
+    )
+    native_seed = (
+        None
+        if native_option is None
+        else init_config.get(
+            native_option
+        )
+    )
+
+    if (
+        seed is not None
+        and native_seed is not None
+    ):
+        raise ValueError(
+            f"Both fit.sampler.seed and fit.sampler.init.{native_option} "
+            "are set. Keep only fit.sampler.seed, the backend-neutral seed "
+            "option."
+        )
+
+    if seed is not None:
+        return validate_sampler_seed(
+            seed
+        )
+
+    if native_seed is not None:
+        return validate_sampler_seed(
+            native_seed,
+            key=f"fit.sampler.init.{native_option}",
+        )
+
+    return None
 
 
 def _mapping_section(
@@ -45,9 +259,14 @@ def _mapping_section(
 class _NativeSamplerBackend(InferenceBackend):
     """Thin BayMorph envelope around one built-in sampler.
 
-    BayMorph owns the backend name, the ``execution`` section and any
-    backend-specific envelope option. Entries under ``init`` and ``run``
-    retain their native upstream names and semantics.
+    BayMorph owns the backend name, the ``execution`` section, the ``seed``
+    option and any backend-specific envelope option. Entries under ``init``
+    and ``run`` retain their native upstream names and semantics, except the
+    native seed or random state, which the ``seed`` option owns.
+
+    Every run is seeded: with the configured seed when the configuration
+    fixes one, otherwise with a seed drawn from operating-system entropy.
+    The seed and its source are recorded in the result provenance.
     """
 
     backend_name: str
@@ -70,6 +289,7 @@ class _NativeSamplerBackend(InferenceBackend):
         allowed_envelope = {
             "name",
             *self.envelope_options,
+            "seed",
             "execution",
             "init",
             "run",
@@ -109,6 +329,23 @@ class _NativeSamplerBackend(InferenceBackend):
             ),
         }
 
+        configured_seed = resolve_configured_sampler_seed(
+            self.backend_name,
+            {
+                **resolved,
+                "seed": raw.get(
+                    "seed"
+                ),
+            },
+        )
+
+        if raw.get(
+            "seed"
+        ) is not None:
+            resolved[
+                "seed"
+            ] = configured_seed
+
         super().__init__(
             problem=problem,
             config=resolved,
@@ -132,12 +369,36 @@ class _NativeSamplerBackend(InferenceBackend):
         """Return the stable backend identifier."""
         return self.backend_name
 
+    @property
+    def configured_seed(self) -> int | None:
+        """Return the seed fixed by the configuration, or ``None``."""
+        return resolve_configured_sampler_seed(
+            self.backend_name,
+            self.config,
+        )
+
     def fit(
         self,
         *,
         progress_label: str | None = None,
     ) -> InferenceResult:
-        """Run the sampler with native constructor and run keyword arguments."""
+        """Run the sampler with native constructor and run keyword arguments.
+
+        The configured seed seeds the run; without one, a seed is drawn from
+        operating-system entropy for this run. Either way the seed and its
+        source are recorded in the result provenance.
+        """
+        seed = self.configured_seed
+
+        if seed is None:
+            seed = validate_sampler_seed(
+                draw_sampler_seed(),
+                key="Drawn sampler seed",
+            )
+            seed_source = "drawn"
+        else:
+            seed_source = "configured"
+
         fitter = self.fitter_class(
             problem=self.problem
         )
@@ -155,6 +416,8 @@ class _NativeSamplerBackend(InferenceBackend):
                     "execution"
                 ]
             ),
+            seed=seed,
+            seed_source=seed_source,
             progress_label=progress_label,
         )
 

@@ -1002,11 +1002,12 @@ def test_fit_summary_preserves_complete_sampler_configuration(
     sampler_config = {
         "name": "dynesty",
         "mode": "static",
+        "seed": 42,
         "init": {
             "nlive": 500,
             "sample": "rwalk",
             "future_init_option": 17,
-            "rstate": np.random.default_rng(
+            "future_runtime_option": np.random.default_rng(
                 42
             ),
         },
@@ -1110,12 +1111,13 @@ def test_fit_summary_preserves_complete_sampler_configuration(
 
     assert summary["sampler"]["name"] == "dynesty"
     assert summary["sampler"]["mode"] == "static"
+    assert summary["sampler"]["seed"] == 42
 
     assert summary["sampler"]["init"]["nlive"] == 500
     assert summary["sampler"]["init"]["sample"] == "rwalk"
     assert summary["sampler"]["init"]["future_init_option"] == 17
 
-    assert summary["sampler"]["init"]["rstate"] == {
+    assert summary["sampler"]["init"]["future_runtime_option"] == {
         "__runtime_object__": True,
         "type": "numpy.random.Generator",
         "bit_generator": "PCG64",

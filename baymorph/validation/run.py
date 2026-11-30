@@ -234,9 +234,12 @@ def with_validation_seed(
 ) -> dict[str, Any]:
     """Return production-backend configuration for one validation seed.
 
-    Random-seed configuration remains backend-native. This helper exists only
-    in the research validation harness and does not alter BayMorph's production
-    inference API.
+    The seed of Nautilus, Dynesty and pocoMC is the backend-neutral
+    ``seed`` entry of the sampler configuration, which the backend records
+    in its result. The campaign owns it: a configuration that already
+    declares ``seed``, or a native seed option under ``init``, is refused.
+    This helper exists only in the research validation harness and does
+    not alter BayMorph's production inference API.
     """
     name = str(
         backend_name
@@ -277,7 +280,7 @@ def with_validation_seed(
         )
     )
 
-    seed_key = {
+    native_seed_key = {
         "dynesty": "rstate",
         "nautilus": "seed",
         "pocomc": "random_state",
@@ -285,28 +288,22 @@ def with_validation_seed(
         name
     )
 
-    if seed_key is not None:
-        if seed_key in init:
+    if native_seed_key is not None:
+        if (
+            "seed" in resolved
+            or native_seed_key in init
+        ):
             raise ValueError(
                 f"{name} seed configuration is owned by the "
                 "validation campaign."
             )
 
         if seed is not None:
-            if name == "dynesty":
-                init[
-                    seed_key
-                ] = np.random.default_rng(
-                    int(
-                        seed
-                    )
-                )
-            else:
-                init[
-                    seed_key
-                ] = int(
-                    seed
-                )
+            resolved[
+                "seed"
+            ] = int(
+                seed
+            )
 
     resolved[
         "init"
