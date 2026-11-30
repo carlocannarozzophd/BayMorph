@@ -95,14 +95,19 @@ fig, axes = fit.radial_profile()
 The upper panel shows the median of each annulus on a logarithmic scale; an
 annulus whose median is zero or negative, common in the outskirts where the
 noise dominates, cannot be drawn there and is marked by an open triangle
-just above its lower edge. The lower panel shows the fractional residual
-`(I - I_ML) / I_ML` of every annulus, whatever the sign of its median, so the
-outer residuals of a correct model scatter on both sides of zero. Its
-vertical range is set by the annuli out to the largest radius where the model
-is brighter than the noise: half the 16-84 % pixel range of its annulus in the
-figure of `diagnostics()`, ten times the robust scatter of the median
-residuals in `fit.radial_profile()`, which has no pixel ranges. A residual
-beyond that range is marked by an open triangle on the edge it points to.
+just above its lower edge. In the figure of `diagnostics()` the lower panel
+shows the residual of every annulus in units of the error of its median,
+`(I - I_ML) / sigma`, whatever the sign of the median, so the residuals of a
+correct model scatter about zero within a few units at every radius; the
+grey band marks one unit. The error is that of the median of the annulus
+pixels taken as independent, `sqrt(pi/2)` times half their 16-84 % range over
+the square root of their number: pixels correlated by the PSF or by the noise
+make it too small, and the light gradient across an inner annulus makes it
+too large. The vertical range covers every residual, from 3.5 to at most 10
+units. `fit.radial_profile()`, which has no pixel ranges, shows the
+fractional residual `(I - I_ML) / I_ML` instead. A residual beyond the range
+is marked by an open triangle on the edge it points to, and the legend sits
+beside the panels.
 
 ## The BayMorph style
 

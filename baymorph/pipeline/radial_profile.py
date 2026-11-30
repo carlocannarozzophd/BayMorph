@@ -632,6 +632,7 @@ def _run_single_observation_radial_profiles(
             profile_data_p16=data_statistics.p16,
             profile_data_p84=data_statistics.p84,
             profile_data_mean=data_statistics.mean,
+            profile_data_error=_median_standard_error(data_statistics),
             posterior_profiles=profile_bands,
             component_profiles=component_profiles,
             title=_diagnostic_title(
@@ -934,6 +935,7 @@ def _run_multi_observation_radial_profiles(
                 profile_data_p16=data_statistics.p16,
                 profile_data_p84=data_statistics.p84,
                 profile_data_mean=data_statistics.mean,
+                profile_data_error=_median_standard_error(data_statistics),
                 posterior_profiles=profile_bands,
                 component_profiles=component_profiles,
                 title=object_title,
@@ -979,6 +981,28 @@ def _run_multi_observation_radial_profiles(
         )
 
     return results_by_model
+
+
+def _median_standard_error(statistics) -> np.ndarray:
+    """Return the standard error of the median intensity of each annulus.
+
+    The asymptotic error of the median of ``N`` independent pixels whose
+    scatter is ``sigma``: ``sqrt(pi / 2) * sigma / sqrt(N)``, with ``sigma``
+    the half-width of the 16--84 per cent pixel range of the annulus. Pixels
+    correlated by the PSF or by the noise make it smaller than the true
+    error, and the light gradient across an annulus makes ``sigma`` larger
+    than the noise near the centre. An annulus without pixels gets NaN.
+    """
+    n_pixels = np.asarray(statistics.n_pixels, dtype=float)
+    scatter = 0.5 * (
+        np.asarray(statistics.p84, dtype=float)
+        - np.asarray(statistics.p16, dtype=float)
+    )
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        error = np.sqrt(0.5 * np.pi) * scatter / np.sqrt(n_pixels)
+
+    return np.where(n_pixels > 0, error, np.nan)
 
 
 def run_radial_profile_diagnostics(

@@ -45,10 +45,13 @@ and the project follows Semantic Versioning in spirit.
   field-separated estimator, or band-limited noise, as in resampled or
   drizzled images, for which no estimator setting helps. The rule itself is
   unchanged.
-* The residual panel of the radial-profile figure shows the fractional
-  residual (I − I_ML)/I_ML instead of Δlog10 I. Medians the logarithmic
-  panel cannot draw, and residuals beyond the axis range, are marked with
-  triangles.
+* The residual panel of the radial-profile figure of `diagnostics()` shows
+  the residual of each annulus in units of the error of its median, instead
+  of Δlog10 I, so a correct model scatters within a few units at every
+  radius; `fit.radial_profile()`, which has no pixel ranges, shows the
+  fractional residual. Medians the logarithmic panel cannot draw, and
+  residuals beyond the axis range, are marked with triangles, and the
+  legend sits beside the panels.
 * Dynesty's `fit.sampler.init.rstate` is no longer accepted: declare
   `fit.sampler.seed` instead. Nautilus's `init.seed` and pocoMC's
   `init.random_state` still work when `fit.sampler.seed` is absent;
