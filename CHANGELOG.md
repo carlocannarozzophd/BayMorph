@@ -32,6 +32,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Changed
 
+* The residual panel of the radial-profile figure shows the fractional
+  residual (I − I_ML)/I_ML instead of Δlog10 I. Medians the logarithmic
+  panel cannot draw, and residuals beyond the axis range, are marked with
+  triangles.
 * Dynesty's `fit.sampler.init.rstate` is no longer accepted: declare
   `fit.sampler.seed` instead. Nautilus's `init.seed` and pocoMC's
   `init.random_state` still work when `fit.sampler.seed` is absent;
@@ -44,6 +48,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The radial-profile figure no longer hides annuli whose median is zero
+  or negative, which made the outskirts of a correct fit look brighter than
+  the model.
 * The prior-boundary check now flags a posterior that presses against a
   bound of its prior however wide it is; before, only posteriors narrower
   than about 8 % of the prior range were flagged. It reads bounds written in

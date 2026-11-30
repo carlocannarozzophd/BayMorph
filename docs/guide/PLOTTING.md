@@ -92,6 +92,18 @@ fig, axes, _ = corner_plot(
 fig, axes = fit.radial_profile()
 ```
 
+The upper panel shows the median of each annulus on a logarithmic scale; an
+annulus whose median is zero or negative, common in the outskirts where the
+noise dominates, cannot be drawn there and is marked by an open triangle
+just above its lower edge. The lower panel shows the fractional residual
+`(I - I_ML) / I_ML` of every annulus, whatever the sign of its median, so the
+outer residuals of a correct model scatter on both sides of zero. Its
+vertical range is set by the annuli out to the largest radius where the model
+is brighter than the noise: half the 16-84 % pixel range of its annulus in the
+figure of `diagnostics()`, ten times the robust scatter of the median
+residuals in `fit.radial_profile()`, which has no pixel ranges. A residual
+beyond that range is marked by an open triangle on the edge it points to.
+
 ## The BayMorph style
 
 Every BayMorph figure uses the same style: text typeset with LaTeX in

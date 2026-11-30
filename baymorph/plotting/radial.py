@@ -122,6 +122,90 @@ def _style_radial_axis(
     ax.minorticks_on()
 
 
+def _plot_residual_points(
+    ax,
+    radius,
+    residual,
+    limit,
+    *,
+    edge_color,
+    **marker_style,
+) -> bool:
+    """Plot residual points, marking those beyond the axis range on its edge.
+
+    Returns
+    -------
+    bool
+        Whether any point lies beyond the range and was marked on the edge.
+    """
+    inside = (
+        np.abs(
+            residual
+        )
+        <= limit
+    )
+
+    ax.plot(
+        radius[
+            inside
+        ],
+        residual[
+            inside
+        ],
+        linestyle="none",
+        **marker_style,
+    )
+
+    clipped = False
+
+    for sign, marker in (
+        (
+            1.0,
+            "^",
+        ),
+        (
+            -1.0,
+            "v",
+        ),
+    ):
+        beyond = (
+            sign
+            * residual
+            > limit
+        )
+
+        if not np.any(
+            beyond
+        ):
+            continue
+
+        clipped = True
+
+        ax.plot(
+            radius[
+                beyond
+            ],
+            np.full(
+                int(
+                    np.sum(
+                        beyond
+                    )
+                ),
+                sign
+                * limit,
+            ),
+            marker=marker,
+            linestyle="none",
+            markerfacecolor="none",
+            markeredgecolor=edge_color,
+            markeredgewidth=2,
+            ms=14,
+            clip_on=False,
+        )
+
+    return clipped
+
+
 def plot_radial_profile_diagnostics(
     radius,
     profile_data,
@@ -175,6 +259,17 @@ def plot_radial_profile_diagnostics(
     The observed p16--p84 range describes pixel scatter within each annulus.
     It should not generally be interpreted as the sampling uncertainty of the
     median estimator.
+
+    The upper panel is logarithmic, so an annulus whose median is at or below
+    zero is marked by an open triangle just above its lower edge.
+    The lower panel shows the fractional residual
+    ``(I - I_ML) / I_ML`` of every annulus where the model is positive,
+    whatever the sign of the data, so the residuals of a correct model
+    scatter on both sides of zero where the noise dominates. Its range covers
+    the residuals out to the largest radius where the model exceeds the
+    noise: half the p16--p84 pixel range of its annulus when supplied,
+    otherwise ten times the robust scatter of the median residuals. A residual
+    beyond that range is marked by an open triangle on the edge it points to.
     """
 
     label_size = 35
@@ -283,12 +378,11 @@ def plot_radial_profile_diagnostics(
             profile_data_mean
         )
 
+    # The model and the residuals are drawn wherever the model is defined; the
+    # sign of the data selects nothing but which medians the log panel can show.
     valid = (
         np.isfinite(
             radius
-        )
-        & np.isfinite(
-            log_data
         )
         & np.isfinite(
             log_model
@@ -343,17 +437,34 @@ def plot_radial_profile_diagnostics(
                 radius
             )
             & np.isfinite(
-                log_data
-            )
-            & np.isfinite(
                 log_model
             )
         )
 
-    radius_plot = radius[
+    data_valid = (
         valid
-    ]
-    log_data_plot = log_data[
+        & np.isfinite(
+            log_data
+        )
+    )
+    nonpositive_data = (
+        valid
+        & np.isfinite(
+            profile_data
+        )
+        & (
+            profile_data
+            <= 0.0
+        )
+    )
+    residual_valid = (
+        valid
+        & np.isfinite(
+            profile_data
+        )
+    )
+
+    radius_plot = radius[
         valid
     ]
     log_model_plot = log_model[
@@ -430,8 +541,12 @@ def plot_radial_profile_diagnostics(
         )
 
     ax1.plot(
-        radius_plot,
-        log_data_plot,
+        radius[
+            data_valid
+        ],
+        log_data[
+            data_valid
+        ],
         marker="o",
         linestyle="none",
         markerfacecolor="royalblue",
@@ -442,12 +557,39 @@ def plot_radial_profile_diagnostics(
         label="Observed median",
     )
 
+    if np.any(
+        nonpositive_data
+    ):
+        # A median at or below zero has no logarithm: it is marked just above
+        # the lower edge of the log panel, never dropped without a mark.
+        ax1.plot(
+            radius[
+                nonpositive_data
+            ],
+            np.full(
+                int(
+                    np.sum(
+                        nonpositive_data
+                    )
+                ),
+                0.03,
+            ),
+            marker="v",
+            linestyle="none",
+            markerfacecolor="none",
+            markeredgecolor="royalblue",
+            markeredgewidth=2,
+            ms=14,
+            transform=ax1.get_xaxis_transform(),
+            label=r"Observed median $\leq 0$",
+        )
+
     if (
         log_data_p16 is not None
         and log_data_p84 is not None
     ):
         interval_valid = (
-            valid
+            data_valid
             & np.isfinite(
                 log_data_p16
             )
@@ -653,10 +795,21 @@ def plot_radial_profile_diagnostics(
         label="Maximum likelihood",
     )
 
+    # Fractional residual of every annulus, (I - I_ML) / I_ML. It is linear in
+    # the data, so a median at or below zero keeps its place and its sign.
+    radius_residual = radius[
+        residual_valid
+    ]
     data_residual = (
-        log_data_plot
-        - log_model_plot
-    )
+        profile_data[
+            residual_valid
+        ]
+        - profile_model[
+            residual_valid
+        ]
+    ) / profile_model[
+        residual_valid
+    ]
 
     ax2.axhline(
         0.0,
@@ -665,124 +818,106 @@ def plot_radial_profile_diagnostics(
         lw=ml_linewidth,
     )
 
-    residual_values = [
-        data_residual,
-    ]
-
-    ax2.plot(
-        radius_plot,
-        data_residual,
-        marker="o",
-        linestyle="none",
-        markerfacecolor="royalblue",
-        markeredgecolor="white",
-        markeredgewidth=1.5,
-        alpha=observed_alpha,
-        ms=observed_marker_size,
-    )
+    # The vertical range covers the residuals out to the largest radius where
+    # the model exceeds the noise: half the 16--84% pixel range of its
+    # annulus when it is supplied, otherwise ten times the robust scatter of
+    # the median residuals (1.4826 times their median absolute value). When
+    # no annulus qualifies, it covers every annulus.
+    range_radius = np.inf
 
     if (
-        log_data_p16 is not None
-        and log_data_p84 is not None
+        profile_data_p16 is not None
+        and profile_data_p84 is not None
     ):
-        interval_valid = (
-            valid
+        above_noise = (
+            residual_valid
             & np.isfinite(
-                log_data_p16
+                profile_data_p16
             )
             & np.isfinite(
-                log_data_p84
+                profile_data_p84
             )
             & (
-                log_data_p16
-                <= log_data
+                profile_model
+                > 0.5
+                * (
+                    profile_data_p84
+                    - profile_data_p16
+                )
             )
+        )
+    elif np.any(
+        residual_valid
+    ):
+        median_scatter = 1.4826 * float(
+            np.median(
+                np.abs(
+                    profile_data[
+                        residual_valid
+                    ]
+                    - profile_model[
+                        residual_valid
+                    ]
+                )
+            )
+        )
+        above_noise = (
+            residual_valid
             & (
-                log_data
-                <= log_data_p84
+                profile_model
+                > 10.0
+                * median_scatter
+            )
+        )
+    else:
+        above_noise = residual_valid
+
+    if np.any(
+        above_noise
+    ):
+        range_radius = float(
+            np.max(
+                radius[
+                    above_noise
+                ]
             )
         )
 
-        if np.any(
-            interval_valid
-        ):
-            median_residual = (
-                log_data[
-                    interval_valid
-                ]
-                - log_model[
-                    interval_valid
-                ]
-            )
+    residual_values = [
+        data_residual[
+            radius_residual
+            <= range_radius
+        ],
+    ]
 
-            lower = (
-                log_data[
-                    interval_valid
-                ]
-                - log_data_p16[
-                    interval_valid
-                ]
-            )
+    mean_residual = None
 
-            upper = (
-                log_data_p84[
-                    interval_valid
-                ]
-                - log_data[
-                    interval_valid
-                ]
-            )
-
-            ax2.errorbar(
-                radius[
-                    interval_valid
-                ],
-                median_residual,
-                yerr=np.vstack(
-                    (
-                        lower,
-                        upper,
-                    )
-                ),
-                fmt="none",
-                ecolor="royalblue",
-                elinewidth=2,
-                capsize=4,
-                alpha=0.65,
-            )
-
-    if log_data_mean is not None:
+    if profile_data_mean is not None:
         mean_valid = (
             valid
             & np.isfinite(
-                log_data_mean
+                profile_data_mean
             )
         )
-
+        radius_mean = radius[
+            mean_valid
+        ]
         mean_residual = (
-            log_data_mean[
+            profile_data_mean[
                 mean_valid
             ]
-            - log_model[
+            - profile_model[
                 mean_valid
             ]
-        )
-
-        ax2.plot(
-            radius[
-                mean_valid
-            ],
-            mean_residual,
-            marker="D",
-            linestyle="none",
-            markerfacecolor="none",
-            markeredgecolor="darkorange",
-            markeredgewidth=2,
-            ms=14,
-        )
+        ) / profile_model[
+            mean_valid
+        ]
 
         residual_values.append(
-            mean_residual
+            mean_residual[
+                radius_mean
+                <= range_radius
+            ]
         )
 
     if posterior_total is not None:
@@ -794,7 +929,7 @@ def plot_radial_profile_diagnostics(
         ):
             posterior_residual_valid = valid
 
-            posterior_model_reference = log_model[
+            posterior_model_reference = profile_model[
                 posterior_residual_valid
             ]
 
@@ -822,7 +957,7 @@ def plot_radial_profile_diagnostics(
                 )
             )
 
-            posterior_model_reference = np.interp(
+            posterior_model_reference = 10.0 ** np.interp(
                 posterior_total[
                     "radius"
                 ][
@@ -838,37 +973,20 @@ def plot_radial_profile_diagnostics(
             posterior_residual_valid
         ]
 
-        posterior_p16_res = posterior_total[
-            "p16"
-        ][
-            posterior_residual_valid
-        ]
-
-        posterior_p50_res = posterior_total[
-            "p50"
-        ][
-            posterior_residual_valid
-        ]
-
-        posterior_p84_res = posterior_total[
-            "p84"
-        ][
-            posterior_residual_valid
-        ]
-
-        posterior_low_residual = (
-            posterior_p16_res
-            - posterior_model_reference
-        )
-
-        posterior_med_residual = (
-            posterior_p50_res
-            - posterior_model_reference
-        )
-
-        posterior_high_residual = (
-            posterior_p84_res
-            - posterior_model_reference
+        posterior_low_residual, posterior_med_residual, posterior_high_residual = (
+            10.0
+            ** posterior_total[
+                key
+            ][
+                posterior_residual_valid
+            ]
+            / posterior_model_reference
+            - 1.0
+            for key in (
+                "p16",
+                "p50",
+                "p84",
+            )
         )
 
         ax2.fill_between(
@@ -888,11 +1006,15 @@ def plot_radial_profile_diagnostics(
         )
 
         residual_values.extend(
-            [
+            values[
+                posterior_radius_res
+                <= range_radius
+            ]
+            for values in (
                 posterior_low_residual,
                 posterior_med_residual,
                 posterior_high_residual,
-            ]
+            )
         )
 
     finite_residuals = [
@@ -909,6 +1031,8 @@ def plot_radial_profile_diagnostics(
         )
     ]
 
+    residual_limit = np.inf
+
     if finite_residuals:
         ymax = np.nanmax(
             np.abs(
@@ -924,10 +1048,140 @@ def plot_radial_profile_diagnostics(
             )
             and ymax > 0.0
         ):
+            residual_limit = 1.05 * ymax
+
             ax2.set_ylim(
-                -1.05 * ymax,
-                1.05 * ymax,
+                -residual_limit,
+                residual_limit,
             )
+
+    clipped = _plot_residual_points(
+        ax2,
+        radius_residual,
+        data_residual,
+        residual_limit,
+        marker="o",
+        markerfacecolor="royalblue",
+        markeredgecolor="white",
+        markeredgewidth=1.5,
+        alpha=observed_alpha,
+        ms=observed_marker_size,
+        edge_color="royalblue",
+    )
+
+    if (
+        profile_data_p16 is not None
+        and profile_data_p84 is not None
+    ):
+        interval_valid = (
+            residual_valid
+            & np.isfinite(
+                profile_data_p16
+            )
+            & np.isfinite(
+                profile_data_p84
+            )
+            & (
+                profile_data_p16
+                <= profile_data
+            )
+            & (
+                profile_data
+                <= profile_data_p84
+            )
+        )
+        interval_valid[
+            interval_valid
+        ] = (
+            np.abs(
+                (
+                    profile_data[
+                        interval_valid
+                    ]
+                    - profile_model[
+                        interval_valid
+                    ]
+                )
+                / profile_model[
+                    interval_valid
+                ]
+            )
+            <= residual_limit
+        )
+
+        if np.any(
+            interval_valid
+        ):
+            interval_model = profile_model[
+                interval_valid
+            ]
+
+            ax2.errorbar(
+                radius[
+                    interval_valid
+                ],
+                (
+                    profile_data[
+                        interval_valid
+                    ]
+                    - interval_model
+                )
+                / interval_model,
+                yerr=np.vstack(
+                    (
+                        (
+                            profile_data[
+                                interval_valid
+                            ]
+                            - profile_data_p16[
+                                interval_valid
+                            ]
+                        )
+                        / interval_model,
+                        (
+                            profile_data_p84[
+                                interval_valid
+                            ]
+                            - profile_data[
+                                interval_valid
+                            ]
+                        )
+                        / interval_model,
+                    )
+                ),
+                fmt="none",
+                ecolor="royalblue",
+                elinewidth=2,
+                capsize=4,
+                alpha=0.65,
+            )
+
+    if mean_residual is not None:
+        clipped |= _plot_residual_points(
+            ax2,
+            radius_mean,
+            mean_residual,
+            residual_limit,
+            marker="D",
+            markerfacecolor="none",
+            markeredgecolor="darkorange",
+            markeredgewidth=2,
+            ms=14,
+            edge_color="darkorange",
+        )
+
+    if clipped:
+        ax1.plot(
+            [],
+            [],
+            marker="^",
+            linestyle="none",
+            markerfacecolor="none",
+            markeredgecolor="royalblue",
+            markeredgewidth=2,
+            ms=14,
+            label="Residual beyond the axis",
+        )
 
     ax1.set_ylabel(
         r"$\log_{10} I$",
@@ -935,7 +1189,7 @@ def plot_radial_profile_diagnostics(
     )
 
     ax2.set_ylabel(
-        r"$\Delta \log_{10} I$",
+        r"$\Delta I / I_{\rm ML}$",
         fontsize=label_size,
     )
 

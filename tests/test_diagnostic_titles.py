@@ -170,7 +170,7 @@ def test_radial_plot_uses_latex_labels_and_object_title():
         axes[
             1
         ].get_ylabel()
-        == r"$\Delta \log_{10} I$"
+        == r"$\Delta I / I_{\rm ML}$"
     )
 
     assert fig._suptitle is not None
