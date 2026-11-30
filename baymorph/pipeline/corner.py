@@ -140,10 +140,13 @@ def _simulation_truth_vector(
 
 def _resolve_corner_config(
     config: str | Path | Mapping[str, Any],
+    *,
+    base_dir: str | Path | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Resolve a diagnostic configuration and identify its workflow mode."""
     resolved_config, is_multi_observation, _ = resolve_diagnostic_config(
-        config
+        config,
+        base_dir=base_dir,
     )
 
     return (
@@ -155,16 +158,33 @@ def _resolve_corner_config(
 def run_corner_diagnostics(
     config,
     fit_results,
+    *,
+    base_dir: str | Path | None = None,
 ):
     """Generate and save corner plots for fitted BayMorph models.
 
     Single-observation fits use the established pipeline output tree.
     Multi-observation fits write one corner plot for the single joint
     posterior into the joint analysis output tree.
+
+    Parameters
+    ----------
+    config : dict, str, or pathlib.Path
+        Pipeline or joint multi-observation configuration.
+    fit_results : RealFitProducts, MultiObservationFitProducts, or dict
+        Fit products associated with the configuration.
+    base_dir : str, pathlib.Path, or None, optional
+        Folder against which the relative ``config_path`` of each
+        observation is resolved when ``config`` is a joint configuration
+        given as a mapping, usually the folder of the joint YAML file.
+        Required for such a mapping and refused with a configuration path,
+        which resolves against its own folder. The corner plot itself
+        reads no observation configuration.
     """
     resolved_config, is_multi_observation = (
         _resolve_corner_config(
-            config
+            config,
+            base_dir=base_dir,
         )
     )
 

@@ -739,13 +739,32 @@ class BayMorphRunner:
 
         return self.fit_result
 
+    def _joint_diagnostic_kwargs(self) -> dict[str, Path]:
+        """Return the ``base_dir`` keyword of the joint diagnostics.
+
+        The observation configurations of a joint runner built from a file are
+        resolved against the folder of that file, as its fit does. A
+        single-observation runner passes no keyword.
+        """
+        if not self.is_multi_observation:
+            return {}
+
+        if self.config_base_dir is not None:
+            return {"base_dir": self.config_base_dir}
+
+        # A runner built from a mapping resolves the observation configurations
+        # against the current directory, as its fit does.
+        return {"base_dir": Path.cwd()}
+
     def corner(self) -> None:
         """Generate corner-plot diagnostics."""
         self._require_fit_result("corner")
 
         from baymorph.pipeline import run_corner_diagnostics
 
-        run_corner_diagnostics(self.config, self.fit_result)
+        run_corner_diagnostics(
+            self.config, self.fit_result, **self._joint_diagnostic_kwargs()
+        )
 
         self._status("Corner plots generated")
 
@@ -755,7 +774,9 @@ class BayMorphRunner:
 
         from baymorph.pipeline import run_residual_map_diagnostics
 
-        run_residual_map_diagnostics(self.config, self.fit_result)
+        run_residual_map_diagnostics(
+            self.config, self.fit_result, **self._joint_diagnostic_kwargs()
+        )
 
         self._status("Residual maps generated")
 
@@ -766,7 +787,7 @@ class BayMorphRunner:
         from baymorph.pipeline import run_radial_profile_diagnostics
 
         self.profile_bands = run_radial_profile_diagnostics(
-            self.config, self.fit_result
+            self.config, self.fit_result, **self._joint_diagnostic_kwargs()
         )
 
         self._status("Radial profiles generated")

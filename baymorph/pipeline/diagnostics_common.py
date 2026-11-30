@@ -15,10 +15,12 @@ from baymorph.pipeline.config import (
 
 def resolve_diagnostic_config(
     config: str | Path | Mapping[str, Any],
+    *,
+    base_dir: str | Path | None = None,
 ) -> tuple[
     dict[str, Any],
     bool,
-    Path,
+    Path | None,
 ]:
     """Resolve a diagnostic configuration and identify its workflow mode.
 
@@ -27,19 +29,44 @@ def resolve_diagnostic_config(
     config : str, pathlib.Path, or mapping
         Single-observation configuration path or mapping, or a joint
         multi-observation configuration containing ``observations``.
+    base_dir : str, pathlib.Path, or None, optional
+        Folder against which the relative ``config_path`` of each
+        observation is resolved when ``config`` is a joint configuration
+        given as a mapping, usually the folder of the joint YAML file.
+        Required for such a mapping. A configuration file resolves its
+        relative paths against its own folder, so ``base_dir`` cannot be
+        combined with a path.
 
     Returns
     -------
     tuple
-        ``(resolved_config, is_multi_observation, base_dir)`` where the
-        base directory resolves relative child paths of a joint
-        configuration. Single-observation configurations are resolved
-        against BayMorph defaults; joint configurations are returned raw.
+        ``(resolved_config, is_multi_observation, base_dir)``. The base
+        directory resolves the relative child paths of a joint
+        configuration: the folder of a configuration file, or the given
+        ``base_dir`` for a mapping. A single-observation mapping returns
+        the given ``base_dir``, or None. Single-observation configurations
+        are resolved against BayMorph defaults; joint configurations are
+        returned raw.
+
+    Raises
+    ------
+    ValueError
+        If ``base_dir`` is given with a configuration path, or is missing
+        for a joint configuration given as a mapping.
+    TypeError
+        If ``config`` is neither a path nor a mapping.
     """
     if isinstance(
         config,
         (str, Path),
     ):
+        if base_dir is not None:
+            raise ValueError(
+                "base_dir applies only to a configuration given as a "
+                "mapping; a configuration file resolves its relative paths "
+                "against its own folder."
+            )
+
         path = Path(
             config
         )
@@ -72,10 +99,20 @@ def resolve_diagnostic_config(
         )
 
         if "observations" in raw_config:
+            if base_dir is None:
+                raise ValueError(
+                    "A joint configuration given as a mapping needs "
+                    "base_dir, the folder against which the config_path of "
+                    "each observation is resolved (usually the folder of the "
+                    "joint YAML file); or pass the path of the joint file."
+                )
+
             return (
                 raw_config,
                 True,
-                Path.cwd(),
+                Path(
+                    base_dir
+                ),
             )
 
         return (
@@ -83,7 +120,13 @@ def resolve_diagnostic_config(
                 raw_config
             ),
             False,
-            Path.cwd(),
+            (
+                Path(
+                    base_dir
+                )
+                if base_dir is not None
+                else None
+            ),
         )
 
     raise TypeError(

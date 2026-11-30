@@ -335,6 +335,7 @@ def test_multi_observation_radial_profiles_use_detector_geometries(
             tmp_path
         ),
         fit,
+        base_dir=tmp_path,
     )
 
     assert set(
@@ -483,4 +484,5 @@ def test_multi_observation_radial_profiles_validate_products_before_build(
                 tmp_path
             ),
             fit,
+            base_dir=tmp_path,
         )

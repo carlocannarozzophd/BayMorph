@@ -25,6 +25,13 @@ and the project follows Semantic Versioning in spirit.
   posterior has several modes; then `baymorph run` ends with exit status 3
   and the evidence mode is the one to run. Its settings live in `fit.fast`.
 
+### Changed
+
+* `run_corner_diagnostics`, `run_residual_map_diagnostics` and
+  `run_radial_profile_diagnostics` take a `base_dir` keyword, the folder
+  against which the configuration of each image is found, for a joint
+  configuration given as a mapping, and refuse such a mapping without it.
+
 ### Fixed
 
 * A prior under `fit.background.priors` that the background model does not
@@ -43,6 +50,10 @@ and the project follows Semantic Versioning in spirit.
   slightly lower, by about half the spacing between neighbouring samples
   with equal weights. The rule is documented in `weighted_quantile` and in
   the Results guide.
+* `BayMorphRunner.diagnostics()` of a joint analysis, and so `baymorph run`
+  with diagnostics, now finds the configuration of each image beside the
+  joint file from any working directory; before, it looked in the working
+  directory and stopped when the file was not there.
 * BayMorph depends on scikit-image, which Photutils 3.0, the newest
   Photutils for Python 3.11, needs to deblend sources. Before, on Python
   3.11 without scikit-image, the preparation of an image stopped with an

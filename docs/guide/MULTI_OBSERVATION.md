@@ -147,35 +147,14 @@ runner = BayMorphRunner("configs/joint/joint.yaml")
 result = runner.run()
 ```
 
-or `baymorph run --no-diagnostics configs/joint/joint.yaml`. The runner
+or `baymorph run configs/joint/joint.yaml`. The runner
 prepares every image and builds every PSF in the run directory of that
 image, then fits them together. The joint posterior and the evidence are
 written once, under `runs/galaxy_joint/fits/<model>/`; the model and the
 residuals of each image are written under `observations/<name>/` in the
-same directory.
-
-!!! warning "Diagnostics of a joint analysis"
-
-    `runner.diagnostics()`, and so `runner.run(diagnostics=True)` and
-    `baymorph run` without `--no-diagnostics`, look for the configuration
-    of each image in the working directory instead of beside the joint
-    file, and stop when it is not there. Draw the figures from the path of
-    the joint file instead:
-
-    ```python
-    from baymorph.pipeline import (
-        run_corner_diagnostics,
-        run_radial_profile_diagnostics,
-        run_residual_map_diagnostics,
-    )
-
-    for draw in (run_corner_diagnostics, run_residual_map_diagnostics,
-                 run_radial_profile_diagnostics):
-        draw("configs/joint/joint.yaml", result)
-    ```
-
-    The corner plot is written under `fits/<model>/`, and the figures of
-    each image under `observations/<name>/`.
+same directory. `runner.diagnostics()` draws the corner plot of the joint
+posterior under `fits/<model>/` and the figures of each image under
+`observations/<name>/`.
 
 ## Results
 

@@ -457,6 +457,8 @@ def _run_multi_observation_residual_maps(
 def run_residual_map_diagnostics(
     config,
     fit_results,
+    *,
+    base_dir: str | Path | None = None,
 ):
     """Generate and save pipeline residual-map diagnostics.
 
@@ -474,6 +476,12 @@ def run_residual_map_diagnostics(
         Pipeline or joint multi-observation configuration.
     fit_results : RealFitProducts, MultiObservationFitProducts, or dict
         Fit products associated with the configuration.
+    base_dir : str, pathlib.Path, or None, optional
+        Folder against which the relative ``config_path`` of each
+        observation is resolved when ``config`` is a joint configuration
+        given as a mapping, usually the folder of the joint YAML file.
+        Required for such a mapping and refused with a configuration path,
+        which resolves against its own folder.
 
     Returns
     -------
@@ -486,7 +494,8 @@ def run_residual_map_diagnostics(
         is_multi_observation,
         base_dir,
     ) = _resolve_residual_config(
-        config
+        config,
+        base_dir=base_dir,
     )
 
     if is_multi_observation:

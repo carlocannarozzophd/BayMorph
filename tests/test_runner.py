@@ -1272,9 +1272,12 @@ def test_runner_multi_observation_residual_maps_use_joint_result(
     def fake_run_residual_map_diagnostics(
         config,
         result,
+        *,
+        base_dir,
     ):
         captured["config"] = config
         captured["result"] = result
+        captured["base_dir"] = base_dir
 
     monkeypatch.setattr(
         "baymorph.pipeline.run_residual_map_diagnostics",
@@ -1285,6 +1288,7 @@ def test_runner_multi_observation_residual_maps_use_joint_result(
 
     assert captured["config"] is runner.config
     assert captured["result"] is fit_result
+    assert captured["base_dir"] == Path.cwd()
 
 
 def test_runner_multi_observation_radial_profile_stores_observation_bands(
@@ -1309,9 +1313,12 @@ def test_runner_multi_observation_radial_profile_stores_observation_bands(
     def fake_run_radial_profile_diagnostics(
         config,
         result,
+        *,
+        base_dir,
     ):
         captured["config"] = config
         captured["result"] = result
+        captured["base_dir"] = base_dir
         return expected_bands
 
     monkeypatch.setattr(
@@ -1325,6 +1332,7 @@ def test_runner_multi_observation_radial_profile_stores_observation_bands(
     assert runner.profile_bands is expected_bands
     assert captured["config"] is runner.config
     assert captured["result"] is fit_result
+    assert captured["base_dir"] == Path.cwd()
 
 
 def test_runner_multi_observation_diagnostics_default_to_all_products(
@@ -1510,9 +1518,12 @@ def test_runner_multi_observation_corner_uses_joint_diagnostic(
     def fake_run_corner_diagnostics(
         config,
         result,
+        *,
+        base_dir,
     ):
         captured["config"] = config
         captured["result"] = result
+        captured["base_dir"] = base_dir
 
     monkeypatch.setattr(
         "baymorph.pipeline.run_corner_diagnostics",
@@ -1523,6 +1534,7 @@ def test_runner_multi_observation_corner_uses_joint_diagnostic(
 
     assert captured["config"] is runner.config
     assert captured["result"] is fit_result
+    assert captured["base_dir"] == Path.cwd()
 
 
 

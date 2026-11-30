@@ -140,6 +140,7 @@ def test_multi_observation_corner_uses_joint_posterior_and_joint_path(
             tmp_path
         ),
         fit,
+        base_dir=tmp_path,
     )
 
     assert captured[
@@ -244,6 +245,7 @@ def test_multi_observation_corner_accepts_mapping_of_joint_results(
         {
             "single_sersic": fit,
         },
+        base_dir=tmp_path,
     )
 
     assert len(

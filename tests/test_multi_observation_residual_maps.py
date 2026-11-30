@@ -260,6 +260,7 @@ def test_multi_observation_residual_maps_use_native_products_and_paths(
             tmp_path
         ),
         fit,
+        base_dir=tmp_path,
     )
 
     assert len(
@@ -419,6 +420,7 @@ def test_multi_observation_residual_maps_require_every_observation_product(
                 tmp_path
             ),
             fit,
+            base_dir=tmp_path,
         )
     except ValueError as exc:
         assert (

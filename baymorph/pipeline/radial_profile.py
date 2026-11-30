@@ -984,6 +984,8 @@ def _run_multi_observation_radial_profiles(
 def run_radial_profile_diagnostics(
     config,
     fit_results,
+    *,
+    base_dir: str | Path | None = None,
 ):
     """Generate and save elliptical radial-profile diagnostics.
 
@@ -993,6 +995,19 @@ def run_radial_profile_diagnostics(
 
     Data, maximum-likelihood model components, and posterior predictions are
     measured on fixed best-fit elliptical annuli for each observation.
+
+    Parameters
+    ----------
+    config : dict, str, or pathlib.Path
+        Pipeline or joint multi-observation configuration.
+    fit_results : RealFitProducts, MultiObservationFitProducts, or dict
+        Fit products associated with the configuration.
+    base_dir : str, pathlib.Path, or None, optional
+        Folder against which the relative ``config_path`` of each
+        observation is resolved when ``config`` is a joint configuration
+        given as a mapping, usually the folder of the joint YAML file.
+        Required for such a mapping and refused with a configuration path,
+        which resolves against its own folder.
 
     Returns
     -------
@@ -1005,7 +1020,8 @@ def run_radial_profile_diagnostics(
         is_multi_observation,
         base_dir,
     ) = _resolve_radial_config(
-        config
+        config,
+        base_dir=base_dir,
     )
 
     radial_cfg = _radial_configuration(
