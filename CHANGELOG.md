@@ -48,6 +48,8 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The sky plateau of an image in small physical units, for example
+  erg/s/cm²/Å per pixel, is no longer found at radius 0.
 * A Dynesty fit stopped by `maxiter`, `maxcall`, `logl_max` or, in
   dynamic mode, `maxbatch` before reaching its convergence target now stops
   with an error and saves no result, as a Nautilus fit already did.

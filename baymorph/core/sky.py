@@ -323,7 +323,14 @@ def detect_profile_plateau(
     if not np.isfinite(noise_sigma):
         raise ValueError("Unable to estimate a finite outer-profile noise level.")
 
-    numerical_floor = 10.0 * np.finfo(float).eps * max(1.0, abs(outer_median))
+    # The floor only keeps a profile without scatter from failing on rounding.
+    # It is relative to the largest value of the profile, so that, like the
+    # noise term, it scales with the unit of the image: an absolute floor
+    # would exceed the noise of an image in small physical units and accept
+    # the first window, galaxy included.
+    numerical_floor = (
+        10.0 * np.finfo(float).eps * float(np.max(np.abs(values[valid_indices])))
+    )
 
     tolerance = max(sigma_threshold * noise_sigma, numerical_floor)
 
