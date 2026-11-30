@@ -61,6 +61,47 @@ def _validate_axis_ratio(
     return axis_ratio
 
 
+def _validate_radii(
+    radii: np.ndarray,
+) -> np.ndarray:
+    """Validate and return semi-major-axis radial-bin edges as floats."""
+    radii = np.asarray(
+        radii,
+        dtype=float,
+    )
+
+    if radii.ndim != 1:
+        raise ValueError(
+            "radii must be 1D."
+        )
+
+    if radii.size < 2:
+        raise ValueError(
+            "radii must contain at least two edges."
+        )
+
+    if not np.all(
+        np.isfinite(
+            radii
+        )
+    ):
+        raise ValueError(
+            "radii must contain only finite values."
+        )
+
+    if np.any(
+        np.diff(
+            radii
+        )
+        <= 0.0
+    ):
+        raise ValueError(
+            "radii must be strictly increasing."
+        )
+
+    return radii
+
+
 def elliptical_radius_map(
     shape: tuple[int, int],
     *,
@@ -178,6 +219,178 @@ def elliptical_radius_map(
     )
 
 
+def elliptical_annulus_indices(
+    shape: tuple[int, int],
+    radii: np.ndarray,
+    *,
+    center_x: float,
+    center_y: float,
+    axis_ratio: float = 1.0,
+    position_angle: float = 0.0,
+    mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, ...]:
+    """Return the pixels of each concentric elliptical annulus.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        Image shape as ``(ny, nx)``.
+    radii : ndarray
+        Semi-major-axis radial-bin edges in pixels, strictly increasing.
+    center_x, center_y : float
+        Ellipse centre in detector pixel coordinates.
+    axis_ratio : float, default=1
+        Minor-to-major axis ratio of the annuli.
+    position_angle : float, default=0
+        Counter-clockwise major-axis angle from the positive detector x-axis,
+        in radians.
+    mask : ndarray of bool, optional
+        Pixels excluded from every annulus (``True`` = excluded).
+
+    Returns
+    -------
+    tuple of ndarray
+        One integer array per annulus, ``len(radii) - 1`` in total. Array
+        ``i`` holds, in increasing order, the flat row-major indices into
+        ``image.ravel()`` of the unmasked pixels of annulus ``i``.
+
+    Notes
+    -----
+    The annuli are half-open, ``radii[i] <= r < radii[i + 1]``, where ``r``
+    is the semi-major-axis radius returned by :func:`elliptical_radius_map`.
+    Membership is purely geometric: it depends on the shape, the radii, the
+    ellipse, and the mask, never on pixel values. Non-finite pixel values
+    are dropped when the values of an annulus are extracted, not here, so
+    the same indices serve every image on the same grid.
+    """
+    radii = _validate_radii(
+        radii
+    )
+
+    radius_map = elliptical_radius_map(
+        shape,
+        center_x=center_x,
+        center_y=center_y,
+        axis_ratio=axis_ratio,
+        position_angle=position_angle,
+    )
+
+    valid_geometry = np.ones(
+        shape,
+        dtype=bool,
+    )
+
+    if mask is not None:
+        mask = np.asarray(
+            mask,
+            dtype=bool,
+        )
+
+        if mask.shape != shape:
+            raise ValueError(
+                "mask must have the same shape as image."
+            )
+
+        valid_geometry &= ~mask
+
+    return tuple(
+        np.flatnonzero(
+            (
+                valid_geometry
+                & (
+                    radius_map
+                    >= radii[index]
+                )
+                & (
+                    radius_map
+                    < radii[index + 1]
+                )
+            ).ravel()
+        )
+        for index in range(
+            radii.size - 1
+        )
+    )
+
+
+def _finite_annulus_values(
+    flat_image: np.ndarray,
+    pixel_indices: np.ndarray,
+) -> np.ndarray:
+    """Return the finite values of one annulus in row-major order."""
+    values = flat_image[
+        pixel_indices
+    ]
+
+    return values[
+        np.isfinite(
+            values
+        )
+    ]
+
+
+def radial_profile_from_annuli(
+    image: np.ndarray,
+    *,
+    image_shape: tuple[int, int],
+    annulus_indices: tuple[np.ndarray, ...],
+) -> np.ndarray:
+    """Return the median profile of an image on precomputed annuli.
+
+    Parameters
+    ----------
+    image : ndarray
+        Image on the grid of the annuli.
+    image_shape : tuple of int
+        Shape the annuli were computed for; ``image`` must have this shape.
+    annulus_indices : tuple of ndarray
+        Flat row-major pixel indices of each annulus, as returned by
+        :func:`elliptical_annulus_indices`.
+
+    Returns
+    -------
+    ndarray
+        Median of the finite values in each annulus, or NaN for an annulus
+        without finite values.
+    """
+    image = np.asarray(
+        image,
+        dtype=float,
+    )
+
+    if image.shape != image_shape:
+        raise ValueError(
+            "rendered image shape does not match image_shape."
+        )
+
+    flat_image = image.ravel()
+
+    profile = np.full(
+        len(
+            annulus_indices
+        ),
+        np.nan,
+        dtype=float,
+    )
+
+    for index, pixel_indices in enumerate(
+        annulus_indices
+    ):
+        values = _finite_annulus_values(
+            flat_image,
+            pixel_indices,
+        )
+
+        if values.size:
+            profile[
+                index
+            ] = np.median(
+                values
+            )
+
+    return profile
+
+
 def radial_profile_statistics_from_image(
     image: np.ndarray,
     center_x: float,
@@ -226,59 +439,17 @@ def radial_profile_statistics_from_image(
             "image must be 2D."
         )
 
-    if radii.ndim != 1:
-        raise ValueError(
-            "radii must be 1D."
-        )
-
-    if radii.size < 2:
-        raise ValueError(
-            "radii must contain at least two edges."
-        )
-
-    if not np.all(
-        np.isfinite(
-            radii
-        )
-    ):
-        raise ValueError(
-            "radii must contain only finite values."
-        )
-
-    if np.any(
-        np.diff(
-            radii
-        )
-        <= 0.0
-    ):
-        raise ValueError(
-            "radii must be strictly increasing."
-        )
-
-    radius_map = elliptical_radius_map(
+    annulus_indices = elliptical_annulus_indices(
         image.shape,
+        radii,
         center_x=center_x,
         center_y=center_y,
         axis_ratio=axis_ratio,
         position_angle=position_angle,
+        mask=mask,
     )
 
-    valid = np.isfinite(
-        image
-    )
-
-    if mask is not None:
-        mask = np.asarray(
-            mask,
-            dtype=bool,
-        )
-
-        if mask.shape != image.shape:
-            raise ValueError(
-                "mask must have the same shape as image."
-            )
-
-        valid &= ~mask
+    flat_image = image.ravel()
 
     n_bins = radii.size - 1
 
@@ -307,28 +478,13 @@ def radial_profile_statistics_from_image(
         dtype=int,
     )
 
-    for index in range(
-        n_bins
+    for index, pixel_indices in enumerate(
+        annulus_indices
     ):
-        annulus = (
-            (
-                radius_map
-                >= radii[
-                    index
-                ]
-            )
-            & (
-                radius_map
-                < radii[
-                    index + 1
-                ]
-            )
-            & valid
+        values = _finite_annulus_values(
+            flat_image,
+            pixel_indices,
         )
-
-        values = image[
-            annulus
-        ]
 
         n_pixels[
             index

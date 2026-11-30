@@ -387,3 +387,100 @@ def test_radial_profile_compatibility_interface_returns_statistics_median():
         profile,
         statistics.median,
     )
+
+
+def test_annulus_indices_match_brute_force_elliptical_membership():
+    from baymorph.analysis.radial_profiles import (
+        elliptical_annulus_indices,
+    )
+
+    shape = (
+        37,
+        52,
+    )
+
+    geometry = {
+        "center_x": 23.4,
+        "center_y": 17.7,
+        "axis_ratio": 0.6,
+        "position_angle": 0.9,
+    }
+
+    rng = np.random.default_rng(
+        12345
+    )
+
+    mask = np.zeros(
+        shape,
+        dtype=bool,
+    )
+    mask[
+        3:9,
+        30:44,
+    ] = True
+    mask |= (
+        rng.random(
+            shape
+        )
+        < 0.05
+    )
+
+    radius = elliptical_radius_map(
+        shape,
+        **geometry,
+    )
+
+    radii = np.asarray(
+        [
+            0.0,
+            2.5,
+            5.0,
+            9.0,
+            15.0,
+            float(
+                radius.max()
+            )
+            + 1.0,
+            float(
+                radius.max()
+            )
+            + 2.0,
+        ]
+    )
+
+    indices = elliptical_annulus_indices(
+        shape,
+        radii,
+        mask=mask,
+        **geometry,
+    )
+
+    assert len(
+        indices
+    ) == radii.size - 1
+
+    assert indices[
+        -1
+    ].size == 0
+
+    for index in range(
+        radii.size - 1
+    ):
+        expected = np.flatnonzero(
+            (
+                ~mask
+                & (
+                    radius
+                    >= radii[index]
+                )
+                & (
+                    radius
+                    < radii[index + 1]
+                )
+            ).ravel()
+        )
+
+        assert np.array_equal(
+            indices[index],
+            expected,
+        )
