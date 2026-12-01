@@ -115,7 +115,10 @@ and the project follows Semantic Versioning in spirit.
   and q16 and q84 on either side of it, with the period and the resultant
   length. A fit records the range of such parameters with its result, which
   InferenceResult.summary and median_parameters read. A posterior that does
-  not cross the end of the range keeps its linear quantiles, bit for bit.
+  not cross the end of the range keeps its linear quantiles, bit for bit, as
+  does one spread over the period, whose resultant length is below 0.5. A
+  result saved by an earlier version records no periodic parameters, so its
+  summaries stay linear.
 * The noise scale of a clipped sample, truncated_gaussian_sigma, which
   the preparation uses for the sky scale of the noise model, now stops on a
   relative tolerance. Its absolute floor of 1e-12 in data units stopped the
