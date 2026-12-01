@@ -64,6 +64,14 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* integrate_adaptively, and so the Sersic 'adaptive' validation renderer,
+  now flags a value that is not converged to the requested tolerance: when
+  cells reach max_depth above their local tolerance and the summed error
+  indicator exceeds atol + rtol * |value|, the result has converged = False
+  and a RuntimeWarning is issued. The value itself is unchanged; it used to
+  be returned without any sign, for example 2e-4 off for a central n = 6
+  pixel at the default rtol of 1e-6. The result also reports
+  unconverged_cells, the number of cells stopped by the depth limit.
 * RealFitProducts.radial_profile() now raises ValueError, naming
   runner.radial_profile() and runner.diagnostics(), when the radii and the
   data and model profiles were never measured, as for products loaded with

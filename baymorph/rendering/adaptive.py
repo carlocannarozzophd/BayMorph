@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 
 from baymorph.rendering.cell import IntegrationCell
@@ -24,13 +25,23 @@ class AdaptiveEstimate:
 
 @dataclass(frozen=True, slots=True)
 class AdaptiveIntegrationResult:
-    """Store the result and diagnostics of adaptive cell integration."""
+    """Store the result and diagnostics of adaptive cell integration.
+
+    ``unconverged_cells`` counts the cells accepted only because they reached
+    ``max_depth`` while their local error still exceeded their share of the
+    tolerance. ``converged`` is False when such cells exist and the summed
+    error indicator, ``estimated_error``, also exceeds the tolerance of the
+    whole integral, ``atol + rtol * abs(value)``: the value is then not
+    converged to the requested tolerance.
+    """
 
     value: float
     estimated_error: float
     accepted_cells: int
     refined_cells: int
     maximum_level: int
+    unconverged_cells: int = 0
+    converged: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +160,7 @@ def _integrate_recursively(
             accepted_cells=1,
             refined_cells=0,
             maximum_level=cell.level,
+            unconverged_cells=0 if estimate.accepted else 1,
         )
 
     child_results = tuple(
@@ -180,6 +192,9 @@ def _integrate_recursively(
         maximum_level=max(
             result.maximum_level for result in child_results
         ),
+        unconverged_cells=sum(
+            result.unconverged_cells for result in child_results
+        ),
     )
 
 
@@ -197,6 +212,12 @@ def integrate_adaptively(
     estimate when that cell is reached recursively. Accepted cells contribute
     their refined estimate. Rejected cells are subdivided until the local
     tolerance is satisfied or ``max_depth`` is reached.
+
+    A cell that reaches ``max_depth`` above its local tolerance is still
+    accepted and counted in ``unconverged_cells``. When the summed error
+    indicator then exceeds ``atol + rtol * abs(value)``, the tolerance of the
+    whole integral, the value is returned flagged: ``converged`` is False
+    and a ``RuntimeWarning`` is issued.
     """
     _validate_tolerances(rtol=rtol, atol=atol)
 
@@ -207,7 +228,7 @@ def integrate_adaptively(
 
     coarse = float(integrate(cell))
 
-    return _integrate_recursively(
+    result = _integrate_recursively(
         cell,
         integrate,
         coarse=coarse,
@@ -215,3 +236,21 @@ def integrate_adaptively(
         atol=atol,
         max_depth=max_depth,
     )
+
+    if result.unconverged_cells and result.estimated_error > (
+        atol + rtol * abs(result.value)
+    ):
+        result = replace(
+            result,
+            converged=False,
+        )
+        warnings.warn(
+            f"Adaptive integration reached max_depth={max_depth} before "
+            f"meeting rtol={rtol:g} and atol={atol:g}: the value is not "
+            "converged to the requested tolerance. Raise max_depth or relax "
+            "the tolerance.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
+    return result
