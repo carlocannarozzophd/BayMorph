@@ -213,6 +213,9 @@ def run_multi_observation_fit_from_config(
                 "explicitly."
             )
 
+    if outputs_configured:
+        _require_recordable_joint_config(raw_config, model_name)
+
     # The earlier completion marker and figures are removed only after the
     # problem, the signed checkpoint and the backend have been validated, so a
     # refused run leaves the earlier products byte-identical.
@@ -246,6 +249,39 @@ def run_multi_observation_fit_from_config(
         )
 
     return products
+
+
+def _require_recordable_joint_config(
+    config: Mapping[str, Any], model_name: str
+) -> None:
+    """Refuse a joint configuration that the completion marker cannot record.
+
+    The marker records a digest of the whole joint configuration. A value it
+    cannot take, such as a Python object passed as a native sampler option,
+    would stop the run after the sampling and the saving of the products,
+    with no marker; it is refused before any of them changes.
+    """
+    advice = (
+        "Every entry must be a string, a finite number, a boolean, null, a "
+        "list or a mapping with string keys. The fit was stopped before any "
+        "of its products changed."
+    )
+
+    try:
+        _checkpoint_signature_value(dict(config))
+    except (TypeError, ValueError) as exc:
+        raise type(exc)(
+            f"The configuration of the joint fit of model {model_name!r} cannot "
+            f"be recorded in its completion marker: {exc} {advice}"
+        ) from exc
+
+    try:
+        yaml.safe_dump(dict(config))
+    except yaml.YAMLError as exc:
+        raise TypeError(
+            f"The configuration of the joint fit of model {model_name!r} cannot "
+            f"be written as YAML: {exc}. {advice}"
+        ) from exc
 
 
 def _start_multi_observation_fit_output(

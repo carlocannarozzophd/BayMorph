@@ -99,6 +99,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A joint fit whose configuration holds a value its completion marker
+  cannot record, such as a Python object passed as a native sampler option
+  or a NaN, is now refused before any work, as the fit of one image
+  already was. It used to sample, save its products and then stop without
+  a completion marker.
 * A target in RA and Dec, or a working region in arcsec, on an image
   whose header declares a celestial WCS without its scale, with neither
   CDi_j nor both CDELT1 and CDELT2, is now refused with a message that
