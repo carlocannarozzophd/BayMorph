@@ -356,8 +356,26 @@ class InferenceResult:
         self,
         path: str | Path,
     ) -> Path:
-        """Serialize a canonical BayMorph inference result."""
+        """Serialize a canonical BayMorph inference result.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            Destination of the compressed NumPy archive.
+
+        Returns
+        -------
+        pathlib.Path
+            The path of the archive written: ``path`` itself when its name
+            ends in ``.npz``, otherwise ``path`` with ``.npz`` appended, the
+            name NumPy gives the file.
+        """
         output_path = Path(path)
+
+        if not output_path.name.endswith(".npz"):
+            output_path = output_path.with_name(
+                output_path.name + ".npz"
+            )
 
         output_path.parent.mkdir(
             parents=True,

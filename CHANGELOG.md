@@ -64,6 +64,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* InferenceResult.save now returns the path of the archive it wrote. For a
+  path whose name does not end in .npz, NumPy appends the suffix, and save
+  used to return the path as given, which pointed to no file; it now writes
+  and returns the name with .npz appended. Paths ending in .npz, as the
+  pipeline uses, are unchanged.
 * The validated rendering domains of bulge_broken_disk, bulge_disk_bar,
   bulge_disk_ring and bulge_disk_spiral now include the domain of their
   Sersic bulge (re_bulge at least 1 px, n_bulge at most 6) and, for the bar
