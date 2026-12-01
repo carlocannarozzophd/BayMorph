@@ -125,7 +125,8 @@ _FACTOR_MEANING = (
     "the ratio of the variance of a pixel to the variance that this gain "
     "gives at the same signal: 1 for one exposure that was not resampled or "
     "for a sum of exposures, 1/N for the mean of N exposures, about "
-    "pi/(2N) for their median, times the variance factor of any resampling"
+    "pi/(2N) for their median when N is large, times the variance factor of "
+    "any resampling"
 )
 _ADU_RATE_UNITS = frozenset(
     {"adu/s", "adu/sec", "adu/second", "count/s", "counts/s", "counts/sec", "dn/s"}
@@ -1202,10 +1203,10 @@ def propose_effective_gain(
         Poisson variance that the gain of the detector, as proposed, gives at
         the same signal. It is 1 for one exposure that was not resampled or
         for a sum of exposures, 1/N for the mean of N exposures, about
-        pi/(2N) for their median, and a resampling multiplies it by its own
-        variance factor. For the equivalent gain of a SWarp coadd, which
-        already counts the stacking, it is the factor of the resampling
-        alone.
+        pi/(2N) for their median when N is large, and a resampling multiplies
+        it by its own variance factor. For the equivalent gain of a SWarp
+        coadd, which already counts the stacking, it is the factor of the
+        resampling alone.
     tolerance : float, default=0.15
         Relative departure that triggers a warning.
 

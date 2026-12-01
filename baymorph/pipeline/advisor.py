@@ -2152,8 +2152,8 @@ class ObservationAdvisor:
             Ratio of the variance of a pixel to the variance that the gain of
             the detector gives at the same signal: 1 for one exposure that
             was not resampled or for a sum of exposures, 1/N for the mean of
-            N exposures, about pi/(2N) for their median, times the variance
-            factor of any resampling. It lets the gain of the detector of a
+            N exposures, about pi/(2N) for their median when N is large,
+            times the variance factor of any resampling. It lets the gain of the detector of a
             resampled or combined image, its gain keyword or its exposure
             time, be proposed.
         **config_options
