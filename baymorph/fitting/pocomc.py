@@ -210,8 +210,9 @@ class PocoMCFitter:
             import pocomc as pc
         except ImportError as exc:
             raise ImportError(
-                "pocoMC support requires the optional pocomc dependency. "
-                'Install it with `pip install "baymorph[pocomc]"`.'
+                "pocoMC support requires the pocomc package, a dependency of "
+                "BayMorph, which could not be imported. Install it with "
+                "`pip install pocomc`."
             ) from exc
 
         parameter_set = _parameter_set_from_problem(

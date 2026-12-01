@@ -286,9 +286,9 @@ class NautilusFitter:
             from nautilus import Sampler
         except ImportError as exc:
             raise ImportError(
-                "Nautilus support requires the optional nautilus-sampler "
-                "dependency. Install it with "
-                '`pip install "baymorph[nautilus]"`.'
+                "Nautilus support requires the nautilus-sampler package, a "
+                "dependency of BayMorph, which could not be imported. Install "
+                "it with `pip install nautilus-sampler`."
             ) from exc
 
         if progress_label is not None:

@@ -74,6 +74,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* When Nautilus or pocoMC cannot be imported, the error now names the
+  package to install, `nautilus-sampler` or `pocomc`, both dependencies
+  of BayMorph. It named `baymorph[nautilus]` and `baymorph[pocomc]`,
+  extras that do not exist, so pip installed nothing.
 * `normalized_psf_kernel`, and so `PSFEffect` and `ConvolvedModel` at
   construction, and the placement of a point source now refuse a PSF
   kernel with an even side, as the convolution already did. A point
