@@ -97,7 +97,9 @@ def test_metadata_reads_complete_header() -> None:
 
     reading = metadata.header_reading
 
-    assert reading["saturation"].status == "conflicting"
+    # SATURATE and SATLEVEL are levels of the image only for an image in
+    # counts; this one is in ADU/s.
+    assert reading["saturation"].status == "ambiguous"
     assert reading["saturation"].raw_value == pytest.approx(54652.6192)
     assert reading["psf_fwhm"].raw_value == pytest.approx(0.78812181)
     assert reading["zeropoint"].raw_value == pytest.approx(30.0)
@@ -184,6 +186,7 @@ def test_dimensions_are_required_without_image_shape() -> None:
 def test_disagreeing_saturation_keywords_give_no_saturation() -> None:
     """SATLEVEL and SATURATE that disagree leave the saturation unestablished."""
     header = make_complete_header()
+    header["BUNIT"] = "ADU"
 
     metadata = ObservationMetadata.from_header(header)
 
@@ -194,6 +197,7 @@ def test_disagreeing_saturation_keywords_give_no_saturation() -> None:
 def test_saturate_is_fallback_for_missing_satlevel() -> None:
     """SATURATE should be used when SATLEVEL is unavailable."""
     header = make_complete_header()
+    header["BUNIT"] = "ADU"
     del header["SATLEVEL"]
 
     metadata = ObservationMetadata.from_header(header)
