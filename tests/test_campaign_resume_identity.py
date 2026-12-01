@@ -184,3 +184,12 @@ def test_an_interrupted_save_leaves_the_earlier_archive(tmp_path, monkeypatch):
 
     assert path.read_bytes() == before
     assert sorted(item.name for item in path.parent.iterdir()) == [path.name]
+
+
+def test_a_case_whose_identity_cannot_be_recorded_stops_before_its_fit(tmp_path):
+    campaign = _campaign(tmp_path, sampler={"name": "dynesty", "dlogz": float("nan")})
+
+    with pytest.raises(ValueError, match="finite"):
+        campaign.run_case(0)
+
+    assert not campaign._case_dir(0).exists()

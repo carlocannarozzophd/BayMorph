@@ -287,7 +287,9 @@ and the project follows Semantic Versioning in spirit.
   settings, and the BayMorph source and library versions. Only the same
   case of the same campaign reuses it; any other result is refused, with a
   new root as the remedy, and one that cannot be read counts as a failed
-  case. The driver of the simulation-based calibration checks the same.
+  case. The driver of the simulation-based calibration checks the same. The
+  identity is computed before the fit, so a case whose settings cannot be
+  recorded stops before sampling.
 * InferenceResult.save writes the archive to a temporary file and renames
   it, so an interrupted save leaves the earlier file or none, never a
   truncated archive.

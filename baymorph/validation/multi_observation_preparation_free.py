@@ -245,6 +245,9 @@ class PreparationFreeMultiObservationNoiseCampaign(MultiObservationNoiseCampaign
     def run_case(self, index: int) -> RecoveryResult:
         """Execute one preparation-free native-grid noise realization."""
         self._validate_index(index)
+        # Computed before any work, so a case whose identity cannot be
+        # recorded stops before its fit rather than after it.
+        identity = self.case_identity(index)
 
         try:
             case = self.build_case(index)
@@ -281,7 +284,7 @@ class PreparationFreeMultiObservationNoiseCampaign(MultiObservationNoiseCampaign
             raise
 
         runtime_seconds = perf_counter() - start
-        self._save_result(index, inference_result)
+        self._save_result(index, inference_result, identity)
 
         failure_path = self._failure_path(index)
         if failure_path.exists():

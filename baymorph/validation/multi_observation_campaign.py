@@ -215,6 +215,12 @@ class MultiObservationNoiseCampaign:
             index
         )
 
+        # The identity is computed before any work, so a case whose identity
+        # cannot be recorded stops before its fit rather than after it.
+        identity = self.case_identity(
+            index
+        )
+
         case_id = self._case_id(
             index
         )
@@ -273,6 +279,7 @@ class MultiObservationNoiseCampaign:
         self._save_result(
             index,
             inference_result,
+            identity,
         )
 
         failure_path = self._failure_path(
@@ -388,11 +395,17 @@ class MultiObservationNoiseCampaign:
         self,
         index: int,
         inference_result: InferenceResult,
+        identity: Mapping[str, Any] | None = None,
     ) -> Path:
-        """Save the result of one case with the identity of the case."""
-        identity = self.case_identity(
-            index
-        )
+        """Save the result of one case with the identity of the case.
+
+        ``identity`` is the one :meth:`case_identity` returned before the fit
+        ran; it is computed here when not given.
+        """
+        if identity is None:
+            identity = self.case_identity(
+                index
+            )
 
         inference_result.provenance = {
             **inference_result.provenance,
