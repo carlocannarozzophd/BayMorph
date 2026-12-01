@@ -64,6 +64,16 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* mahalanobis_distance_squared (and InferenceResult.mahalanobis_distance)
+  now tests singularity on the posterior correlation matrix and solves in
+  standardized coordinates, so the result and the test no longer depend on
+  parameter units; a posterior whose standard deviations differ by more than
+  about 1e8 (for example a flux in image units beside an axis ratio) was
+  refused as singular. A parameter whose posterior spread is not resolved by
+  floating-point precision is still refused as fixed. weighted_quantile, and
+  so posterior_summary, now refuses non-finite values, non-finite weights
+  and a total weight that overflows; a NaN sample used to come back as
+  finite, wrong quantiles. Valid quantiles are unchanged bit for bit.
 * truncated_gaussian_sigma (the corrected_std scale of
   estimate_background_constant) now raises ValueError, as documented, when
   its fixed-point iteration does not converge, and when the clipped sample
