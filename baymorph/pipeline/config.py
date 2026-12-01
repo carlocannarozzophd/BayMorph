@@ -589,7 +589,8 @@ def validate_config(config: dict[str, Any]) -> None:
     ValueError
         If a required top-level section or required entry is missing, if a
         top-level section or an entry of a closed section is unknown, if
-        ``outputs.overwrite`` is not a boolean, or if a number is not finite.
+        ``outputs.overwrite`` or ``fit.comparison.enabled`` is not a boolean,
+        or if a number is not finite.
     TypeError
         If a closed section is not a mapping, or if the configuration holds a
         non-string key, a date or a set.
@@ -989,6 +990,16 @@ def validate_config(config: dict[str, Any]) -> None:
     if not isinstance(overwrite, bool):
         raise ValueError(
             f"Config outputs.overwrite must be true or false, not {overwrite!r}."
+        )
+
+    # A truthy value such as 1 or "true" would pass the checks of an enabled
+    # comparison, which test for true, and still start the comparison.
+    comparison_enabled = fit_config.get("comparison", {}).get("enabled", False)
+
+    if not isinstance(comparison_enabled, bool):
+        raise ValueError(
+            "Config fit.comparison.enabled must be true or false, not "
+            f"{comparison_enabled!r}."
         )
 
     _refuse_unrecordable_values(config, "")

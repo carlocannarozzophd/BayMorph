@@ -140,7 +140,7 @@ subsections are rejected.
 | `fit.likelihood.factorization.max_neighbors` | integer | `24` | Neighbours of the factorization; fits use 24. |
 | `fit.likelihood.effective_gain` | mapping | required, no default | Source of the effective gain of the noise model; see below. |
 | `fit.sampler.name` | `nautilus`, `dynesty`, `pocomc` | `nautilus` | Nested sampler of the evidence mode. |
-| `fit.comparison.enabled` | boolean | `false` | Compare models by Bayes factor; requires `fit.models` to be exactly `single_sersic` and `double_sersic`, and the evidence mode. |
+| `fit.comparison.enabled` | boolean | `false` | Compare models by Bayes factor; requires `fit.models` to be exactly `single_sersic` and `double_sersic`, and the evidence mode. Only `true` or `false` is accepted: `1` or a quoted `"true"` is rejected. |
 | `fit.comparison.metric` | string | `bayes_factor` | Comparison metric; only `bayes_factor` is supported. |
 | `fit.background.model` | `constant` or `plane` | `constant` | Residual background fitted with the morphology. |
 | `fit.background.priors` | mapping | | Priors of the background parameters. |

@@ -274,7 +274,7 @@ class BayMorphRunner:
 
             return
 
-        if normalized == "fast" and self.config["fit"]["comparison"]["enabled"]:
+        if normalized == "fast" and self.config["fit"]["comparison"]["enabled"] is True:
             raise ValueError(
                 "Model comparison needs the Bayesian evidence, which the fast "
                 "mode does not compute: disable fit.comparison or use the "

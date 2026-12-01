@@ -64,6 +64,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `fit.comparison.enabled` must be `true` or `false`: a value such as `1` or
+  a quoted `"true"` used to pass the checks of an enabled comparison, which
+  tested for `true`, and still start the comparison after the fits, so a
+  fast fit of two models ended with an error after both fits were saved. It
+  is now refused at validation, and the run and the runner test the flag in
+  the same way.
 * A fast fit no longer stops with an empty error when the finite
   differences of the curvature at a mode leave the posterior support twice,
   as on a posterior piled against a prior bound or a hard limit: the mode

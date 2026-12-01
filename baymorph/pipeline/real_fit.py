@@ -195,7 +195,7 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
 
     comparison_cfg = resolved["fit"]["comparison"]
 
-    if comparison_cfg["enabled"]:
+    if comparison_cfg["enabled"] is True:
         metric = comparison_cfg["metric"]
 
         if metric != "bayes_factor":
