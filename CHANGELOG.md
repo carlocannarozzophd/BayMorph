@@ -117,6 +117,12 @@ from 0.6.0" below.
 
 ### Fixed
 
+* The logarithmic image panels (plot_log_image, the data and model panels
+  of plot_log_data_model_residual, the residual-map report and its PSF
+  panel) set their lower limit relative to the brightest pixels, at
+  1e-4 of the 99.9th percentile, instead of at an absolute 1e-3. An image
+  in small units, such as Jy per pixel, was drawn as one uniform value;
+  the PSF panel now shows four decades of its wings.
 * A fast fit now flags `hessian_outside_support`, and so is unreliable,
   when any mode it found has a fallback covariance, also a mode then
   dropped for its small Laplace mass. That mass comes from the fallback

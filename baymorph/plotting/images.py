@@ -21,9 +21,22 @@ def _log_limits(
     *images,
     lower_percentile: float = 0.5,
     upper_percentile: float = 99.9,
-    floor: float = 1e-3,
+    relative_floor: float = 1e-4,
 ) -> tuple[float, float]:
-    """Return robust positive limits for logarithmic image display."""
+    """Return robust positive limits for logarithmic image display.
+
+    The limits come from the positive finite pixels of all images. The lower
+    limit is their ``lower_percentile``, raised to at least
+    ``relative_floor`` times their ``upper_percentile``; the upper limit is
+    that percentile, at least ten times the lower limit. Both scale with the
+    units of the images, so an image multiplied by a constant is displayed
+    alike. Without any positive pixel the limits are ``(relative_floor, 1)``.
+    """
+    if not 0.0 < relative_floor < 1.0:
+        raise ValueError(
+            "relative_floor must lie in (0, 1)."
+        )
+
     positive_values = []
 
     for image in images:
@@ -38,7 +51,7 @@ def _log_limits(
             positive_values.append(values)
 
     if len(positive_values) == 0:
-        return floor, 1.0
+        return relative_floor, 1.0
 
     positive_values = np.concatenate(
         positive_values,
@@ -56,7 +69,7 @@ def _log_limits(
 
     vmin = max(
         float(vmin),
-        floor,
+        relative_floor * float(vmax),
     )
 
     vmax = max(
