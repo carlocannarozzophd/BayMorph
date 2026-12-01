@@ -1,5 +1,6 @@
 """Sersic morphology model."""
 
+import warnings
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -326,8 +327,16 @@ class SersicModel:
         rtol: float,
         atol: float,
         max_depth: int,
+        allow_unconverged: bool = False,
     ) -> FloatArray:
-        """Integrate detector pixels using adaptive quadrature."""
+        """Integrate detector pixels using adaptive quadrature.
+
+        Each pixel is integrated by
+        :func:`baymorph.rendering.integrate_adaptively`. The pixels whose
+        value it flags as not converged are counted, and the image is judged
+        once: a ``ValueError`` by default, or, with ``allow_unconverged``,
+        the image as computed with one ``RuntimeWarning``.
+        """
         from baymorph.rendering import (
             IntegrationCell,
             integrate_adaptively,
@@ -339,6 +348,7 @@ class SersicModel:
         )
 
         image = np.empty(pixel_x.shape, dtype=float)
+        unconverged = 0
 
         for index in np.ndindex(pixel_x.shape):
             cell = IntegrationCell(
@@ -359,15 +369,43 @@ class SersicModel:
                     )
                 )
 
+            # The image is judged once, below, instead of one warning of the
+            # integrator for each pixel.
             result = integrate_adaptively(
                 cell,
                 integrate,
                 rtol=rtol,
                 atol=atol,
                 max_depth=max_depth,
+                warn_unconverged=False,
             )
 
             image[index] = result.value
+
+            if not result.converged:
+                unconverged += 1
+
+        if unconverged:
+            state = (
+                f"Adaptive Sersic rendering is not converged in {unconverged} "
+                f"of {image.size} pixels at max_depth={max_depth}, "
+                f"rtol={rtol:g} and atol={atol:g}"
+            )
+
+            if not allow_unconverged:
+                raise ValueError(
+                    f"{state}. Raise max_depth, relax rtol or atol, or render "
+                    "with the production 'hybrid' renderer; "
+                    "allow_unconverged=True returns the image as computed, "
+                    "with a warning."
+                )
+
+            warnings.warn(
+                f"{state}; the image is returned as computed, as "
+                "allow_unconverged=True asks.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
 
         return image
 
@@ -425,8 +463,14 @@ class SersicModel:
         atol: float = 1.0e-12,
         max_depth: int = 6,
         origin: tuple[float, float] = (0.0, 0.0),
+        allow_unconverged: bool = False,
     ) -> dict[str, FloatArray]:
-        """Render the Sérsic model as a named single-component model."""
+        """Render the Sérsic model as a named single-component model.
+
+        The keywords are those of :meth:`render`. With ``renderer="adaptive"``
+        an image with pixels not converged at ``max_depth`` raises a
+        ``ValueError`` unless ``allow_unconverged`` is True.
+        """
         return {
             "sersic": self.render(
                 shape=shape,
@@ -436,6 +480,7 @@ class SersicModel:
                 atol=atol,
                 max_depth=max_depth,
                 origin=origin,
+                allow_unconverged=allow_unconverged,
             )
         }
 
@@ -449,6 +494,7 @@ class SersicModel:
         atol: float = 1.0e-12,
         max_depth: int = 6,
         origin: tuple[float, float] = (0.0, 0.0),
+        allow_unconverged: bool = False,
     ) -> FloatArray:
         """Render the continuous model on the requested pixel grid.
 
@@ -459,6 +505,12 @@ class SersicModel:
         numerically difficult Sérsic core.
 
         ``fixed`` and ``adaptive`` remain available for numerical validation.
+        ``adaptive`` refines each pixel until ``rtol`` and ``atol`` are met or
+        ``max_depth`` is reached. When some pixels are not converged at
+        ``max_depth``, it raises a ``ValueError`` that gives their count;
+        with ``allow_unconverged=True`` it returns the image as computed,
+        with one ``RuntimeWarning`` that gives the count. The other renderers
+        do not use ``rtol``, ``atol``, ``max_depth`` or ``allow_unconverged``.
 
         ``point`` evaluates the continuous profile at pixel centers instead
         of integrating over each pixel footprint. It is the correct mode
@@ -476,6 +528,9 @@ class SersicModel:
         self._validate_integration_order(
             integration_order
         )
+
+        if not isinstance(allow_unconverged, (bool, np.bool_)):
+            raise TypeError("allow_unconverged must be True or False.")
 
         if renderer not in {
             "hybrid",
@@ -552,4 +607,5 @@ class SersicModel:
             rtol=rtol,
             atol=atol,
             max_depth=max_depth,
+            allow_unconverged=bool(allow_unconverged),
         )

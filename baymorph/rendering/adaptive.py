@@ -205,6 +205,7 @@ def integrate_adaptively(
     rtol: float,
     atol: float,
     max_depth: int,
+    warn_unconverged: bool = True,
 ) -> AdaptiveIntegrationResult:
     """Integrate one cell through recursive isotropic refinement.
 
@@ -217,7 +218,9 @@ def integrate_adaptively(
     accepted and counted in ``unconverged_cells``. When the summed error
     indicator then exceeds ``atol + rtol * abs(value)``, the tolerance of the
     whole integral, the value is returned flagged: ``converged`` is False
-    and a ``RuntimeWarning`` is issued.
+    and, unless ``warn_unconverged`` is False, a ``RuntimeWarning`` is
+    issued. A caller that acts on the flag itself, as the adaptive Sérsic
+    renderer does for a whole image, passes ``warn_unconverged=False``.
     """
     _validate_tolerances(rtol=rtol, atol=atol)
 
@@ -244,13 +247,15 @@ def integrate_adaptively(
             result,
             converged=False,
         )
-        warnings.warn(
-            f"Adaptive integration reached max_depth={max_depth} before "
-            f"meeting rtol={rtol:g} and atol={atol:g}: the value is not "
-            "converged to the requested tolerance. Raise max_depth or relax "
-            "the tolerance.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+
+        if warn_unconverged:
+            warnings.warn(
+                f"Adaptive integration reached max_depth={max_depth} before "
+                f"meeting rtol={rtol:g} and atol={atol:g}: the value is not "
+                "converged to the requested tolerance. Raise max_depth or "
+                "relax the tolerance.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
     return result

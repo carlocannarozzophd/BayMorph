@@ -46,8 +46,9 @@ def test_a_converged_integral_is_not_flagged() -> None:
 def test_the_sersic_adaptive_renderer_warns_on_an_unconverged_cusp() -> None:
     model = SersicModel(flux=1.0, re=2.0, n=6.0, q=0.8, theta=0.3, x0=3.2, y0=3.4)
 
+    # By default the renderer raises; the opt-out keeps the image and warns.
     with pytest.warns(RuntimeWarning, match="not converged"):
-        model.render((7, 7), renderer="adaptive")
+        model.render((7, 7), renderer="adaptive", allow_unconverged=True)
 
 
 def test_a_smooth_sersic_renders_adaptively_without_warning() -> None:

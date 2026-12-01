@@ -98,6 +98,16 @@ from 0.6.0" below.
 
 ### Changed
 
+* The Sersic 'adaptive' validation renderer now refuses an image in which
+  some pixels are not converged at max_depth: it raises ValueError giving
+  their number, max_depth, rtol and atol, and the remedies, a larger
+  max_depth, a looser tolerance or the production 'hybrid' renderer. It used
+  to return the image with a RuntimeWarning for each such pixel. With
+  render(..., allow_unconverged=True), or the same keyword of
+  render_components, the image is returned as before, with one
+  RuntimeWarning that gives the number of pixels. integrate_adaptively keeps
+  its contract, a flagged result and one RuntimeWarning per call; its new
+  keyword warn_unconverged=False leaves the warning to the caller.
 * The validated domain of boxy_sersic now starts at c0 = -0.5 instead of
   -1, and that of the bar of bulge_disk_bar at q_bar = 0.3 instead of
   0.2; their default priors start there too (c0 from -0.5 to 1, q_bar
