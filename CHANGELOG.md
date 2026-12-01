@@ -38,6 +38,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Changed
 
+* The runner guide now says that a joint fit refused by its checkpoint is
+  fitted anew under a new `outputs.analysis_name`, not a new
+  `object.name`.
 * The Cash and Poisson-Gaussian likelihoods are rejected for every fit
   run from a configuration, as the independent Gaussian already was. Both
   model an image in detector counts, while the prepared image is the

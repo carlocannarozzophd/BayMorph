@@ -104,7 +104,9 @@ of the earlier fit instead of starting anew, and a changed one, such as a
 wider prior, is refused, as is an existing Nautilus checkpoint with
 `fit.sampler.init.resume: false`. To fit the changed problem, give the
 analysis a new `object.name`, or delete the checkpoint and its `.target.json`
-signature, both in the directory of the model fit.
+signature, both in the directory of the model fit. A joint fit keeps its
+checkpoint in the fit directory of the joint analysis, so there the new name
+is the `outputs.analysis_name` of the joint configuration.
 
 A fit of one observation stopped before its sampling starts, by its priors,
 its inputs or its checkpoint, leaves the earlier products of the model as
@@ -115,9 +117,9 @@ passed. At that point the diagnostic figures of the earlier fit of the model,
 removed too, since they were drawn from the posterior that the new fit
 replaces; `diagnostics=True`, `runner.diagnostics()` or `baymorph run` draws
 those of the new fit. A joint fit stopped before its sampling starts keeps
-the `COMPLETE.json` of its earlier fit in the same way, removing it only once
-every check has passed; to fit a changed joint problem anew, write it under a
-new `outputs.analysis_name`.
+the `COMPLETE.json` and the figures of its earlier fit in the same way,
+removing them only once every check has passed; to fit a changed joint
+problem anew, write it under a new `outputs.analysis_name`.
 
 !!! note "Changing the configuration"
 
