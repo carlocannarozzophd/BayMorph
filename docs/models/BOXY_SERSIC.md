@@ -50,7 +50,10 @@ configuration validation enforces. The lower bound of `c0` is provisional,
 until a bench sets its final value: the corners of more discy isophotes,
 towards the rhombus of `c0` = −1, are sampled at pixel centres outside the
 window of the effective-PSF rendering, and alias when they run along the
-rows of pixels. The narrower default prior of `c0`, 1.5 wide instead of 2,
+rows of pixels. The bound holds under any PSF, although that aliasing was
+measured with an empirical PSF: under a Gaussian PSF the pixels are
+integrated adaptively, and the bench may relax it there. The narrower
+default prior of `c0`, 1.5 wide instead of 2,
 also raises the evidence of `boxy_sersic` against a model without `c0`,
 such as `single_sersic`, by ln(2/1.5) = 0.29 against the former default,
 when the posterior of `c0` lies well inside it.
