@@ -23,6 +23,26 @@ builds a PSF (see [Plotting](PLOTTING.md#the-baymorph-style)):
 baymorph run configs/galaxy.yaml
 ```
 
+The fit runs in the inference mode of `fit.mode`: `evidence`, the default,
+samples the posterior with a nested sampler and computes the evidence;
+`fast` gives an approximate posterior without evidence (see
+[Fitting](FITTING.md#the-inference-mode)). Neither `BayMorphRunner` nor
+`run()` takes a mode. `baymorph run --mode fast` overrides `fit.mode` for
+one run, and in Python `set_inference_mode` does the same for the runner,
+before `run()` or `fit()`:
+
+```python
+runner = BayMorphRunner("configs/galaxy.yaml")
+runner.set_inference_mode("fast")
+fit = runner.run(diagnostics=True)
+```
+
+Both refuse the fast mode for a joint fit of several observations, and,
+since it computes no evidence, when `fit.comparison` is enabled.
+A fast fit that is unreliable is still written, marked so, and
+`baymorph run` then ends with exit status 3 instead of 0: for that target,
+run the evidence mode.
+
 ## Run one stage at a time
 
 In a notebook it is often clearer to run the stages separately and look at
@@ -80,17 +100,21 @@ a model made with the same configuration and the same BayMorph code and
 libraries, which its `COMPLETE.json` records, instead of fitting it again,
 says so, and goes on with the models not yet fitted: an interrupted run of
 several models continues where it stopped. It raises `FileExistsError`
-when the finished fit was made with another configuration, or with
-another version of BayMorph or of its numerical libraries. To fit again,
-set `outputs.overwrite: true`, or,
-better, give the analysis a new `object.name`, so that the earlier results
-stay as they are.
+when the finished fit was made with another configuration, with other
+BayMorph source code, or with other versions of Python, NumPy, SciPy,
+Astropy or Photutils, or when its `COMPLETE.json` was written by an
+earlier BayMorph, which did not record them. The configuration it compares
+includes `outputs.overwrite` and `diagnostics`, so a fit made under
+`outputs.overwrite: true` is not reloaded by a later run under `false`: that
+run stops with `FileExistsError`. To fit again, set
+`outputs.overwrite: true`, or, better, give the analysis a new
+`object.name`, so that the earlier results stay as they are.
 
 A fit interrupted before it finished resumes from its checkpoint when the
 sampler keeps one: set `fit.sampler.init.filepath: auto` for Nautilus, or
 `fit.sampler.run.resume_state_path: auto` for pocoMC. A checkpoint made with
 different data, priors or sampler settings is refused rather than resumed.
-Dynesty keeps no checkpoint.
+Dynesty keeps no checkpoint, and neither does a fast fit.
 
 `outputs.overwrite: true` rebuilds the preparation and the PSF, but not the
 measured sky correlation of the noise model, `correlated_gaussian_noise.npz`,

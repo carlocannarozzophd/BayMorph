@@ -9,9 +9,19 @@ for the fit.
 `data.target_position` is the centre of the galaxy to fit, in zero-based
 pixel coordinates of the full image, `x` along the columns and `y` along the
 rows, so that the pixel is `image[y, x]`; `center` uses the centre of the
-image. BayMorph detects the sources in the image and takes as the target the
-one that contains this position, or the nearest one when the position lies on
-no source.
+image. It can be written as a mapping, `{x: 1523.4, y: 987.1}`, as a list
+with `x` first, `[1523.4, 987.1]`, which is read as the same mapping, or as
+`center` in any case, such as `Center`. BayMorph detects the sources in the
+image and takes as the target the one that contains this position, or the
+nearest one when the position lies on no source.
+
+The image covers `x` from −0.5 to its width minus 0.5, and `y` from −0.5
+to its height minus 0.5, since the centre of the first pixel is (0, 0).
+`baymorph config`, `make_config_from_fits` and the observation advisor
+refuse a position in pixels outside the image, with the size of the image:
+a position read in DS9, which counts from one, is larger by one on each
+axis, and `x` and `y` may have been swapped. A position on the sky that
+falls outside the image is refused when it is converted to pixels.
 
 The fit samples the centre of the galaxy, `x0` and `y0`, within a window
 about this position: three times the FWHM of the PSF in a proposal of the

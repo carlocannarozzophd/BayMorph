@@ -26,7 +26,10 @@ and concentration of the galaxy.
     ```
 
     An analytic Gaussian. Useful for simulations and quick tests; a real
-    PSF has wings that a Gaussian does not have.
+    PSF has wings that a Gaussian does not have. A point source, as in
+    `sersic_point_source`, is drawn as the Gaussian centred at its position
+    and evaluated at the centres of the pixels, the convention with which
+    the extended components are convolved.
 
 ## Building an empirical PSF
 
@@ -82,7 +85,10 @@ fig, ax = plot_log_image(psf, title="Empirical PSF", show=True)
 ```
 
 A kernel that is not finite, non-negative, normalized and centred is
-rejected, never repaired.
+rejected, never repaired. So is a kernel with an even side, which has no
+central pixel: the kernels that a configuration builds are odd, and a
+kernel given through the Python API, to the convolution, to a PSF effect or
+to the placement of a point source, must be odd too.
 
 ## The settings to check
 

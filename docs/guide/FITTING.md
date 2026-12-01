@@ -6,8 +6,9 @@ fit = runner.fit()
 
 `fit()` samples the posterior of the model parameters given the prepared
 image, the PSF, the priors and the noise model, and writes the results to
-`fits/<model>/` in the run directory. This page covers the choices that
-define a fit: the model, the priors, the inference mode and the sampler.
+`fits/<model>/` in the run directory (`fits/<model>/fast/` in the fast
+mode). This page covers the choices that define a fit: the model, the
+priors, the inference mode and the sampler.
 
 ## The model
 
@@ -109,11 +110,16 @@ The fast mode works in the coordinates of the prior cube, where every
 prior is uniform, so it respects any prior you declare. It searches the
 posterior from several starting points, takes the curvature at each
 mode, draws from that approximation and reweights every draw with the
-exact likelihood. A position angle with a uniform prior over its whole
-period, `-pi/2` to `pi/2`, is treated as an angle: a galaxy whose
-orientation lies near the ends of that interval is handled exactly. The weights are smoothed with Pareto-smoothed importance
-sampling, whose shape parameter `k` measures how good the approximation
-is: below 0.5 it is good, above 0.7 it is not to be trusted.
+exact likelihood. In the four models that declare the period of their
+position angles, `single_sersic`, `double_sersic`, `sersic_point_source`
+and `bulge_disk`, a position angle whose prior is uniform over its whole
+period of π, such as `-pi/2` to `pi/2`, is treated as an angle: the cut
+of the period is moved half a period away from the first mode found, so
+the posterior of a galaxy whose orientation lies near the ends of the
+interval is not split in two. The weights are smoothed with
+Pareto-smoothed importance sampling, whose shape parameter `k` measures
+how good the approximation is: below 0.5 it is good, above 0.7 it is not
+to be trusted.
 
 ```yaml
 fit:
@@ -128,6 +134,12 @@ fit:
       processes: auto
 ```
 
+The values under `fast` are the defaults, so a fast fit is seeded even
+when `fit.fast` is absent: the same seed gives the same draws, with one
+process or several. `draws` must be at least 400, since a fit whose effective
+sample size is below 400 is unreliable and the effective sample size cannot
+exceed the number of draws.
+
 A fast fit is written to `fits/<model>/fast/`, so it never replaces an
 evidence fit of the same model. It writes whether its approximation is
 reliable, in `fit_summary.txt` and in the `inference` entry of
@@ -137,27 +149,34 @@ reliable, in `fit_summary.txt` and in the `inference` entry of
 | --- | --- |
 | `pareto_k_above_0.7` | the approximation is unreliable |
 | `effective_sample_size_below_400` | too few effective draws |
-| `several_modes` | more than one mode was found: the share of the posterior in each may be wrong |
+| `several_modes` | more than one mode of non-negligible mass was found: the share of the posterior in each may be wrong |
 | `hessian_not_positive_definite` | the curvature at a mode is not that of a maximum |
 | `optimizer_not_converged` | a local search stopped before converging |
 | `hessian_outside_support` | the curvature at a mode could not be measured inside the posterior support, so its approximation is a fallback |
 
 The first three and `hessian_outside_support` make the fit unreliable: for
-that target, run the evidence mode. An unreliable fit is still written, but it is marked so:
-`baymorph run` then ends with exit status 3, and
-`load_real_fit_products` refuses to read it unless you pass
+that target, run the evidence mode. A mode whose curvature is a fallback
+raises `hessian_outside_support` even when it is then dropped for its
+small mass. An unreliable fit is still written, but it is marked so:
+`baymorph run` then ends with exit status 3, and `load_real_fit_products`
+(from `baymorph.pipeline`) refuses to read it unless you pass
 `allow_unreliable=True`. The fast mode has been validated on
 single-component models such as `single_sersic`; for models with several
-components, check its result with the evidence mode. It computes no
-evidence, so it refuses `fit.comparison`, and it is not yet available for
-the joint fit of several observations.
+components, check its result with the evidence mode.
+It computes no evidence, so it refuses `fit.comparison`, and it is not yet
+available for the joint fit of several observations.
 
 The fast mode has known limits. On simulated single-Sérsic galaxies its
 medians agree with those of the evidence mode to 0.1 posterior standard
 deviations or better on average, and its interval widths to better than 7
-percent in median. On a strongly curved posterior its intervals can come out too
-narrow without a flag, and a mode that none of its local searches reaches
-is missed without a flag. For final results, run the evidence mode.
+percent in median. On a strongly curved posterior its intervals can come
+out too narrow without a flag, and a mode that none of its local searches
+reaches is missed without a flag. For final results, run the evidence mode.
+
+A proposal trained on simulated galaxies, which the fast mode could use as
+an option in place of the approximation found by its local searches, is in
+development outside the package (see
+[In development and planned](../index.md#in-development-and-planned)).
 
 ## The sampler
 
@@ -188,8 +207,15 @@ posterior samples at which it stops, 10000 by default. The one exception
 is Nautilus's `discard_exploration`, which BayMorph sets to `true` unless
 you declare it. BayMorph owns the likelihood, the priors and the
 parameters, which cannot be overridden there, and `execution` owns the
-parallel pool and the progress output. `processes: auto` uses the
-available processors minus two, at most ten.
+parallel pool and the progress output: a configuration that sets one of
+them under `init` or `run`, such as Nautilus's `pool` or Dynesty's
+`print_progress`, is refused when it is validated, before the fit changes
+any of its outputs. `processes: auto` uses the available processors minus
+two, at most ten.
+
+A Nautilus or Dynesty run that stops before its convergence target, for
+example on Dynesty's `maxiter` or `maxcall`, ends with an error and saves
+no result.
 
 `seed` belongs to BayMorph, not to the sampler: an integer from 0 to
 `2**32 - 1` that seeds Nautilus, Dynesty and pocoMC alike. Without it
@@ -214,9 +240,11 @@ pocoMC accepts only `uniform`, `normal` and `beta` priors: a fit with a
 `log_uniform` prior runs with Nautilus or Dynesty.
 
 All three samplers, in the evidence mode, return the same result: weighted
-posterior samples and the Bayesian evidence. The choice of sampler changes how the posterior is
-computed, never the scientific problem. [Nested Sampling](../theory/NESTED_SAMPLING.md)
-explains how they work.
+posterior samples and the Bayesian evidence. With pocoMC every weighted
+particle is kept, without the trimming of the smallest weights that pocoMC
+applies by default. The choice of sampler changes how the posterior is
+computed, never the scientific problem.
+[Nested Sampling](../theory/NESTED_SAMPLING.md) explains how they work.
 
 ### How long a fit takes
 
@@ -224,8 +252,9 @@ The cost grows with the number of pixels in the cutout and with the number
 of parameters. On an Apple M2 Pro with ten processes, the simulated example
 of the [Quick Start](QUICK_START.md) takes about a minute and a half, and a
 single Sérsic fit of a 251 x 251 px cutout with an empirical PSF took about
-four minutes with `n_live: 300`. A first look with fewer live points is a good way to
-check a configuration before a full run.
+four minutes with `n_live: 300`. A first look with fewer live points, or
+with the [fast mode](#the-inference-mode), is a good way to check a
+configuration before a full run.
 
 ## Comparing models
 
@@ -239,3 +268,10 @@ factor and writes it to `model_comparison/bayes_factor.json`; other models
 are compared from the log-evidences of their fits. BayMorph ranks models;
 it never picks one for you. [Bayesian Inference](../theory/BAYESIAN_INFERENCE.md#the-evidence-and-model-comparison)
 explains how to read a Bayes factor.
+
+The fast mode computes no evidence, so a configuration that sets both
+`fit.mode: fast` and `fit.comparison.enabled: true` is refused, as is
+`baymorph run --mode fast` on such a configuration. A posterior that
+presses against a bound of its prior makes the evidence depend on where the
+bound was put: the fit of one image run from a configuration checks for
+it, as [Results](RESULTS.md#posteriors-against-a-prior-bound) explains.

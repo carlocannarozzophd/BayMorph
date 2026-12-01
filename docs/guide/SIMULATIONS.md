@@ -33,7 +33,12 @@ fits, convolves it with a Gaussian PSF, adds the sky and the noise, and
 returns every stage: `observation.intrinsic_image`,
 `observation.convolved_image`, `observation.image`, the final noisy image,
 and `observation.truth`, the true parameters. `flux` is the total flux of
-the profile, of which the image holds the part that falls inside it.
+the profile, of which the image holds the part that falls inside it. A
+Sérsic profile is unchanged by a rotation of π, so the truth records
+`theta` reduced onto [−π/2, π/2), the interval of the default prior, where
+the fit recovers it: a `theta` of 120 degrees is recorded as −60 degrees,
+−1.047 rad. The image is rendered with the angle as given, which draws the
+same profile.
 
 ## A simulation in the configuration
 
@@ -57,9 +62,10 @@ Here the angle is given in degrees, `theta_deg`. `runner.simulate()`, or
 of it, to `psf/`; the corner plot of the fit marks the true values.
 
 The simulation renders only a Gaussian PSF: another `simulation.psf.type`,
-or a `fwhm` that is not a positive number, is refused before anything is
-written. With `outputs.overwrite: false` the simulation also stops before
-writing when the image, the PSF, the truth or the `config_resolved.yaml` of
+a `fwhm` that is not a positive number of pixels, or a kernel `size` that is
+not a positive odd number of pixels, is refused before anything is written.
+With `outputs.overwrite: false` the simulation also stops before writing
+when the image, the PSF, the truth or the `config_resolved.yaml` of
 the run exists already, so a second realization never replaces the truth of
 the first; write it under a new `object.name` and `data.image_path`. With
 `true` they are replaced. The truth is written last, so a simulation stopped

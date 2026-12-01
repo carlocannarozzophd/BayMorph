@@ -90,13 +90,31 @@ The likelihood then describes the noise of every pixel with three parts:
 
 [Noise Models](../models/NOISE.md) gives the formula, and the
 [Configuration reference](../reference/CONFIGURATION.md#likelihood) its
-options.
+options. A fit run from a configuration accepts only this likelihood,
+`type: correlated_gaussian`. The independent Gaussian is refused because it
+ignores the correlation of neighbouring pixels, so that its intervals on
+real images come out too narrow. The Cash and Poisson-Gaussian
+likelihoods are refused because they model an image in detector counts,
+while the prepared image is the cutout minus a constant sky, with no
+conversion to counts. All three remain available through the Python API.
 
 If the fit stops because the correlation of the sky is not positive
-definite, the sky also holds structure on scales larger than 8 pixels. The
-message names the setting to declare, and
-[Noise Models](../models/NOISE.md) describes the estimator it selects and
-its limits.
+definite, the message says at which frequency the spectrum of the measured
+kernel reaches its minimum, and how strong the correlation of the sky is
+beyond the kernel, at lags of 9 to 16 pixels, and it names the likely cause:
+
+- a correlation that remains beyond the kernel means that the sky also
+  holds structure on scales larger than 8 pixels, such as a large-scale
+  background field or the unmasked wings of sources. The message names the
+  setting to declare, and [Noise Models](../models/NOISE.md) describes the
+  estimator it selects and its limits;
+- a correlation consistent with zero beyond the kernel, with the minimum
+  near the Nyquist frequency, a period of 2 pixels, is the mark of
+  band-limited noise, as in resampled, drizzled, smoothed or PSF-matched
+  images. No estimator setting removes it, and a larger sky region helps
+  only when the minimum lies within the sampling error of zero.
+
+When neither reading is clear, the message names both.
 
 ## The effective gain
 
@@ -120,6 +138,16 @@ fit:
       gain: 2.5
 ```
 
+These declared gains are those of the detector: they hold for one exposure
+that was not resampled, or for a sum of exposures. For a combined or
+resampled image, the effective gain is the gain of the detector divided by
+the *resampling variance factor*: the ratio of the variance of a pixel to
+the variance that the gain of the detector gives at the same signal. The
+factor is 1 for one exposure that was not resampled or for a sum of
+exposures, 1/N for the mean of N exposures, about π/(2N) for their median
+when N is large, times the variance factor of any resampling, which is at
+most 1 because a resampling smooths the noise.
+
 `measured_sky` and `sky_level` assume that the sky noise is the Poisson
 noise of the sky. They require a sky level at least ten times the sky noise,
 and they return a slightly lower gain when read noise is not negligible: on
@@ -129,6 +157,18 @@ sky is still in the image, and otherwise leave the gain for you to declare:
 the fit refuses to start without it. The observation advisor also proposes
 a sky level that the header records, or the gain of the detector (see
 [Writing a Configuration](CONFIGURING.md#interactively-in-a-notebook)).
+For an image whose header records a combination or a resampling, such as a
+number of combined exposures `NCOMBINE` above 1 or the drizzle kernel
+`D001KERN` of an HST image, and for any image in counts per second, it
+proposes the gain of the detector only when you declare the resampling
+variance factor (`--resampling-variance-factor` with
+`baymorph config --advise`, or `resampling_variance_factor` in
+`propose_config`), and divides the gain by it. A gain from the sky divides
+the sky level by the measured variance of the sky, which already holds the
+factor: the advisor expects it to equal the gain of the detector divided by
+the factor, and warns when the two differ by more than 15 percent.
+[Supported Images](../reference/SUPPORTED_IMAGES.md) lists the keywords it
+reads.
 
 The gain used by a fit is recorded in its summary:
 
@@ -145,3 +185,11 @@ fit.summary()["likelihood"]["effective_gain"]
   `data.noise_map_path` is rejected.
 - The correlation of the sky is estimated from the sky region of the
   cutout; a small cutout gives a noisy estimate.
+- The measured correlation of the sky, `correlated_gaussian_noise.npz`, and
+  its nearest-neighbour factorizations, in `correlated_gaussian_vecchia/`,
+  are immutable products of the preparation: `outputs.overwrite: true`
+  rebuilds the preparation but never them. When the rebuilt preparation
+  differs from the earlier one, the fit stops before writing anything, and
+  its message names both and the remedy: write the analysis under a new
+  `object.name`, or delete both to build them from the new preparation
+  ([The Runner](RUNNER.md#running-again)).

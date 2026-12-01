@@ -26,18 +26,25 @@ gives `re` = 15.01 (+0.21/−0.21) px.
 The quantiles place each sample at the middle of its weight in the
 cumulative distribution and interpolate linearly between samples (with equal
 weights, this is the Hazen rule of `numpy.quantile`). The validation helpers
-of `baymorph.validation` use the same rule.
+of `baymorph.validation` use the same rule. Samples and weights must be
+finite: a posterior with a NaN or infinite sample is refused when it is
+built, with the names of the parameters that hold one.
 
-A position angle whose prior is uniform over one period, `theta` from −π/2
-to π/2, is periodic: a posterior near ±π/2 lies on both ends of the range,
-where linear quantiles mean nothing. Its summary is taken on the branch of
-the posterior: the circle is cut opposite the shortest arc that holds 99.9
-percent of the weight, the median is given in the range of the prior, and
-`q16` and `q84` on either side of it, so a bound may fall outside the range;
-the summary then also gives `period` and `resultant_length`, the modulus of
+In a fit of one image, with one of the four models that declare the period
+of their position angles (`single_sersic`, `double_sersic`,
+`sersic_point_source` and `bulge_disk`), a position angle whose prior is
+uniform over one period, such as `theta` from −π/2 to π/2, is periodic: a
+posterior near ±π/2 lies on both ends of the range, where linear quantiles
+mean nothing. Its summary is taken on the branch of the posterior: the
+circle is cut opposite the shortest arc that holds 99.9 percent of the
+weight, the median is given in the range of the prior, and `q16` and `q84`
+on either side of it, so a bound may fall outside the range. The summary of
+such a parameter also gives `period` and `resultant_length`, the modulus of
 the weighted mean of exp(2πi(θ − lower)/period). A posterior that does not
 cross the end of the range, or whose resultant length is below 0.5, keeps
-its linear quantiles.
+its linear quantiles. The fit records the period and the range of these
+parameters with its result, in `posterior.npz`. A result saved by an earlier
+version of BayMorph records none, so its summaries stay linear.
 
 A table of every parameter:
 
@@ -52,7 +59,7 @@ Table(rows=[
 
 | Attribute | Content |
 | --- | --- |
-| `posterior.median_parameters` | the posterior median of every parameter |
+| `posterior.median_parameters` | the posterior median of every parameter, the median of `summary()` |
 | `posterior.best_parameters` | the sample of highest likelihood |
 | `posterior.samples`, `posterior.weights` | the weighted posterior samples and their normalized weights |
 | `posterior.equal_weight_samples` | samples of equal weight, derived from the weighted ones, for plotting |
@@ -64,10 +71,10 @@ and positions in pixels of the cutout, angles in radians. The
 
 !!! note "Weighted samples"
 
-    A nested sampler returns samples with weights. Summaries, intervals
-    and evidences are computed from the weighted samples, which are the
-    result of the fit; the equal-weight samples are a convenience for
-    plots.
+    The samplers and the fast mode return samples with weights.
+    Summaries, intervals and evidences are computed from the weighted
+    samples, which are the result of the fit; the equal-weight samples are
+    a convenience for plots.
 
 ## Evidence and goodness of fit
 
@@ -84,23 +91,32 @@ degrees of freedom: close to 1 when the model and the noise model describe
 the image, larger when the galaxy has structure the model lacks or the
 noise model misses something.
 
+A fit of the [fast mode](FITTING.md#the-inference-mode) computes no
+evidence: `posterior.logz` and `posterior.logz_error` are `None`. It carries
+instead the verdict on its approximation, in
+`posterior.diagnostics["reliable"]` and `posterior.diagnostics["flags"]`,
+the same verdict that `fit_summary.txt` and `fit_summary.json` record.
+
 ## Posteriors against a prior bound
 
 When the posterior of a parameter presses against a bound of its prior, its
 median, its interval and the evidence depend on where the bound was put.
-After a fit run from a configuration, BayMorph checks every parameter and
-writes the verdict in `fit.summary()["prior_boundary_diagnostics"]` and in
-`fit_summary.json`. A parameter is flagged, with a warning, when posterior
-mass lies outside the prior, when at least 1 % of it lies within 0.1 % of the
-prior range from a bound, or when the posterior density next to a bound
-reaches exp(−2), about 0.14, of its peak. The last test compares the
+After the fit of one image run from a configuration, in either inference
+mode, BayMorph checks every parameter and writes the verdict in
+`fit.summary()["prior_boundary_diagnostics"]` and in `fit_summary.json`.
+A parameter is flagged, with a warning, when posterior mass lies outside
+the prior, when at least 1 % of it lies within 0.1 % of the prior range
+from a bound, or when the posterior density next to a bound reaches
+exp(−2), about 0.14, of its peak. The last test compares the
 posterior with itself, so it flags a posterior cut by a bound however wide it
 is: a Gaussian posterior is flagged when its peak lies within about 2.3
 standard deviations of a bound. Positions are measured in the coordinates of
 the prior, linear for a uniform prior and logarithmic for a log-uniform one,
 and the bounds are read as the fit reads them, so `5e3` written in YAML is
 the number 5000. A parameter that cannot be checked, for instance one with a
-normal prior, is listed under `not_evaluated_parameters` with the reason.
+normal prior, is listed under `not_evaluated_parameters` with the reason; so
+is a periodic position angle whose prior covers its whole period, whose
+bounds are not boundaries.
 
 ## Images
 
@@ -131,14 +147,20 @@ posterior.mahalanobis_distance(truth)
 
 ## Reading results later
 
-Every fit writes its products to `fits/<model>/` in the run directory, and
-the weighted posterior to `posterior.npz`. In a new session, load it with:
+Every fit writes its products to `fits/<model>/` in the run directory
+(`fits/<model>/fast/` in the fast mode), and the weighted posterior to
+`posterior.npz`. In a new session, load it with:
 
 ```python
 from baymorph import InferenceResult
 
 posterior = InferenceResult.load("runs/galaxy/fits/single_sersic/posterior.npz")
 ```
+
+`posterior.save(path)` writes the same archive elsewhere and returns its
+path. A name without `.npz` gets the suffix, and the returned path
+includes it: `posterior.save("galaxy_fit")` writes and returns
+`galaxy_fit.npz`.
 
 The images are NumPy files in the same directory, read with `numpy.load`,
 and `fit_summary.json` holds the statistics and the evidence. Every file is

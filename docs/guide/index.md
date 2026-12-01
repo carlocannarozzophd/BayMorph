@@ -14,7 +14,7 @@ configuration file describes the whole analysis, and one object, the
 | 3. Prepare | Cut out the target, mask the other sources, subtract the sky and measure the noise. | `prepare_image()` | [Target and Cutout](IMAGE.md), [Masks](MASKS.md), [Sky and Noise](SKY_AND_NOISE.md) |
 | 4. PSF | Select isolated stars and build the point-spread function from them, or use an analytic one. | `select_psf_candidates()`, `build_psf()` | [Point-Spread Function](PSF.md) |
 | 5. Fit | Sample the posterior of the model parameters, with a nested sampler by default. | `fit()` | [Fitting](FITTING.md) |
-| 6. Results | Read the parameter estimates and the evidence, and draw the diagnostic figures. | `diagnostics()` | [Results](RESULTS.md), [Plotting](PLOTTING.md) |
+| 6. Results | Read the parameter estimates and, in the evidence mode, the evidence, and draw the diagnostic figures. | `diagnostics()` | [Results](RESULTS.md), [Plotting](PLOTTING.md) |
 
 The whole sequence is one call:
 
@@ -36,7 +36,11 @@ galaxy model, convolves it with the PSF, integrates it over the detector
 pixels, adds the residual background, and compares the result with the
 prepared image through the likelihood of the noise model. The sampler
 explores the parameter space in proportion to likelihood times prior and
-returns weighted posterior samples together with the Bayesian evidence. The
+returns weighted posterior samples together with the Bayesian evidence:
+this is the default `evidence` mode, with a nested sampler.
+`fit.mode: fast`, or `baymorph run --mode fast`, gives an approximate
+posterior without evidence, not yet for joint fits; see
+[Fitting](FITTING.md#the-inference-mode). The
 [Models](../models/index.md) section describes every model, the
 [Theory](../theory/BAYESIAN_INFERENCE.md) section the statistics behind the
 fit, and the [Configuration reference](../reference/CONFIGURATION.md) every

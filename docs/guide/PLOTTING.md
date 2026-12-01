@@ -7,7 +7,8 @@ runner.diagnostics()
 ```
 
 `diagnostics()` writes three figures for each fitted model to
-`fits/<model>/` in the run directory:
+`fits/<model>/` in the run directory (`fits/<model>/fast/` for a fit of the
+fast mode):
 
 | File | Shows |
 | --- | --- |
@@ -85,12 +86,30 @@ fig, axes, _ = corner_plot(
 )
 ```
 
+The limits of every panel are set by the samples: a true value outside
+them is clipped and does not widen the panels, so each marginal lines up
+with the contours below it. `write_medians=True` writes the median and the
+one-sigma interval of each parameter in the title of its diagonal panel,
+and keeps the label given by `title`. For a simulated image, the corner
+plot of `diagnostics()` marks the true values. In the four models that
+declare the period of their position angles (see
+[Fitting](FITTING.md#the-inference-mode)), a true position angle is moved
+onto the period that starts at the lower bound of its prior, where the
+posterior of a correct recovery lies. The corner plot of a joint fit of
+several images marks no true values, and draws each hierarchical or
+wavelength parameter once per image, as `<name>__<image>` (see
+[Several Observations](MULTI_OBSERVATION.md#results)).
+
 **The radial profile**, once `runner.radial_profile()` or
 `runner.diagnostics()` has measured it:
 
 ```python
 fig, axes = fit.radial_profile()
 ```
+
+Before either has run, and for products loaded with
+`load_real_fit_products`, `fit.radial_profile()` raises an error that names
+the two methods.
 
 The upper panel shows the median of each annulus on a logarithmic scale; an
 annulus whose median is zero or negative, common in the outskirts where the
@@ -103,11 +122,13 @@ grey band marks one unit. The error is that of the median of the annulus
 pixels taken as independent, `sqrt(pi/2)` times half their 16-84 % range over
 the square root of their number: pixels correlated by the PSF or by the noise
 make it too small, and the light gradient across an inner annulus makes it
-too large. The vertical range covers every residual, from 3.5 to at most 10
-units. `fit.radial_profile()`, which has no pixel ranges, shows the
-fractional residual `(I - I_ML) / I_ML` instead. A residual beyond the range
-is marked by an open triangle on the edge it points to, and the legend sits
-beside the panels.
+too large. The residual of the mean of each annulus is drawn in units of its
+own error, `sigma / sqrt(pi/2)`, and the posterior band in units of `sigma`.
+The vertical range covers every residual, from 3.5 to at most 10 units.
+`fit.radial_profile()`, which has no pixel ranges, shows the fractional
+residual `(I - I_ML) / I_ML` of every annulus where the model is positive
+instead. A residual beyond the range is marked by an open triangle on the
+edge it points to, and the legend sits beside the panels.
 
 ## The BayMorph style
 

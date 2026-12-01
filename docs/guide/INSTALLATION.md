@@ -19,9 +19,10 @@ Computer Modern fonts instead:
 export BAYMORPH_USETEX=0
 ```
 
-`baymorph run` draws the diagnostics of the fit, unless given
-`--no-diagnostics`, and a figure of every PSF it builds, as in the packaged
-example; `baymorph config --advise` draws a figure of the PSF it builds.
+`baymorph run` draws the diagnostics of the fit, as in the packaged
+example, unless given `--no-diagnostics`, and the figures of every
+empirical PSF it builds; `baymorph config --advise` draws those of the
+empirical PSF it builds.
 [The BayMorph style](PLOTTING.md#the-baymorph-style) describes the
 typesetting.
 

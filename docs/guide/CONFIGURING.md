@@ -47,7 +47,15 @@ of the galaxy within a window about it, so it must be the centre (see
 write it in pixels.
 
 Every key, with its default, is listed in the
-[Configuration reference](../reference/CONFIGURATION.md).
+[Configuration reference](../reference/CONFIGURATION.md). A misspelt key is
+not ignored: an unknown top-level section, or an unknown entry of most
+sections, stops the run before any work and names the accepted entries. The
+reference says which sections the rule covers.
+
+The configuration above fixes no seed for the nested sampler, and neither
+does one written by `baymorph config`: each fit of the evidence mode then
+draws a seed and records it with its products. Declare `fit.sampler.seed`,
+an integer, to fix it; see [Fitting](FITTING.md#the-sampler).
 
 ## Three ways to write it
 
@@ -63,7 +71,9 @@ baymorph config data/galaxy.fits \
 ```
 
 `--uniform-prior` can be repeated for any parameter. The options are listed
-in [Command Line](../reference/CLI.md).
+in [Command Line](../reference/CLI.md). `baymorph config` never replaces an
+existing YAML file, which may hold your edits: it stops with an error and
+exit status 1, and `--output` writes the new configuration to another path.
 
 With `--advise`, the command lets the observation advisor described below
 propose the configuration instead:
@@ -80,7 +90,9 @@ baymorph config data/galaxy.fits \
 It prints what the header holds, prepares the image and builds its PSF in
 the run directory, where the fit reuses them, and prints the proposal with
 the source of every prior. The configuration is written only when you run
-the same command again with `--accept`. Several `--model`
+the same command again with `--accept`; a file that already holds the same
+proposal is left as it is, and one that differs is refused, with the keys
+that differ. Several `--model`
 options give one configuration with every model, each fitted separately;
 with several models, a declared prior names its model, as in
 `--uniform-prior double_sersic.q_bulge 0.4 1`.
@@ -215,12 +227,15 @@ scaling and the stacking of its inputs, so it is not multiplied by the
 exposure time. For a
 resampled or combined image, such as a drizzled one or a stack whose
 `NCOMBINE` is above 1, and for any image in counts per second, it is
-proposed only when you declare the resampling variance factor, and is
-divided by it. The factor is the ratio of the variance of a pixel to the
-variance that the proposed gain gives at the same signal: 1 for one
+proposed only when you declare the resampling variance factor,
+`resampling_variance_factor` of `propose_config` or
+`--resampling-variance-factor` of `baymorph config --advise`, and is
+divided by it (see [Sky and Noise](SKY_AND_NOISE.md#the-effective-gain)).
+The factor is the ratio of the variance of a pixel to the variance that
+the gain of the detector gives at the same signal: 1 for one
 exposure that was not resampled or for a sum of exposures, 1/N for the
-mean of N exposures, about π/(2N) for their median, times the variance
-factor of any resampling; for the equivalent gain of SWarp, which already
+mean of N exposures, about π/(2N) for their median when N is large,
+times the variance factor of any resampling; for the equivalent gain of SWarp, which already
 counts the stacking, the factor of the resampling alone. When
 the header gives the saturation level in the units of the image, half of
 it becomes the brightest star allowed for the PSF. The faintest star

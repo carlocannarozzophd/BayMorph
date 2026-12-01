@@ -49,7 +49,8 @@ In the `detector` frame, `x0` and `y0` are pixels of each prepared cutout,
 as in a fit of one image, so their priors must be written in cutout pixels:
 the target position minus the cutout origin. Before sampling, the joint fit
 checks that the centre the preparation measured in each cutout lies within
-them, and stops otherwise, with the same priors read in whole-image pixels.
+them, and otherwise stops before writing anything, with a message that
+gives the priors in cutout pixels and in whole-image pixels.
 
 ## Building the configuration
 
@@ -90,7 +91,10 @@ Parameters not listed in `shared` are `independent`. `prior_bounds` gives
 uniform priors; parameters without one keep their defaults, and a parameter
 with no default, such as the flux, must have one, as must a shared
 `re_arcsec`. The function writes `configs/joint/g.yaml`,
-`configs/joint/r.yaml` and `configs/joint/joint.yaml`.
+`configs/joint/r.yaml` and `configs/joint/joint.yaml`. `joint_output_path`
+names another joint file. The joint file must not be the file of an image,
+as it would be for an image named `joint` with the default joint file: such
+a call is refused before any file is written.
 `observation_options` sets the PSF, the cutout or the likelihood of each
 image, for example
 `{"g": {"psf_type": "gaussian", "gaussian_fwhm_pixels": 3.0}}`.
@@ -129,7 +133,9 @@ fit:
 The `outputs` section is required: the joint fit writes its products and
 its completion marker under `outputs.root`, in the folder
 `outputs.analysis_name`, and a joint configuration without it is refused
-before any image is prepared.
+before any image is prepared. A joint configuration that holds a value its
+completion marker cannot record, such as a NaN or a Python object given as
+a native sampler option, is refused before any work too.
 
 To make a parameter hierarchical, write `coupling: hierarchical` with one
 `prior`, the prior of each image's value. For `coupling: wavelength`, also
@@ -166,12 +172,28 @@ prepares every image and builds every PSF in the run directory of that
 image, then fits them together. The joint posterior and the evidence are
 written once, under `runs/galaxy_joint/fits/<model>/`; the model and the
 residuals of each image are written under `observations/<name>/` in the
-same directory. `runner.diagnostics()` draws the corner plot of the joint
-posterior under `fits/<model>/` and the figures of each image under
-`observations/<name>/`. A joint fit run again, for example under
-`outputs.overwrite: true`, removes those figures of its earlier fit, in any
-format, together with its completion marker, once every check of the new
-fit has passed; a fit refused by its checks keeps them.
+same directory.
+
+`runner.diagnostics()` draws the corner plot of the joint posterior under
+`fits/<model>/` and the figures of each image under `observations/<name>/`;
+it finds the configuration of each image beside the joint file, from any
+working directory. `run_corner_diagnostics`,
+`run_residual_map_diagnostics` and `run_radial_profile_diagnostics`, in
+`baymorph.pipeline`, draw the same figures; given the joint configuration
+as a mapping rather than a path, they need `base_dir`, the folder in which
+the configuration of each image is found. A joint fit run again, for
+example under `outputs.overwrite: true`, removes those figures of its
+earlier fit, in any format, together with its completion marker, once
+every check of the new fit has passed; a fit refused by its checks keeps
+them.
+
+A joint fit resumes the checkpoint of its sampler only when the problem has
+not changed. Otherwise it is refused before any of its products change, and
+the changed problem is fitted under a new `outputs.analysis_name` (see
+[The Runner](RUNNER.md#running-again)). The checkpoint signature covers,
+besides the images, their PSFs, masks and noise models, the coupling and
+the prior of every parameter, the correlation prior of a hierarchical or
+wavelength parameter and the wavelength of each image.
 
 ## Results
 
@@ -205,10 +227,16 @@ from baymorph.pipeline.multi_observation_config import (
     build_multi_observation_parameter_layout,
 )
 
-layout = build_multi_observation_parameter_layout(joint_config)
+layout = build_multi_observation_parameter_layout(runner.config)
 physical = layout.physical_posterior(result.posterior.posterior)
 physical["g"].summary("n")                 # the index in the g image
 ```
+
+`runner.config` is the joint configuration as read from its file. The joint
+corner plot of `diagnostics()` draws the same values: each hierarchical or
+wavelength parameter appears once per image, as `<name>__<image>` like an
+independent parameter, with the weights of the joint posterior, in place of
+its sampled coordinates.
 
 ## Limits
 
@@ -222,5 +250,14 @@ physical["g"].summary("n")                 # the index in the g image
   selects by default in its file, and its header is read as it is.
 - The posterior holds the latent coordinates of a hierarchical or
   wavelength parameter; `physical_posterior` gives the value of that
-  parameter in each image, and the joint corner plot draws these values,
-  as `<name>__<image>`, in place of the coordinates.
+  parameter in each image, and the joint corner plot draws these values.
+- The fast inference mode is not yet available: its validation covers
+  single observations. A joint configuration with `fit.mode: fast` or with
+  any `fit.fast` section is refused, and so is `baymorph run --mode fast` on
+  a joint configuration.
+- The summaries of a joint posterior are linear for every parameter,
+  position angles included: a posterior that lies on both ends of the range
+  of its angle gives a median near the middle of the range and a very wide
+  interval. The summary on the branch of the posterior, described in
+  [Results](RESULTS.md#parameter-estimates), applies to the fit of one
+  image.

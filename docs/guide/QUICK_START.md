@@ -118,6 +118,9 @@ The fit reuses the image, the masks and the PSF that the advisor prepared,
 fits the model and draws the diagnostics. Without `--advise`,
 `baymorph config` writes the configuration at once, and every flux prior
 must then be declared with `--uniform-prior`, in the units of the image.
+`baymorph run configs/galaxy.yaml --mode fast` gives a quicker, approximate
+posterior without the evidence (see
+[Fitting](FITTING.md#the-inference-mode)).
 
 Without `--offline`, the advisor may ask the ACS Zeropoint Calculator of
 STScI for the zeropoint of a drizzled ACS image whose header gives no usable

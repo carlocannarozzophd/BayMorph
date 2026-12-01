@@ -103,6 +103,21 @@ image drizzled to counts per second (`D001OUUN = 'cps'`) from exposures in
 electrons is read in electrons per second even when its `BUNIT` still says
 `ELECTRONS`.
 
+Three readings concern combined images. A saturation level, `SATURATE` or
+its synonym `SATLEVEL`, is read in the
+units of the image only when the image is in counts: ADU, DN, counts or
+electrons. In an image in counts per second, in a calibrated unit, or whose
+unit is not known, it is `ambiguous`, since a coadd normalized to one second
+often keeps the level of its single exposures. The `GAIN` that SWarp writes
+for a coadd is the equivalent gain of the coadd, in electrons per unit of
+the coadd after the flux scaling and the stacking of its inputs, also when
+the coadd is in ADU per second, so the advisor does not multiply it by the
+exposure time. `NCOMBINE` above 1, or the drizzle kernel `D001KERN` of an
+HST image, records that the image combines or resamples exposures: the
+advisor then proposes the gain of the detector as the effective gain only
+with a declared resampling variance factor (see
+[Writing a Configuration](CONFIGURING.md#interactively-in-a-notebook)).
+
 ## Declaring what the header lacks
 
 When the header lacks a calibration quantity, or states it wrongly, declare
@@ -150,10 +165,17 @@ Every reading of the advisor then uses them, and the configuration it
 proposes carries them in `data.calibration`. A joint fit does not accept
 `data.calibration` yet.
 
-A header without a celestial WCS gives no pixel scale. `data.pixel_scale`
-declares it, in arcsec per pixel, for the working region and the reports;
-the lengths that the advisor proposes then keep their default ranges in
-pixels, and a target cannot be given in RA and Dec.
+A header without a celestial WCS gives no pixel scale. Nor does one that
+declares a celestial WCS without its scale, with neither `CDi_j` nor both
+`CDELT1` and `CDELT2`: the WCS standard would then take one degree per
+pixel, so BayMorph does not use that WCS and reports the pixel scale as
+`ambiguous`. A `CD` matrix gives the scale only when both of its diagonal
+terms are present and it is not singular, and a `PC` matrix without
+`CDELT` only when both of its diagonal terms are given and neither axis
+keeps one degree per pixel. `data.pixel_scale` declares the scale, in
+arcsec per pixel, for the working region and the reports; the lengths that
+the advisor proposes then keep their default ranges in pixels, and a target
+cannot be given in RA and Dec.
 
 For a drizzled ACS image whose header gives no usable zeropoint, the
 observation advisor asks the ACS Zeropoint Calculator of STScI for it, unless

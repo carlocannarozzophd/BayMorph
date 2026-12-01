@@ -103,6 +103,19 @@ data:
 `exact` is the choice when you have already decided every pixel, and
 `replace` is an alias of it.
 
+A relative `data.mask_path` is read as `data.image_path` is: from the
+working directory, or, when the configuration file lives in a `configs/`
+directory, from the parent of `configs/`, the project directory, so that a
+run started from `notebooks/` finds the same mask. A leading `~` is the
+home directory.
+
+BayMorph turns the FITS mask into a boolean mask, `True` where it is
+non-zero. Through the Python API, the sky and noise estimators of
+`baymorph.core`, `estimate_background_constant` and `estimate_noise`,
+accept only a boolean mask of the shape of the image, `True` for the pixels
+to exclude: an integer mask of 0 and 1, as read from a FITS file, raises
+`TypeError`. Convert it explicitly, for example with `mask != 0`.
+
 ## Looking at the mask
 
 ```python
