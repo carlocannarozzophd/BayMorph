@@ -36,7 +36,7 @@ and the conventions below take precedence where they read the same quantity.
 | Exposure time | `EXPTIME` | seconds |
 | Total exposure time | `TEXPTIME` | seconds, when the comment of the card says so |
 | Gain | `GAIN` | electrons per ADU |
-| Saturation level | `SATURATE`, or its synonym `SATLEVEL` | the units of the image |
+| Saturation level | `SATURATE`, or its synonym `SATLEVEL` | the units of the image when the image is in counts (ADU, DN, counts or electrons); `ambiguous` for an image in counts per second or in a calibrated unit, as a coadd normalized to one second often is, and when the image unit is not known |
 | FWHM of the PSF | `FWHM` | arcsec or pixels, as `FWHMUNIT`, `SEEUNIT` or the comment of the card states |
 | Zeropoint | `PHOTZP` | `ambiguous`: outside the conventions that define it, its meaning is not established |
 | Background level | `BKGMED` | `ambiguous`: it has no generally documented meaning |

@@ -64,6 +64,16 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The header reader of the observation advisor, `baymorph config` and the
+  metadata of every observation takes `SATURATE` or `SATLEVEL` as a level in
+  the units of the image only when the image is in counts: ADU, DN, counts or
+  electrons. For an image in counts per second, in a calibrated unit or of
+  unknown unit, the level is now ambiguous, as in the reader of the new
+  preparation, so the advisor no longer sets the ceiling on the peak of the
+  PSF stars to half of it and warns that the default ceiling is unchecked.
+  The saturation level of the single exposures, kept in the header of a
+  coadd normalized to one second, used to give a ceiling hundreds of times
+  above the real saturation, recorded as coming from the header.
 * integrate_adaptively, and so the Sersic 'adaptive' validation renderer,
   now flags a value that is not converged to the requested tolerance: when
   cells reach max_depth above their local tolerance and the summed error

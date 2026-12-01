@@ -247,8 +247,10 @@ _RULE_KEYS = frozenset(
         "equals",
         "startswith",
         "contains",
+        "one_of",
     }
 )
+_RULE_TESTS = ("present", "equals", "startswith", "contains", "one_of")
 _RELATIVE_AGREEMENT = 1e-9
 
 ZEROPOINT_AGREEMENT_MAG = 0.001
@@ -480,7 +482,8 @@ class MatchRule:
     declared or read, instead of a keyword, and appears only among the
     requirements of a later quantity. The unit of the image is compared in
     the form of :func:`canonical_unit`, so ``ELECTRONS/S`` and
-    ``electron/s`` agree.
+    ``electron/s`` agree. ``one_of`` passes when the value equals any of
+    its texts.
     """
 
     keyword: str | None = None
@@ -490,6 +493,7 @@ class MatchRule:
     equals: str | None = None
     startswith: str | None = None
     contains: str | None = None
+    one_of: tuple[str, ...] | None = None
 
     def matches(
         self,
@@ -526,6 +530,9 @@ class MatchRule:
         if self.startswith is not None:
             return text.startswith(self._comparable(self.startswith))
 
+        if self.one_of is not None:
+            return any(text == self._comparable(option) for option in self.one_of)
+
         return self._comparable(self.contains) in text
 
     def _comparable(self, value: Any) -> str:
@@ -554,6 +561,11 @@ class MatchRule:
 
         if self.startswith is not None:
             return f"{subject} starts with {self.startswith!r}"
+
+        if self.one_of is not None:
+            return f"{subject} is one of " + ", ".join(
+                repr(option) for option in self.one_of
+            )
 
         return f"{subject} contains {self.contains!r}"
 
@@ -2065,13 +2077,24 @@ def _parse_rule(
             )
         return MatchRule(keyword_prefix=str(rule["keyword_prefix"]))
 
-    tests = set(rule) & {"present", "equals", "startswith", "contains"}
+    tests = set(rule) & set(_RULE_TESTS)
     subjects = set(rule) & {"keyword", "quantity"}
 
     if len(subjects) != 1 or len(tests) != 1:
         raise ValueError(
             f"Header convention {source}: a rule needs a keyword or a quantity "
-            "and exactly one of present, equals, startswith or contains."
+            "and exactly one of present, equals, startswith, contains or one_of."
+        )
+
+    one_of = rule.get("one_of")
+
+    if "one_of" in rule and (
+        not isinstance(one_of, list)
+        or not one_of
+        or not all(isinstance(item, str) and item.strip() for item in one_of)
+    ):
+        raise ValueError(
+            f"Header convention {source}: one_of must be a non-empty list of texts."
         )
 
     if "quantity" in rule:
@@ -2100,6 +2123,7 @@ def _parse_rule(
         equals=_optional_text(rule.get("equals")),
         startswith=_optional_text(rule.get("startswith")),
         contains=_optional_text(rule.get("contains")),
+        one_of=None if one_of is None else tuple(item.strip() for item in one_of),
     )
 
 
