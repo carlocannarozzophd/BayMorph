@@ -87,6 +87,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A joint fit run again, for example under `outputs.overwrite: true`, now
+  removes the corner plot and the residual maps and radial profiles of
+  each image of its earlier fit, in any figure format, together with its
+  completion marker, once every check of the new fit has passed, as the
+  fit of one image already did. A joint fit refused by its checks keeps
+  them as they were.
 * A core-Sérsic model with an inner cusp, rendered under an empirical PSF
   with its centre exactly on a pixel centre, no longer gains a spurious
   flux in that pixel, which reached 0.1 percent of the total within the

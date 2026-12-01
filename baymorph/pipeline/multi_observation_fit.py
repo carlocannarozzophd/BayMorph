@@ -56,6 +56,7 @@ from baymorph.pipeline.multi_observation_config import (
     resolve_multi_observation_config,
 )
 from baymorph.pipeline.opening import read_observation_metadata
+from baymorph.pipeline.outputs import remove_figures
 from baymorph.pipeline.real_fit import _compute_fit_statistics, _load_psf_from_config
 from baymorph.results import (
     InferenceResult,
@@ -212,9 +213,9 @@ def run_multi_observation_fit_from_config(
                 "explicitly."
             )
 
-    # The earlier completion marker is removed only after the problem, the
-    # signed checkpoint and the backend have been validated, so a refused run
-    # leaves the earlier products byte-identical.
+    # The earlier completion marker and figures are removed only after the
+    # problem, the signed checkpoint and the backend have been validated, so a
+    # refused run leaves the earlier products byte-identical.
     inference_result = _run_multi_observation_inference(
         fit_config=fit_config,
         model_name=model_name,
@@ -222,11 +223,11 @@ def run_multi_observation_fit_from_config(
         checkpoint_directory=(None if fit_paths is None else fit_paths["dir"]),
         before_sampling=(
             None
-            if completion_path is None
+            if fit_paths is None
             else partial(
                 _start_multi_observation_fit_output,
                 raw_config,
-                completion_path=completion_path,
+                fit_paths=fit_paths,
             )
         ),
     )
@@ -248,16 +249,31 @@ def run_multi_observation_fit_from_config(
 
 
 def _start_multi_observation_fit_output(
-    config: Mapping[str, Any], *, completion_path: Path
+    config: Mapping[str, Any], *, fit_paths: Mapping[str, Any]
 ) -> None:
-    """Remove the completion marker of an earlier joint fit and make the tree.
+    """Remove the marker and figures of an earlier joint fit and make the tree.
 
     Called after every identity and checkpoint check of the joint fit has
-    passed and before the sampler starts.
+    passed and before the sampler starts. The diagnostic figures drawn from
+    the earlier posterior, the corner plot of the model and the residual maps
+    and radial profile of each observation, are removed in every figure
+    format, as for the fit of one observation.
     """
+    completion_path = fit_paths["complete"]
+
     if completion_path.exists():
         completion_path.unlink()
 
+    remove_figures(
+        [
+            fit_paths["corner"],
+            *(
+                observation_paths[key]
+                for observation_paths in fit_paths["observations"].values()
+                for key in ("residual_plot", "radial_profile")
+            ),
+        ]
+    )
     make_multi_observation_output_tree(config)
 
 

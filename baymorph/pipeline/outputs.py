@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -160,15 +161,36 @@ def remove_diagnostic_figures(config: dict[str, Any], model_name: str) -> list[P
     list of pathlib.Path
         The figures removed.
     """
+    paths = pipeline_paths(config)["fits"][model_name]
+
+    return remove_figures(paths[key] for key in DIAGNOSTIC_FIGURE_KEYS)
+
+
+def remove_figures(figures: Iterable[Path]) -> list[Path]:
+    """Remove figures in every format that Matplotlib writes.
+
+    Each path is removed with every figure extension in place of its own,
+    since the diagnostic format may have changed since it was drawn; no other
+    file is touched.
+
+    Parameters
+    ----------
+    figures : iterable of pathlib.Path
+        Figure paths, in any figure format.
+
+    Returns
+    -------
+    list of pathlib.Path
+        The figures removed.
+    """
     from matplotlib.backend_bases import FigureCanvasBase
 
-    paths = pipeline_paths(config)["fits"][model_name]
     extensions = sorted(FigureCanvasBase.get_supported_filetypes())
     removed = []
 
-    for key in DIAGNOSTIC_FIGURE_KEYS:
+    for path in figures:
         for extension in extensions:
-            figure = paths[key].with_suffix(f".{extension}")
+            figure = path.with_suffix(f".{extension}")
 
             if figure.is_file():
                 figure.unlink()

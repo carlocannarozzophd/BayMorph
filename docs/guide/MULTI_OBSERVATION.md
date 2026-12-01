@@ -168,7 +168,10 @@ written once, under `runs/galaxy_joint/fits/<model>/`; the model and the
 residuals of each image are written under `observations/<name>/` in the
 same directory. `runner.diagnostics()` draws the corner plot of the joint
 posterior under `fits/<model>/` and the figures of each image under
-`observations/<name>/`.
+`observations/<name>/`. A joint fit run again, for example under
+`outputs.overwrite: true`, removes those figures of its earlier fit, in any
+format, together with its completion marker, once every check of the new
+fit has passed; a fit refused by its checks keeps them.
 
 ## Results
 
