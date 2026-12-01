@@ -23,7 +23,12 @@ def _component(**parameters):
 
 
 @pytest.mark.parametrize("parameters", SPIKES)
-def test_a_spike_inside_the_default_priors_is_detected(parameters):
+def test_a_spike_below_the_validated_core_scale_is_detected(parameters):
+    """The spikes lay in the default priors while ``n`` started at 0.5.
+
+    Their core scale is now below the validated domain of ``core_sersic``,
+    which a configuration refuses; the renderer still detects them.
+    """
     component = _component(**parameters)
 
     assert component.core_scale < min(component.rb, SPIKE_CORE_SCALE)

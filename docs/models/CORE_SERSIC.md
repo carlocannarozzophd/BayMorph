@@ -29,7 +29,7 @@ $I'$ follows from it by a radial integral computed numerically.
 | --- | --- | --- | --- |
 | `flux` | total flux of the profile | image units | none: must be declared |
 | `re` | half-light radius of the outer Sérsic profile | pixels | uniform 1 to 120 |
-| `n` | Sérsic index of the outer profile | | uniform 0.5 to 6 |
+| `n` | Sérsic index of the outer profile | | uniform 1.5 to 6 |
 | `rb` | break radius | pixels | uniform 0.5 to 20 |
 | `gamma` | slope of the inner power law | | uniform 0 to 0.9 |
 | `alpha` | sharpness of the transition | | uniform 0.5 to 2 |
@@ -52,6 +52,17 @@ enforces.
   validated domain of the rendering:
   steeper cusps, up to the limit of 2 at which the central flux diverges,
   are not resolved by the cell rules, which then raise an error.
+- **The core scale.** A break radius above `re`, with a low `n` and a small
+  `alpha`, gathers the light of the core within the core scale
+  $R_s = R_b [(1 + 1/K)^{\alpha n} - 1]^{1/\alpha}$, with
+  $K = b_n (R_b/R_e)^{1/n}$. Far below a pixel the profile is a spike, a
+  point source once seen through the PSF rather than a core. The rendering
+  is validated for $R_s$ of at least 0.01 px over the whole prior: a prior
+  whose box of `re`, `n`, `rb` and `alpha` reaches below it is refused, with
+  the point where it does. The default lower bound of `n`, 1.5, keeps the
+  smallest core scale of the default priors at 0.029 px, at `re` = 1,
+  `n` = 1.5, `rb` = 20 and `alpha` = 0.5; from `n` = 0.5 it fell to
+  1.6e-5 px.
 
 ![Two log-log plots of the core-Sérsic profile against radius in units of the break radius: inner slopes 0, 0.3 and 0.9, and transitions 0.5, 1 and 2, each with the Sérsic body for comparison](figures/core_sersic_profiles-light.png#gh-light-mode-only)
 ![Two log-log plots of the core-Sérsic profile against radius in units of the break radius: inner slopes 0, 0.3 and 0.9, and transitions 0.5, 1 and 2, each with the Sérsic body for comparison](figures/core_sersic_profiles-dark.png#gh-dark-mode-only)

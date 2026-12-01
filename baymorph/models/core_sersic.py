@@ -46,6 +46,7 @@ MAX_GAMMA = 2.0
 """Inner slopes of 2 or more hold an infinite flux at the centre."""
 
 _LOWEST_RADIUS_FRACTION = 1.0e-10
+"""Smallest radius, as a fraction of ``rb``, of the normalization integral."""
 
 POINT_SAMPLE_RADIUS_FLOOR = 1.0e-2
 """Smallest elliptical radius, in cells, at which the ``point`` renderer
@@ -58,7 +59,6 @@ its centre, so a sample at a radius ``d`` far below a cell would add a flux of
 about 1.3e-12 times ``I(d)`` that grows without bound as ``d`` goes to zero.
 Sampling the brightness at ``max(R, POINT_SAMPLE_RADIUS_FLOOR)`` bounds it,
 continuously in the centre."""
-"""Smallest radius, as a fraction of ``rb``, of the normalization integral."""
 
 SPIKE_CORE_SCALE = 1.0e-3
 """Core scale, in cells, below which the profile is a spike at its centre.
@@ -68,6 +68,52 @@ light within a small fraction of a cell, where the nodes of adaptive
 integration can miss it at two successive levels; the cell is then accepted
 with the light missing. Below this scale the cells about the centre are split
 down to the core scale whatever their agreement (see :meth:`edge_cells`)."""
+
+
+def core_scale_radius(
+    re: ArrayLike,
+    n: ArrayLike,
+    rb: ArrayLike,
+    alpha: ArrayLike,
+) -> FloatArray:
+    r"""Return the core scale of a core-Sérsic profile.
+
+    With ``K = b_n (rb / re)**(1 / n)`` the outer factor of the profile is
+    ``exp(-K [1 + (R / rb)**alpha]**(1 / (alpha n)))``, which falls by a
+    factor e from its central value at the core scale
+
+    .. math::
+
+        R_s = R_b \left[\left(1 + \frac{1}{K}\right)^{\alpha n}
+        - 1\right]^{1/\alpha},
+
+    evaluated through logarithms, so that a large ``K`` neither overflows
+    nor loses the small difference. Below ``rb`` the light lies within the
+    core, about this radius: it is a tiny fraction of a pixel when the
+    profile collapses to a spike at its centre. Above ``rb`` the Sérsic body
+    holds the light. The inner slope ``gamma`` does not enter.
+
+    Parameters
+    ----------
+    re, n, rb, alpha : float or array_like
+        Half-light radius of the outer Sérsic profile, Sérsic index, break
+        radius and sharpness of the transition, all positive, the two radii
+        in one unit. Arrays broadcast together.
+
+    Returns
+    -------
+    ndarray
+        The core scale, in the unit of ``re`` and ``rb``; zero-dimensional
+        for scalar arguments.
+    """
+    re = np.asarray(re, dtype=float)
+    n = np.asarray(n, dtype=float)
+    rb = np.asarray(rb, dtype=float)
+    alpha = np.asarray(alpha, dtype=float)
+    log_k = np.log(gammaincinv(2.0 * n, 0.5)) + np.log(rb / re) / n
+    log_u = np.log(np.expm1(alpha * n * np.log1p(np.exp(-log_k))))
+
+    return rb * np.exp(log_u / alpha)
 
 
 @dataclass(frozen=True)
@@ -198,22 +244,11 @@ class CoreSersicComponent(ProfileComponent):
 
     @cached_property
     def core_scale(self) -> float:
-        r"""Return the radius at which the outer factor falls by a factor e.
+        """Return the radius at which the outer factor falls by a factor e.
 
-        With ``K = b_n (rb / re)**(1 / n)`` the outer factor of the profile is
-        ``exp(-K [1 + (R / rb)**alpha]**(1 / (alpha n)))``, which falls by a
-        factor e from its central value at
-        ``rb [(1 + 1 / K)**(alpha n) - 1]**(1 / alpha)``. Below ``rb`` the
-        light lies within the core, about this radius: it is then a tiny
-        fraction of a pixel when the profile collapses to a spike at its
-        centre. Above ``rb`` the Sérsic body holds the light.
+        This is the core scale of :func:`core_scale_radius`, in pixels.
         """
-        log_k = np.log(self.bn) + np.log(self.rb / self.re) / self.n
-        log_u = np.log(
-            np.expm1(self.alpha * self.n * np.log1p(np.exp(-log_k)))
-        )
-
-        return float(self.rb * np.exp(log_u / self.alpha))
+        return float(core_scale_radius(self.re, self.n, self.rb, self.alpha))
 
     def edge_cells(
         self,

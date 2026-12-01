@@ -363,7 +363,11 @@ DEFAULT_CONFIG = {
             },
             "core_sersic": {
                 "re": {"type": "uniform", "lower": 1.0, "upper": 120.0},
-                "n": {"type": "uniform", "lower": 0.5, "upper": 6.0},
+                # The core scale must stay at least 0.01 px over the prior
+                # (validated_domains.MINIMUM_CORE_SCALE). Its smallest value
+                # over these priors is 0.029 px, at re = 1, n = 1.5, rb = 20
+                # and alpha = 0.5; from n = 0.5 it fell to 1.6e-5 px.
+                "n": {"type": "uniform", "lower": 1.5, "upper": 6.0},
                 "rb": {"type": "uniform", "lower": 0.5, "upper": 20.0},
                 "gamma": {"type": "uniform", "lower": 0.0, "upper": 0.9},
                 "alpha": {"type": "uniform", "lower": 0.5, "upper": 2.0},
@@ -1208,6 +1212,53 @@ def _require_validated_support(
         )
 
 
+def _require_core_scale_domain(
+    supports: Mapping[str, tuple[float, float]], *, model_name: str
+) -> None:
+    """Reject core-Sérsic priors that reach a core scale below the domain.
+
+    The core scale must stay at least ``MINIMUM_CORE_SCALE`` pixels over the
+    whole prior box of ``re``, ``n``, ``rb`` and ``alpha``; its smallest
+    value is found on the grid of
+    :func:`baymorph.models.validated_domains.minimum_core_scale`. A support
+    that is not finite and positive cannot be checked, and is refused.
+    """
+    from baymorph.models.validated_domains import (
+        CORE_SCALE_PARAMETERS,
+        MINIMUM_CORE_SCALE,
+        minimum_core_scale,
+    )
+
+    for name in CORE_SCALE_PARAMETERS:
+        low, high = supports[name]
+
+        if not (math.isfinite(low) and math.isfinite(high) and low > 0.0):
+            raise ValueError(
+                f"The prior of fit.priors.{model_name}.{name} spans "
+                f"[{low:g}, {high:g}], over which the core scale of "
+                f"{model_name!r}, which must stay at least "
+                f"{MINIMUM_CORE_SCALE:g} px over the whole prior, cannot be "
+                "checked: declare a prior whose support is finite and "
+                "positive."
+            )
+
+    scale, point = minimum_core_scale(
+        {name: supports[name] for name in CORE_SCALE_PARAMETERS}
+    )
+
+    if scale < MINIMUM_CORE_SCALE:
+        where = ", ".join(f"{name} = {value:.4g}" for name, value in point.items())
+
+        raise ValueError(
+            f"The priors of fit.priors.{model_name} reach a core scale of "
+            f"{scale:.2g} px at {where}, below {MINIMUM_CORE_SCALE:g} px, the "
+            f"smallest for which the rendering of {model_name!r} is "
+            "validated: there the light of the core collapses into a spike "
+            "far below a pixel. Raise the lower bound of n, alpha or re, or "
+            "lower the upper bound of rb."
+        )
+
+
 def validate_prior_names(model_name: str, priors: Mapping[str, Any]) -> None:
     """Refuse priors declared under names that a model does not read.
 
@@ -1385,7 +1436,11 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
     """Validate that every sampled morphology parameter has a typed prior.
 
     For the families of AD-048 the support of every prior must also lie in
-    the domain in which the rendering of the model is validated.
+    the domain in which the rendering of the model is validated. For
+    ``core_sersic`` the core scale must also stay at least
+    ``MINIMUM_CORE_SCALE`` pixels over the whole prior box of ``re``, ``n``,
+    ``rb`` and ``alpha`` (see
+    :mod:`baymorph.models.validated_domains`).
 
     A prior under a name that the model does not read is refused (see
     :func:`validate_prior_names`). A prior under ``q`` or ``theta`` is refused
@@ -1454,6 +1509,7 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
         domain = validated_domain(model_name)
 
         missing = []
+        supports = {}
 
         for parameter_name in model_definition.parameter_names:
             if parameter_name == "sky":
@@ -1466,6 +1522,7 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
                 continue
 
             parsed = parse_prior_config(prior, references=references)
+            supports[parameter_name] = _prior_support(parsed)
 
             if parameter_name in domain:
                 _require_validated_support(
@@ -1481,6 +1538,9 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
             raise ValueError(
                 f"Missing prior configuration for model " f"{model_name!r}: {names}."
             )
+
+        if model_name == "core_sersic":
+            _require_core_scale_domain(supports, model_name=model_name)
 
     if "background" in fit_config:
         validate_background_prior_names(fit_config["background"])

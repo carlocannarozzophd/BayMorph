@@ -86,6 +86,18 @@ from 0.6.0" below.
 
 ### Changed
 
+* A core_sersic prior is now refused when its core scale, the radius
+  about which the light of the core lies, falls below 0.01 px anywhere in
+  the prior box of re, n, rb and alpha. A break radius far above re,
+  with a low index and a soft transition, gathers that light into a spike
+  far below a pixel, outside the domain in which the rendering is
+  validated; the smallest core scale is found on a grid of nine values
+  per parameter, and the message names where it falls and the bounds to
+  move. The default prior of n for core_sersic is now uniform from 1.5 to
+  6 instead of 0.5 to 6: the smallest core scale of the default priors
+  rises from 1.6e-5 px to 0.029 px, at re = 1, n = 1.5, rb = 20 and
+  alpha = 0.5. A configuration that declares n from 0.5 is refused; its
+  fit and its evidence differ from one made with the new default.
 * The recovery prior of the multi-observation validation workspace now
   gives the position angle one axial period, uniform from -pi/2 to pi/2,
   as the packaged priors of `theta` do, instead of -1.5 to 1.5. A truth
