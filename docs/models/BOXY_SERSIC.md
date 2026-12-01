@@ -39,14 +39,18 @@ $$
 | `re` | semi-major radius of the half-light isophote | pixels | uniform 1 to 120 |
 | `n` | Sérsic index | | uniform 0.5 to 6 |
 | `q` | axis ratio of the isophotes | | uniform 0.4 to 1 |
-| `c0` | isophote shape: negative discy, positive boxy | | uniform −1 to 1 |
+| `c0` | isophote shape: negative discy, positive boxy | | uniform −0.5 to 1 |
 | `theta` | position angle of the major axis | radians | uniform −π/2 to π/2 |
 | `x0`, `y0` | centre | pixels | uniform ±8 about the target seed |
 
 The default priors are generic and in pixels; they must be checked against
 the target and the image. `re` must be at least 1 px, `n` at most 6 and
-`c0` between −1 and 1, the domain where the rendering is validated, which
-configuration validation enforces.
+`c0` between −0.5 and 1, the domain where the rendering is validated, which
+configuration validation enforces. The lower bound of `c0` is provisional,
+until a bench sets its final value: the corners of more discy isophotes,
+towards the rhombus of `c0` = −1, are sampled at pixel centres outside the
+window of the effective-PSF rendering, and alias when they run along the
+rows of pixels.
 
 Under an empirical PSF, the default, the prior of `q` must stay at least
 0.2, a provisional bound that a bench will settle: outside the window of the
@@ -88,7 +92,10 @@ model with two components.
 
 - **Rendering.** Tested on 92 cases with `c0` from −1 to 1, `n` from 1 to 6
   and `re` from 1 to 20 px, under PSFs of 2.3 and 3.5 px FWHM: the largest
-  pixel error is 7e-4 of the peak.
+  pixel error is 7e-4 of the peak. These cases share one position angle;
+  with the corners of discy isophotes along the rows of pixels, `c0` below
+  −0.5 is not rendered accurately, hence the provisional lower bound of the
+  domain.
 - **Flux.** The rendered flux agrees with the analytic flux within 1e-8, and
   within 3e-6 at `c0` = −1, where the radius has a kink on the axes.
 - **Recovery.** On a simulated image, the posterior of `c0` and `n` covers

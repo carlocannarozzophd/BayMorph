@@ -43,7 +43,9 @@ VALIDATED_DOMAINS: dict[str, dict[str, Bounds]] = {
     "boxy_sersic": {
         "re": (1.0, None),
         "n": (None, 6.0),
-        "c0": (-1.0, 1.0),
+        # Provisional, until a bench sets the final value: discy isophotes
+        # with corners along the rows of pixels alias below -0.5.
+        "c0": (-0.5, 1.0),
     },
     "core_sersic": {
         "re": (1.0, None),
@@ -64,7 +66,9 @@ VALIDATED_DOMAINS: dict[str, dict[str, Bounds]] = {
         "a_bar": (5.0, None),
         "alpha_bar": (2.0, None),
         "c0_bar": (0.0, 3.5),
-        "q_bar": (0.2, None),
+        # Provisional, until a bench sets the final value: a thinner boxy
+        # bar along the rows of pixels aliases at its edge.
+        "q_bar": (0.3, None),
     },
     "bulge_disk_ring": {
         "re_bulge": (1.0, None),

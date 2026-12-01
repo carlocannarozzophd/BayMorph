@@ -346,7 +346,7 @@ DEFAULT_CONFIG = {
                 "re": {"type": "uniform", "lower": 1.0, "upper": 120.0},
                 "n": {"type": "uniform", "lower": 0.5, "upper": 6.0},
                 "q": {"type": "uniform", "lower": 0.4, "upper": 1.0},
-                "c0": {"type": "uniform", "lower": -1.0, "upper": 1.0},
+                "c0": {"type": "uniform", "lower": -0.5, "upper": 1.0},
                 "theta": {"type": "uniform", "lower": "-pi/2", "upper": "pi/2"},
                 "x0": {
                     "type": "uniform",
@@ -421,7 +421,7 @@ DEFAULT_CONFIG = {
                 "a_bar": {"type": "uniform", "lower": 5.0, "upper": 100.0},
                 "alpha_bar": {"type": "uniform", "lower": 2.0, "upper": 5.0},
                 "c0_bar": {"type": "uniform", "lower": 0.0, "upper": 3.5},
-                "q_bar": {"type": "uniform", "lower": 0.2, "upper": 0.7},
+                "q_bar": {"type": "uniform", "lower": 0.3, "upper": 0.7},
                 "theta_bar": {"type": "uniform", "lower": "-pi/2", "upper": "pi/2"},
                 "x0": {
                     "type": "uniform",

@@ -86,6 +86,16 @@ from 0.6.0" below.
 
 ### Changed
 
+* The validated domain of boxy_sersic now starts at c0 = -0.5 instead of
+  -1, and that of the bar of bulge_disk_bar at q_bar = 0.3 instead of
+  0.2; their default priors start there too (c0 from -0.5 to 1, q_bar
+  from 0.3 to 0.7). The corners of more discy isophotes, and the edge of
+  a thinner boxy bar, are sampled at pixel centres outside the window of
+  the effective-PSF rendering and alias when they run along the rows of
+  pixels, which the bench of these families, at one position angle, did
+  not see. Both bounds are provisional, until a bench sets their final
+  values. A configuration that declares a prior beyond them is refused;
+  a fit with the former defaults has another prior volume and evidence.
 * Under an empirical PSF, the default, the prior of the axis ratio of
   every Sérsic-type component must now stay at or above 0.2, in every
   model, the four original ones included: q, or q_bulge and q_disk. A

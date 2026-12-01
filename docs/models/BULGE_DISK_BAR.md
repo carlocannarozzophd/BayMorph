@@ -49,17 +49,19 @@ ellipse.
 | `a_bar` | semi-major length of the bar | pixels | uniform 5 to 100 |
 | `alpha_bar` | sharpness of the edge of the bar | | uniform 2 to 5 |
 | `c0_bar` | isophote shape of the bar | | uniform 0 to 3.5 |
-| `q_bar` | axis ratio of the bar | | uniform 0.2 to 0.7 |
+| `q_bar` | axis ratio of the bar | | uniform 0.3 to 0.7 |
 | `theta_bar` | position angle of the bar | radians | uniform −π/2 to π/2 |
 | `x0`, `y0` | shared centre | pixels | uniform ±8 about the target seed |
 
 The default priors are generic and in pixels; they must be checked against
 the target and the image. `a_bar` must be at least 5 px, `alpha_bar` at
-least 2, `c0_bar` between 0 and 3.5 and `q_bar` at least 0.2: the domain in
+least 2, `c0_bar` between 0 and 3.5 and `q_bar` at least 0.3: the domain in
 which the rendering of the bar is validated, which configuration validation
 enforces. Flatter or thinner bars are integrated accurately over pixels, but
 their edge, sampled at pixel centres outside the window of the effective-PSF
-rendering, is not. `re_bulge` and `re_disk` must be at least 1 px and
+rendering, is not. The bound on `q_bar` is provisional, until a bench sets
+its final value: a thinner bar with boxy isophotes aliases at its edge when
+it runs along the rows of pixels. `re_bulge` and `re_disk` must be at least 1 px and
 `n_bulge` at most 6, the domain in which the rendering of a Sérsic
 component is validated; configuration validation enforces it too.
 
@@ -102,10 +104,12 @@ because the bulge absorbs the light of the bar
 
 ## Validation
 
-- **Rendering.** Tested on 230 cases under PSFs of 2.3 and 3.5 px FWHM.
-  Within the domain above, the largest pixel error is 2.2e-3 of the peak and
-  the largest flux error 8.7e-4. Bars with a softer edge, `alpha_bar` below
-  2, or thinner than `q_bar` = 0.2 are not rendered accurately at their edge.
+- **Rendering.** Tested on 230 cases under PSFs of 2.3 and 3.5 px FWHM,
+  with `q_bar` from 0.2, at one position angle: the largest pixel error is
+  2.2e-3 of the peak and the largest flux error 8.7e-4. Bars with a softer
+  edge, `alpha_bar` below 2, or thinner than `q_bar` = 0.2 are not rendered
+  accurately at their edge. Along the rows of pixels a boxy bar of `q_bar`
+  = 0.2 is not either, hence the provisional bound of 0.3.
 - **Very bright bars.** The tips of the bar, more than 14 px from the
   centre, are rendered from samples at pixel centres. Under a PSF of
   2.3 px FWHM a bar whose own peak signal-to-noise exceeds about 1500 is

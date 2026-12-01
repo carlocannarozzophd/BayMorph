@@ -296,10 +296,10 @@ always be declared.
 | `double_sersic` | `flux_bulge`, `re_bulge`, `n_bulge`, `q_bulge`, `theta_bulge`, `flux_disk`, `re_disk`, `n_disk`, `q_disk`, `theta_disk`, `x0`, `y0` | `re_bulge` 1–30, `n_bulge` 1.5–6, `re_disk` 10–120, `n_disk` 0.5–3, `q` 0.4–1, `theta` −π/2–π/2, centre ±8 |
 | `sersic_point_source` | `flux_sersic`, `re`, `n`, `q`, `theta`, `flux_point_source`, `x0`, `y0` | as `single_sersic` |
 | `bulge_disk` | `flux_bulge`, `re_bulge`, `n_bulge`, `q_bulge`, `theta_bulge`, `flux_disk`, `re_disk`, `q_disk`, `theta_disk`, `x0`, `y0` | `re_bulge` 1–30, `n_bulge` 1.5–6, `q_bulge` and `q_disk` 0.4–1, `theta_bulge` and `theta_disk` −π/2–π/2, `re_disk` 10–120, centre ±8 |
-| `boxy_sersic` | `flux`, `re`, `n`, `q`, `c0`, `theta`, `x0`, `y0` | as `single_sersic`, and `c0` −1–1 |
+| `boxy_sersic` | `flux`, `re`, `n`, `q`, `c0`, `theta`, `x0`, `y0` | as `single_sersic`, and `c0` −0.5–1 |
 | `core_sersic` | `flux`, `re`, `n`, `rb`, `gamma`, `alpha`, `q`, `theta`, `x0`, `y0` | as `single_sersic` but `n` 1.5–6, and `rb` 0.5–20, `gamma` 0–0.9, `alpha` 0.5–2 |
 | `bulge_broken_disk` | `flux_bulge`, `re_bulge`, `n_bulge`, `q_bulge`, `theta_bulge`, `flux_disk`, `h_in_disk`, `h_out_disk`, `rb_disk`, `wb_disk`, `q_disk`, `theta_disk`, `x0`, `y0` | the bulge as `bulge_disk`; `h_in_disk` and `h_out_disk` 2–80, `rb_disk` 5–300, `wb_disk` 0.5–20, `q_disk` 0.4–1, `theta_disk` −π/2–π/2, centre ±8 |
-| `bulge_disk_bar` | `flux_bulge`, `re_bulge`, `n_bulge`, `q_bulge`, `theta_bulge`, `flux_disk`, `re_disk`, `q_disk`, `theta_disk`, `flux_bar`, `a_bar`, `alpha_bar`, `c0_bar`, `q_bar`, `theta_bar`, `x0`, `y0` | the bulge and the disc as `bulge_disk`; `a_bar` 5–100, `alpha_bar` 2–5, `c0_bar` 0–3.5, `q_bar` 0.2–0.7, `theta_bar` −π/2–π/2, centre ±8 |
+| `bulge_disk_bar` | `flux_bulge`, `re_bulge`, `n_bulge`, `q_bulge`, `theta_bulge`, `flux_disk`, `re_disk`, `q_disk`, `theta_disk`, `flux_bar`, `a_bar`, `alpha_bar`, `c0_bar`, `q_bar`, `theta_bar`, `x0`, `y0` | the bulge and the disc as `bulge_disk`; `a_bar` 5–100, `alpha_bar` 2–5, `c0_bar` 0–3.5, `q_bar` 0.3–0.7, `theta_bar` −π/2–π/2, centre ±8 |
 | `bulge_disk_ring` | `flux_bulge`, `re_bulge`, `n_bulge`, `q_bulge`, `theta_bulge`, `flux_disk`, `re_disk`, `q_disk`, `theta_disk`, `flux_ring`, `r_ring`, `sigma_ring`, `q_ring`, `theta_ring`, `x0`, `y0` | the bulge and the disc as `bulge_disk`; `r_ring` 5–200, `sigma_ring` 2–20, `q_ring` 0.5–1, `theta_ring` −π/2–π/2, centre ±8 |
 | `bulge_disk_spiral` | `flux_bulge`, `re_bulge`, `n_bulge`, `q_bulge`, `theta_bulge`, `flux_disk`, `re_disk`, `q_disk`, `theta_disk`, `amplitude_spiral`, `winding_spiral`, `phase_spiral`, `r_in_spiral`, `x0`, `y0` | the bulge and the disc as `bulge_disk`; `amplitude_spiral` 0–1, `winding_spiral` −6–6, `phase_spiral` 0–π, `r_in_spiral` 1–60, centre ±8 |
 
@@ -309,10 +309,10 @@ single-observation fits within a rendering domain:
 
 | Model | Validated domain |
 | --- | --- |
-| `boxy_sersic` | `c0` −1–1, `n` up to 6, `re` at least 1 |
+| `boxy_sersic` | `c0` −0.5–1 (provisional lower bound), `n` up to 6, `re` at least 1 |
 | `core_sersic` | `n` up to 6, `re` at least 1, `rb` at least 0.5, `gamma` 0–0.9, `alpha` 0.5–2, and a core scale of at least 0.01 over the whole prior |
 | `bulge_broken_disk` | `re_bulge` at least 1, `n_bulge` up to 6, `wb_disk` at least 0.5 |
-| `bulge_disk_bar` | `re_bulge` at least 1, `n_bulge` up to 6, `re_disk` at least 1, `a_bar` at least 5, `alpha_bar` at least 2, `c0_bar` 0–3.5, `q_bar` at least 0.2 |
+| `bulge_disk_bar` | `re_bulge` at least 1, `n_bulge` up to 6, `re_disk` at least 1, `a_bar` at least 5, `alpha_bar` at least 2, `c0_bar` 0–3.5, `q_bar` at least 0.3 (provisional) |
 | `bulge_disk_ring` | `re_bulge` at least 1, `n_bulge` up to 6, `re_disk` at least 1, `sigma_ring` at least 2, `q_ring` at least 0.5 |
 | `bulge_disk_spiral` | `re_bulge` at least 1, `n_bulge` up to 6, `winding_spiral` −6–6, `re_disk` at least 10, `q_disk` at least 0.4, `r_in_spiral` at least 1 |
 
