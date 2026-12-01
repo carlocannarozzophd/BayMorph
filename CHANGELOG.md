@@ -86,6 +86,15 @@ from 0.6.0" below.
 
 ### Changed
 
+* The observation advisor lowers the upper bound it proposes for the
+  break radius of core_sersic, when needed, to the largest value that
+  keeps the core scale at least 0.01 px over the proposed priors, and
+  says so in the provenance of the prior. From 0.1 to 120 arcsec through
+  the pixel scale, rb would otherwise reach a spike below the validated
+  domain at pixel scales between about 0.07 and 0.25 arcsec, and the
+  advisor refused its own proposal; at 0.2 arcsec per pixel the bound
+  falls from 600 to 485 px, about 97 arcsec. A declared rb is never
+  changed.
 * A core_sersic prior is now refused when its core scale, the radius
   about which the light of the core lies, falls below 0.01 px anywhere in
   the prior box of re, n, rb and alpha. A break radius far above re,

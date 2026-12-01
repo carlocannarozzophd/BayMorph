@@ -16,7 +16,9 @@ This module holds its rules, as functions of those inputs alone:
 - a length of a model with one extended component takes an angular range,
   0.1 to 120 arcsec by default, converted through the pixel scale into a
   log-uniform prior in pixels and intersected with the validated rendering
-  domain;
+  domain; for ``core_sersic`` the upper bound of ``rb`` is then lowered, when
+  needed, to the largest value that keeps the core scale within its domain
+  over the proposed priors of ``re``, ``n``, ``rb`` and ``alpha``;
 - a length of a model with several components keeps its reference prior,
   whose ranges tell the components apart, clipped to the same angular range:
   one range for every length would make the components interchangeable;
@@ -44,10 +46,18 @@ import numpy as np
 from baymorph.core.effective_gain import SKY_LEVEL_GUARD
 from baymorph.core.header_metadata import IMAGE_UNIT, HeaderReading, canonical_unit
 from baymorph.models.labels import PARAMETER_KINDS, parameter_names
-from baymorph.models.validated_domains import validated_domain
+from baymorph.models.validated_domains import (
+    CORE_SCALE_PARAMETERS,
+    MINIMUM_CORE_SCALE,
+    minimum_core_scale,
+    validated_domain,
+)
 from baymorph.observation.background import background_parameter_names
-from baymorph.pipeline.config import DEFAULT_CONFIG
-from baymorph.pipeline.prior_config import prior_config_for_parameter
+from baymorph.pipeline.config import DEFAULT_CONFIG, _prior_support
+from baymorph.pipeline.prior_config import (
+    parse_prior_config,
+    prior_config_for_parameter,
+)
 
 MAGNITUDE_RANGE = (8.0, 30.0)
 """Default range of magnitudes of a flux, brightest first."""
@@ -447,6 +457,75 @@ def angular_length_prior(
     return {"type": "log_uniform", "lower": lower, "upper": upper}
 
 
+def core_scale_upper_bound(supports: Mapping[str, Sequence[float]]) -> float:
+    """Return the largest upper bound of ``rb`` that keeps the core scale.
+
+    The smallest core scale of ``core_sersic`` over the prior box of ``re``,
+    ``n``, ``rb`` and ``alpha``
+    (:func:`~baymorph.models.validated_domains.minimum_core_scale`) must stay
+    at least ``MINIMUM_CORE_SCALE`` pixels. The break radius is what gathers
+    the light of the core into a spike, so its upper bound is the one
+    lowered: the value returned is found by bisection in its logarithm, and
+    keeps the smallest core scale at or above the bound on the same grid as
+    configuration validation.
+
+    Parameters
+    ----------
+    supports : mapping of str to pair of float
+        Smallest and largest value of ``re``, ``n``, ``rb`` and ``alpha``,
+        the radii in pixels.
+
+    Returns
+    -------
+    float
+        The upper bound of ``rb``, unchanged when it already keeps the core
+        scale.
+
+    Raises
+    ------
+    ValueError
+        If no upper bound above the lower bound of ``rb`` keeps the core
+        scale.
+    """
+    lower, upper = (float(value) for value in supports["rb"])
+
+    def smallest(bound: float) -> tuple[float, dict[str, float]]:
+        return minimum_core_scale({**supports, "rb": (lower, bound)})
+
+    if smallest(upper)[0] >= MINIMUM_CORE_SCALE:
+        return upper
+
+    scale, point = smallest(lower)
+    kept, beyond = lower, math.log(upper)
+    low = math.log(lower)
+
+    if scale >= MINIMUM_CORE_SCALE:
+        for _ in range(64):
+            middle = 0.5 * (low + beyond)
+            bound = math.exp(middle)
+
+            if bound <= kept or bound >= upper:
+                break
+
+            if smallest(bound)[0] >= MINIMUM_CORE_SCALE:
+                kept, low = bound, middle
+            else:
+                beyond = middle
+
+    if kept <= lower:
+        where = ", ".join(f"{name} = {value:.4g}" for name, value in point.items())
+
+        raise ValueError(
+            "The proposed range of 'rb' is empty once its upper bound keeps "
+            f"the core scale of 'core_sersic' at least {MINIMUM_CORE_SCALE:g} "
+            f"px: at its lower bound, {lower:.4g} px, the core scale is already "
+            f"{scale:.2g} px at {where}. Declare the priors of rb, re, n or "
+            "alpha."
+        )
+
+    return kept
+
+
 def clipped_reference_length_prior(
     reference: Mapping[str, Any],
     pixel_scale: float,
@@ -759,7 +838,50 @@ def propose_model_priors(
             parameter=name, kind=kind, prior=prior, source="reference", detail=detail
         )
 
+    if model_name == "core_sersic" and "rb" not in decided:
+        proposals["rb"] = _within_core_scale_domain(proposals)
+
     return proposals
+
+
+def _within_core_scale_domain(proposals: Mapping[str, PriorProposal]) -> PriorProposal:
+    """Return the proposal of ``rb`` with an upper bound that keeps the core scale.
+
+    The bound comes from :func:`core_scale_upper_bound`, and the detail of
+    the proposal says that it was lowered. When a prior of ``re``, ``n``,
+    ``rb`` or ``alpha`` has a support that is not finite and positive, the
+    core scale cannot be checked: the proposal is returned unchanged, and
+    configuration validation refuses that prior with its reason.
+    """
+    proposal = proposals["rb"]
+    supports = {}
+
+    for name in CORE_SCALE_PARAMETERS:
+        low, high = _prior_support(parse_prior_config(proposals[name].prior))
+
+        if not (math.isfinite(low) and math.isfinite(high) and 0.0 < low <= high):
+            return proposal
+
+        supports[name] = (low, high)
+
+    upper = supports["rb"][1]
+    bound = core_scale_upper_bound(supports)
+
+    if bound == upper:
+        return proposal
+
+    return PriorProposal(
+        parameter=proposal.parameter,
+        kind=proposal.kind,
+        prior={**proposal.prior, "upper": bound},
+        source=proposal.source,
+        detail=(
+            f"{proposal.detail}; upper bound lowered from {upper:.4g} to "
+            f"{bound:.4g} px, the largest that keeps the core scale at least "
+            f"{MINIMUM_CORE_SCALE:g} px over the proposed priors of re, n, rb "
+            "and alpha"
+        ),
+    )
 
 
 def _flux_proposal(
