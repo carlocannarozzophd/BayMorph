@@ -51,6 +51,9 @@ type I, for $h_{\mathrm{out}} = h_{\mathrm{in}}$.
 The default priors are generic and in pixels; they must be checked against
 the target and the image. `wb_disk` must be at least 0.5 px, the sharpest
 break whose rendering is validated, which configuration validation enforces.
+`re_bulge` must be at least 1 px and `n_bulge` at most 6, the domain in which
+the rendering of a Sérsic component is validated; configuration validation
+enforces it too.
 
 ![Two plots of the logarithm of the disc profile against radius: types I, II and III with the same inner scale length, and a type II disc with three widths of the break](figures/broken_disk_profiles-light.png#gh-light-mode-only)
 ![Two plots of the logarithm of the disc profile against radius: types I, II and III with the same inner scale length, and a type II disc with three widths of the break](figures/broken_disk_profiles-dark.png#gh-dark-mode-only)

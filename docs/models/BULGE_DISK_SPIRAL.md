@@ -76,6 +76,9 @@ at least 10 px, 0.4 and 1 px: the domain in which the rendering of the arms
 is validated, which configuration validation enforces. The pitch angle
 $\psi = \operatorname{arccot} |w|$ is a derived quantity: under the uniform
 prior in $w$, half of the prior mass lies at pitch angles below 18.4°.
+`re_bulge` must be at least 1 px and `n_bulge` at most 6, the domain in
+which the rendering of a Sérsic component is validated; configuration
+validation enforces it too.
 
 ![Images of three discs with two arms: arms that draw a Z, arms that draw an S, and tighter arms, with the crests drawn over them, and a plot of the pitch angle against the winding](figures/spiral_arms-light.png#gh-light-mode-only)
 ![Images of three discs with two arms: arms that draw a Z, arms that draw an S, and tighter arms, with the crests drawn over them, and a plot of the pitch angle against the winding](figures/spiral_arms-dark.png#gh-dark-mode-only)

@@ -59,7 +59,9 @@ least 2, `c0_bar` between 0 and 3.5 and `q_bar` at least 0.2: the domain in
 which the rendering of the bar is validated, which configuration validation
 enforces. Flatter or thinner bars are integrated accurately over pixels, but
 their edge, sampled at pixel centres outside the window of the effective-PSF
-rendering, is not.
+rendering, is not. `re_bulge` and `re_disk` must be at least 1 px and
+`n_bulge` at most 6, the domain in which the rendering of a Sérsic
+component is validated; configuration validation enforces it too.
 
 ![Images of an elliptical and a boxy bar with their isophotes, and a plot of the profile of a Ferrers bar against radius for four sharpnesses of its edge](figures/ferrers_bar_profiles-light.png#gh-light-mode-only)
 ![Images of an elliptical and a boxy bar with their isophotes, and a plot of the profile of a Ferrers bar against radius for four sharpnesses of its edge](figures/ferrers_bar_profiles-dark.png#gh-dark-mode-only)

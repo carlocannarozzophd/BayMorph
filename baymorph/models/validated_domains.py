@@ -8,7 +8,10 @@ domain.
 A parameter without an entry is not restricted: larger radii, broader cores
 and lower Sérsic indices are smoother on the scale of a pixel than the
 validated cases, and the radius of a ring does not set its sharpness, which
-its width does. The four original models have no entry; their domain is the
+its width does. The Sérsic bulge and the exponential disc of the composite
+families carry the domain of AD-046 for a Sérsic component, an effective
+radius of at least 1 px and an index of at most 6, unless their own table
+is narrower. The four original models have no entry; their domain is the
 one AD-046 states.
 """
 
@@ -32,19 +35,29 @@ VALIDATED_DOMAINS: dict[str, dict[str, Bounds]] = {
         "alpha": (0.5, 2.0),
     },
     "bulge_broken_disk": {
+        "re_bulge": (1.0, None),
+        "n_bulge": (None, 6.0),
         "wb_disk": (0.5, None),
     },
     "bulge_disk_bar": {
+        "re_bulge": (1.0, None),
+        "n_bulge": (None, 6.0),
+        "re_disk": (1.0, None),
         "a_bar": (5.0, None),
         "alpha_bar": (2.0, None),
         "c0_bar": (0.0, 3.5),
         "q_bar": (0.2, None),
     },
     "bulge_disk_ring": {
+        "re_bulge": (1.0, None),
+        "n_bulge": (None, 6.0),
+        "re_disk": (1.0, None),
         "sigma_ring": (2.0, None),
         "q_ring": (0.5, None),
     },
     "bulge_disk_spiral": {
+        "re_bulge": (1.0, None),
+        "n_bulge": (None, 6.0),
         "re_disk": (10.0, None),
         "q_disk": (0.4, None),
         "winding_spiral": (-6.0, 6.0),

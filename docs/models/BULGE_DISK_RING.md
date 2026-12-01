@@ -56,7 +56,9 @@ intrinsically elliptical or lie in another plane than the disc.
 The default priors are generic and in pixels; they must be checked against
 the target and the image. `sigma_ring` must be at least 2 px and `q_ring` at
 least 0.5: the domain in which the rendering of the ring is validated, which
-configuration validation enforces.
+configuration validation enforces. `re_bulge` and `re_disk` must be at least
+1 px and `n_bulge` at most 6, the domain in which the rendering of a Sérsic
+component is validated; configuration validation enforces it too.
 
 ![A plot of three rings of the same flux and different widths against radius, and the image of an inclined ring](figures/gaussian_ring_profiles-light.png#gh-light-mode-only)
 ![A plot of three rings of the same flux and different widths against radius, and the image of an inclined ring](figures/gaussian_ring_profiles-dark.png#gh-dark-mode-only)
