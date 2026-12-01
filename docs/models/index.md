@@ -32,7 +32,7 @@ measurement, and never change the meaning of a morphological parameter.
 | Morphological components | nine components: Sérsic, exponential disc, point source, generalized Sérsic, core-Sérsic, broken exponential disc, Ferrers bar, Gaussian ring, exponential disc with spiral arms | [Components](COMPONENTS.md) |
 | Galaxy models | `single_sersic`, `double_sersic`, `sersic_point_source`, `bulge_disk`; `boxy_sersic`, `core_sersic`, `bulge_broken_disk`, `bulge_disk_bar`, `bulge_disk_ring`, `bulge_disk_spiral` | one page each, below |
 | Point-spread function | Gaussian, empirical | [Point-Spread Functions](PSF.md) |
-| Noise | correlated Gaussian; experimental Poisson likelihoods | [Noise Models](NOISE.md) |
+| Noise | correlated Gaussian; independent Gaussian and Poisson likelihoods, through the Python API only | [Noise Models](NOISE.md) |
 | Sky and residual background | sky subtraction; constant, plane | [Sky and Background](BACKGROUND.md) |
 
 A new model of any kind gets its own page in the matching group, with the
@@ -92,5 +92,6 @@ directory. Every flux needs a declared prior, and the other parameters have
 the default priors of the
 [Configuration reference](../reference/CONFIGURATION.md#priors).
 `fit.comparison.enabled` computes the Bayes factor of `double_sersic` over
-`single_sersic`, and requires that `fit.models` lists exactly these two.
-BayMorph ranks models; it never selects one for the user.
+`single_sersic`, and requires that `fit.models` lists exactly these two. It
+needs the evidence, so the fast mode refuses it. BayMorph ranks models; it
+never selects one for the user.

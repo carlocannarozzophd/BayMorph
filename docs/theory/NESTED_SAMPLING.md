@@ -1,9 +1,11 @@
 # Nested Sampling
 
-A fit needs both the posterior and the evidence. Nested sampling computes
-the evidence directly, and returns the posterior as a by-product
-([Skilling 2004][skilling2004]); it is the method of the default sampler of
-BayMorph, Nautilus.
+A fit in the evidence mode, the default, needs both the posterior and the
+evidence. Nested sampling computes the evidence directly, and returns the
+posterior as a by-product ([Skilling 2004][skilling2004]); it is the method
+of the default sampler of BayMorph, Nautilus. The fast mode approximates the
+posterior without a nested sampler and computes no evidence: see
+[The inference mode](../guide/FITTING.md#the-inference-mode).
 
 ## The evidence as a one-dimensional integral
 
@@ -62,9 +64,13 @@ irregular shape. The samplers differ in how they do it.
 | [Dynesty](https://dynesty.readthedocs.io/) | Bounding ellipsoids and random walks or slices within them ([Speagle 2020][speagle2020]); in dynamic mode, it adds live points where the posterior mass lies ([Higson et al. 2019][higson2019]). |
 | [pocoMC](https://pocomc.readthedocs.io/) | Not nested sampling but preconditioned Monte Carlo: a sequence of distributions from the prior to the posterior, sampled by sequential Monte Carlo after a normalizing flow has removed the correlations between the parameters; it also estimates the evidence ([Karamanis et al. 2022][karamanis2022]). |
 
-All three return weighted posterior samples and an evidence, which BayMorph
-stores in the same result object. The choice of sampler changes how the
-posterior is computed, never the scientific problem.
+In the evidence mode, all three return weighted posterior samples and an
+evidence, which BayMorph stores in the same result object. BayMorph keeps
+every weighted sample. With pocoMC it turns off the default trimming of the
+particles of smallest weight: their weights depend on the likelihood alone,
+so trimming them would cut the posterior at a contour of the likelihood. The
+choice of sampler changes how the posterior is computed, never the
+scientific problem.
 
 ## In practice
 
@@ -75,7 +81,10 @@ posterior is computed, never the scientific problem.
   live points, 2000 by default, and `n_eff` the effective posterior sample
   size at which the run stops, 10000 by default. A quick look with fewer live
   points is fine to check a configuration; a result to publish deserves the
-  defaults or more.
+  defaults or more. A run stopped before its convergence target by one of
+  the sampler's limits, Nautilus's `n_like_max` or `timeout`, or Dynesty's
+  `maxiter`, `maxcall`, `logl_max` or, in dynamic mode, `maxbatch`, is an
+  error, and no result is saved.
 - **The uncertainty of the evidence** is reported as
   `posterior.logz_error`. A difference of log-evidences much smaller than
   that uncertainty says nothing.

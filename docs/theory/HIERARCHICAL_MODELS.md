@@ -90,9 +90,14 @@ separated bands.
 hierarchical parameter: its correlation, `<name>__rho`, or for wavelength
 coupling `<name>__rstar`, and one latent value per image,
 `<name>__z__<image>`. The value of the parameter in each image is a
-function of them; at the best sample it is in `result.observations`. The
-configuration is described in
-[Several Observations](../guide/MULTI_OBSERVATION.md).
+function of them; at the best sample it is in `result.observations`.
+`MultiObservationParameterLayout.physical_posterior` maps every weighted
+sample through the same function the likelihood evaluated, so that each
+image gets the posterior of its physical values, with the same weights and
+no resampling. The corner plot of a joint fit draws these values, named
+`<name>__<image>`, in place of the sampled coordinates. The configuration is
+described in [Several Observations](../guide/MULTI_OBSERVATION.md), and the
+results in its section [Results](../guide/MULTI_OBSERVATION.md#results).
 
 ## Comparing couplings
 

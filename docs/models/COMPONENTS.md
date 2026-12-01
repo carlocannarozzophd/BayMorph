@@ -70,6 +70,19 @@ scale, the PSF and the backend.
 | `theta` | position angle of the major axis, from $+x$ towards $+y$ | radians | finite, period π |
 | `x0`, `y0` | centre | pixels of the cutout | finite |
 
+The position angle is periodic: $\theta$ and $\theta + \pi$ describe the
+same profile. In the fit of one image with `single_sersic`, `double_sersic`,
+`sersic_point_source` or `bulge_disk`, when its prior is uniform over
+exactly one period, as is the
+default from −π/2 to π/2, a posterior near ±π/2 lies on both ends of the
+range, so its summary is taken on the branch of the posterior, with the
+median in the range of the prior (see
+[Results](../guide/RESULTS.md#parameter-estimates)). The six other models
+do not declare the period of their angles yet: there such a posterior is
+summarized by linear quantiles, which put its median near 0 with a very
+wide interval. The truth of a simulated image records `theta` reduced onto
+[−π/2, π/2).
+
 **Rendering.** Detector pixels are finite regions, so the expected value of
 a pixel is an integral of the profile, and the PSF decides which integral:
 
@@ -77,7 +90,10 @@ a pixel is an integral of the profile, and the PSF decides which integral:
   Gaussian, the profile is integrated over each pixel before convolution.
   The production integrator, `hybrid`, uses Gauss-Legendre quadrature away
   from the centre and semi-analytic pixel integrals about the cusp; it was
-  measured accurate to 6e-9 of the total flux;
+  measured accurate to 6e-9 of the total flux. When the centre lies off the
+  line of a pixel edge but within 1e-3 px of it, the angular integrand of
+  the semi-analytic integral has a narrow layer, which the integral resolves
+  by splitting its angular intervals at points graded toward their ends;
 - with an empirical PSF, which already contains the pixel response, the
   profile follows the effective-PSF rendering: within a smooth
   window about the centre it is integrated over cells eleven times finer and
@@ -102,7 +118,8 @@ Its `re` is the half-light radius, not the exponential scale length $h$:
 $h = R_e / b_1 \approx 0.596\, R_e$. Its parameters are those of the Sérsic
 profile without `n`.
 
-**Python.** `baymorph.models.ExponentialComponent(flux, re, q, theta, x0, y0)`.
+**Python.** `baymorph.models.ExponentialComponent(flux, re, q, theta, x0, y0)`,
+whose arguments are keyword-only.
 
 ## Point source
 
@@ -124,11 +141,17 @@ convolved twice.
 | `x0`, `y0` | position | pixels of the cutout | finite |
 
 **Rendering.** With an empirical PSF the source is placed by interpolating
-between the sub-pixel kernels of the PSF. With a Gaussian PSF the
-normalized kernel is shifted by cubic-spline interpolation; the negative
-ringing this introduces is clipped only while it stays below 1 percent of
-the flux, and an error is raised beyond. Flux that falls outside the image
-is lost, not redistributed.
+between the sub-pixel kernels of the PSF. With a Gaussian PSF it is the
+Gaussian centred at the source position, evaluated at the pixel centres of
+a 25 x 25 px kernel and normalized to unit sum, the convention of the
+kernel that convolves the extended components, so a point source and a
+very compact component are drawn alike. Any other optical PSF without
+sub-pixel kernels, which only the Python API can give, has its normalized
+kernel shifted by cubic-spline interpolation; the negative ringing this
+introduces is clipped only while it stays below 1 percent of the flux, and
+an error is raised beyond. A PSF that contains the pixel response but has
+no sub-pixel kernels cannot place a point source. Flux that falls outside
+the image is lost, not redistributed.
 
 ![Three small images of the same point source rendered through a Gaussian PSF, with its centre 0, 0.25 and 0.5 pixel from a pixel centre, and the central row of each](figures/point_source_placement-light.png#gh-light-mode-only)
 ![Three small images of the same point source rendered through a Gaussian PSF, with its centre 0, 0.25 and 0.5 pixel from a pixel centre, and the central row of each](figures/point_source_placement-dark.png#gh-dark-mode-only)

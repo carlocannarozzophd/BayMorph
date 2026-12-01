@@ -3,9 +3,10 @@
 The noise model is the probability of the observed image given the expected
 image of a model: the likelihood of the fit. It decides how much each pixel
 counts and how wide the posterior is, and its normalization makes the
-Bayesian evidence absolute. `fit.likelihood.type` selects it; a fit run from
-a configuration uses the correlated Gaussian below, unless it declares one
-of the experimental likelihoods at the end of this page.
+Bayesian evidence absolute. `fit.likelihood.type` selects it. A fit run from
+a configuration uses the correlated Gaussian below and refuses the other
+likelihoods at the end of this page, which remain available through the
+Python API.
 
 ## Correlated Gaussian (`correlated_gaussian`)
 
@@ -170,9 +171,13 @@ normalization are the defaults and the only values a fit accepts.
 | `cash` | the Poisson likelihood of an image in counts ([Cash 1979][cash1979]) | refused for every fit run from a configuration, because the prepared image is the science cutout minus a constant background, with no conversion to counts; available through the Python API for images in counts |
 | `poisson_gaussian` | Poisson counts with Gaussian read noise, marginalized over the counts | refused for every fit run from a configuration, as `cash`; available through the Python API for images in counts |
 
-Every fit requires a completely normalized likelihood, so the evidence is
-always absolute. Through the Python API, `cash` is completely normalized only
-with its data term and on integer counts.
+Every fit run from a configuration requires a completely normalized
+likelihood, so its evidence, when it computes one, is absolute. Through the
+Python API, `cash` is completely normalized only with its data term and on
+integer counts. The data term is omitted by default and added by
+`include_data_term=True`. Integer counts are required by default;
+`require_integer_data=False` accepts non-integer data through a continuous
+extension that is not a normalized density.
 
 ## References
 

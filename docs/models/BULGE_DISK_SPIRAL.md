@@ -112,9 +112,12 @@ does not describe.
 - `r_in_spiral` and `amplitude_spiral` both set the light of the arms in the
   inner disc.
 - `phase_spiral` is periodic with period π. A posterior that straddles 0
-  and π is split between the two ends of its prior, and the summaries of
-  the package, which are not circular, then misreport it, as they would a
-  position angle near ±π/2.
+  and π is split between the two ends of its prior, as is that of a
+  position angle near ±π/2. The summaries of this model are linear and then
+  misreport both: the summary of a position angle on the branch of its
+  posterior
+  ([Results](../guide/RESULTS.md#parameter-estimates)) covers only
+  `single_sersic`, `double_sersic`, `sersic_point_source` and `bulge_disk`.
 - The bulge and the inner disc share the light at small radii, as in
   [`bulge_disk`](BULGE_DISK.md).
 

@@ -36,11 +36,14 @@ $$
 
 ## Reading the posterior
 
-A fit returns the posterior as weighted samples (see
-[Nested Sampling](NESTED_SAMPLING.md)). The marginal posterior of one
-parameter is the weighted histogram of its samples, summarized by its median
-and its 16th and 84th percentiles, the 68 percent credible interval of
-`posterior.summary(name)`.
+A fit returns the posterior as weighted samples: from a nested sampler in
+the evidence mode, the default (see [Nested Sampling](NESTED_SAMPLING.md)),
+or, in the fast mode, from an approximation of the posterior reweighted with
+the exact likelihood, without the evidence (see
+[The inference mode](../guide/FITTING.md#the-inference-mode)). The marginal
+posterior of one parameter is the weighted histogram of its samples,
+summarized by its median and its 16th and 84th percentiles, the 68 percent
+credible interval of `posterior.summary(name)`.
 
 The parameters of a galaxy model are rarely independent. A more
 concentrated profile, with a larger Sérsic index, puts more light both in

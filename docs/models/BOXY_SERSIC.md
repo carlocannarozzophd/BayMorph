@@ -44,8 +44,9 @@ $$
 | `x0`, `y0` | centre | pixels | uniform ±8 about the target seed |
 
 The default priors are generic and in pixels; they must be checked against
-the target and the image. `c0` must lie in the domain where the rendering is
-validated, which configuration validation enforces.
+the target and the image. `re` must be at least 1 px, `n` at most 6 and
+`c0` between −1 and 1, the domain where the rendering is validated, which
+configuration validation enforces.
 
 ![Three images of one Sérsic profile with discy, elliptical and boxy isophotes, with three isophotes drawn on each, and the outer isophote of each drawn together](figures/boxy_sersic_isophotes-light.png#gh-light-mode-only)
 ![Three images of one Sérsic profile with discy, elliptical and boxy isophotes, with three isophotes drawn on each, and the outer isophote of each drawn together](figures/boxy_sersic_isophotes-dark.png#gh-dark-mode-only)

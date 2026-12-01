@@ -4,7 +4,11 @@ The point-spread function belongs to the observation, not to the galaxy: it
 maps the intrinsic light to the blurred light the detector records. Each PSF
 declares whether its kernel already contains the response of a detector
 pixel, and that declaration decides how a model is rendered with it.
-`psf.type` selects one of two PSFs.
+`psf.type` selects one of two PSFs. Every kernel must be finite and
+non-negative, with a positive sum and an odd number of pixels on each side,
+so that it has a central pixel: the convolution and the placement of a
+point source refuse any other kernel rather than repair it. A valid kernel
+given through the Python API is scaled to unit sum.
 
 ## Gaussian PSF (`gaussian`)
 
@@ -29,10 +33,12 @@ unit sum.
 *A Gaussian PSF of 3 px FWHM: the kernel and its pixel values, normalized to the peak, against the continuous Gaussian.*
 
 **Rendering.** The kernel is an optical PSF: it does not contain the pixel
-response, so a profile is integrated over each pixel before convolution, and
-a point source is placed by shifting the kernel. The profile is rendered on
-a domain extended by the half-width of the kernel, so that light from
-outside the cutout scattered into it is kept.
+response, so a profile is integrated over each pixel before convolution. A
+point source is the same Gaussian centred at its sub-pixel position,
+evaluated at the pixel centres of a 25 x 25 px kernel and normalized to unit
+sum, the convention of the kernel with which the profiles are convolved. The
+profile is rendered on a domain extended by the half-width of the kernel, so
+that light from outside the cutout scattered into it is kept.
 
 **Use and limits.** It suits simulations and images whose PSF is known to be
 Gaussian. It is circular and constant across the image, and a Gaussian much

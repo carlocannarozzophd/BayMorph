@@ -38,7 +38,10 @@ $I'$ follows from it by a radial integral computed numerically.
 | `x0`, `y0` | centre | pixels | uniform ±8 about the target seed |
 
 The default priors are generic and in pixels; they must be checked against
-the target and the image.
+the target and the image. `re` must be at least 1 px, `n` at most 6, `rb` at
+least 0.5 px, `gamma` between 0 and 0.9 and `alpha` between 0.5 and 2, the
+domain in which the rendering is validated, which configuration validation
+enforces.
 
 - **`alpha`.** [Baes (2026)][baes2026] finds that the deprojected density of a
   core-Sérsic profile is monotonic only for `alpha` up to a critical value,
@@ -86,6 +89,14 @@ an evidence comparison with `single_sersic` depends on that prior.
 - **Rendering.** Tested on 102 cases with `rb` from 0.5 to 5 px, `gamma`
   from 0 to 0.9, `alpha` from 0.5 to 2 and `n` of 4 and 6, under PSFs of
   2.3 and 3.5 px FWHM: the largest pixel error is 5e-4 of the peak.
+- **Cusp and spike.** Under an empirical PSF, the samples at pixel centres
+  that give the outer image of the effective-PSF rendering take the
+  brightness of a cusp at an elliptical radius of at least 0.01 cell, so a
+  centre on or next to a pixel centre renders as at any neighbouring
+  centre. A break radius far larger than `re`, with small `n` and `alpha`,
+  gathers the light into a spike narrower than 1e-3 cell: the cells about
+  the centre are then split down to the scale of the spike, as described in
+  [Core-Sérsic profile](COMPONENTS.md#core-sersic-profile).
 - **Flux.** The normalization agrees with an independent radial integral
   within 1e-9.
 - **Recovery.** On a simulated image whose core is resolved, the posterior

@@ -39,7 +39,12 @@ reach well into the sky: see [Target and Cutout](../guide/IMAGE.md).
 
 ## The residual background
 
-`fit.background.model` selects one of two forms.
+`fit.background.model` selects one of two forms, and
+`fit.background.priors` holds the priors of its parameters, under the names
+of the tables below. A prior that the selected model does not read, such as
+a misspelt name or a gradient prior with the `constant` model, is refused
+rather than ignored, unless it equals the default, which every resolved
+configuration carries.
 
 ### Constant (`constant`)
 
@@ -89,7 +94,10 @@ gradient and never switches the model.
 The background model is declared once, in the joint `fit.background`
 section, and its parameters are declared under
 `fit.multi_observation.parameters` with `independent` coupling, because each
-image has its own residual background.
+image has its own residual background. The joint fit reads no background
+prior from the configuration of an image: a prior under its
+`fit.background.priors` that differs from the default is refused, and so is
+a `fit.background.model` there that differs from the joint one.
 
 ## Known degeneracies and limits
 

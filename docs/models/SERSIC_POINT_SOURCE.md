@@ -60,8 +60,11 @@ bulge, as an omitted bar does ([Gadotti 2008][gadotti2008]).
 
 ## Validation
 
-- **Rendering.** The point source is placed through the sub-pixel kernels of
-  an empirical PSF, or through a shifted Gaussian kernel.
+- **Rendering.** The point source is placed by interpolating between the
+  sub-pixel kernels of an empirical PSF or, under a Gaussian PSF, as the
+  Gaussian centred at its position and evaluated at the pixel centres, the
+  convention of the kernel that convolves the Sérsic component (see
+  [PSF](PSF.md)).
 - **Very deep images.** Under an empirical PSF the Sérsic component sets
   the limit of the model, as for [`single_sersic`](SINGLE_SERSIC.md). The
   placement of the point source, which interpolates the sub-pixel kernels,
