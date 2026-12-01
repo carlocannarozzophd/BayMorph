@@ -58,7 +58,7 @@ fit:
 | --- | --- |
 | `uniform` | `lower`, `upper` |
 | `log_uniform` | `lower`, `upper`; uniform in the logarithm, for a scale such as a flux or a radius spanning decades |
-| `normal` | `mean`, `sigma` |
+| `normal` | `mean`, `sigma`; an unbounded prior. Nautilus, Dynesty and the fast mode map it from the unit cube, clipped to the doubles next to 0 and 1, and so reach about −38.47 to +8.21 standard deviations about the mean; pocoMC samples the normal itself |
 | `beta` | `alpha`, `beta`, and optionally `lower` and `upper` |
 
 Angles can be written as `pi`, `pi/2`, `-pi/2` or `-pi`.

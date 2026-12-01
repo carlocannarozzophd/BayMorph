@@ -264,7 +264,7 @@ the keys of its type:
 | --- | --- |
 | `uniform` | `lower`, `upper`, optionally `relative_to: target_x` or `target_y` |
 | `log_uniform` | `lower`, `upper` |
-| `normal` | `mean`, `sigma` |
+| `normal` | `mean`, `sigma`; an unbounded prior. Nautilus, Dynesty and the fast mode map it from the unit cube, clipped to the doubles next to 0 and 1, and so reach about −38.47 to +8.21 standard deviations about the mean; pocoMC samples the normal itself |
 | `beta` | `alpha`, `beta`, and optionally both `lower` and `upper` |
 | `fixed` | `value`; refused by the fit of a single observation, which does not yet reconstruct fixed parameters |
 
