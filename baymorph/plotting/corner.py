@@ -760,14 +760,14 @@ def corner_plot(
                         def fmt(val):
                             return f"{val:.3f}"
 
-                        title = (
+                        median_title = (
                             rf"${fmt(med)}"
                             rf"_{{-{fmt(q16)}}}"
                             rf"^{{+{fmt(q84)}}}$"
                         )
 
                         axis.set_title(
-                            title,
+                            median_title,
                             fontsize=25,
                         )
 

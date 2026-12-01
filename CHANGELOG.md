@@ -74,6 +74,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* corner_plot(write_medians=True) now keeps the title it is given. It used
+  to print the median and interval of the last parameter in its place, and
+  as a figure title when none was given.
 * A truth value outside the posterior samples no longer widens the
   two-dimensional panels of corner_plot: every panel keeps the limits set
   by the samples, as the diagonal panels already did and as documented, so
