@@ -130,6 +130,7 @@ def test_pocomc_result_preserves_posterior_weights(
 
         def posterior(
             self,
+            **kwargs,
         ):
             return (
                 np.array(

@@ -280,8 +280,14 @@ class PocoMCFitter:
                 **runtime_run_config
             )
 
+        # Every weighted particle is kept, as for Nautilus and Dynesty. By
+        # default pocoMC drops the particles of smallest weight, and its
+        # weights are a function of the likelihood alone: the posterior would
+        # be cut at a likelihood contour.
         samples, weights, logl, logp = (
-            sampler.posterior()
+            sampler.posterior(
+                trim_importance_weights=False
+            )
         )
 
         logz, logzerr = sampler.evidence()

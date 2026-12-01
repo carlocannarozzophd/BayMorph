@@ -114,7 +114,7 @@ def test_pocomc_returns_canonical_native_result(
         ):
             self.run_kwargs = kwargs
 
-        def posterior(self):
+        def posterior(self, **kwargs):
             return (
                 np.asarray(
                     [
@@ -272,7 +272,7 @@ def test_pocomc_result_has_no_nested_sampling_public_state(
         ):
             pass
 
-        def posterior(self):
+        def posterior(self, **kwargs):
             return (
                 np.asarray(
                     [[0.0]]
@@ -352,7 +352,7 @@ def test_pocomc_accepts_missing_evidence_uncertainty(
         ):
             self.run_kwargs = kwargs
 
-        def posterior(self):
+        def posterior(self, **kwargs):
             return (
                 np.asarray(
                     [

@@ -300,7 +300,7 @@ def test_pocomc_forwards_native_kwargs(
         ):
             captured["run"] = kwargs
 
-        def posterior(self):
+        def posterior(self, **kwargs):
             return (
                 np.asarray(
                     [

@@ -69,6 +69,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The pocoMC backend kept only the particles that survive pocoMC's
+  default trimming of small importance weights, which cuts the posterior
+  at a likelihood contour and drops part of its tails. Every weighted
+  particle is now kept, as with Nautilus and Dynesty.
 * A run of several models interrupted after its first model could not
   continue: running it again stopped with `FileExistsError` at the finished
   model, so the models after it were never fitted, although the tutorial

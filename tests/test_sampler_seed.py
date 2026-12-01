@@ -175,7 +175,7 @@ def fake_pocomc(monkeypatch):
         def run(self, **kwargs):
             captured["run"] = kwargs
 
-        def posterior(self):
+        def posterior(self, **kwargs):
             samples, log_weights, log_likelihood = _fake_posterior()
             return (
                 samples,
