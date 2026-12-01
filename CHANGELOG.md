@@ -82,6 +82,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The multi-observation validation workspace and the preparation-free
+  builder refuse a truth that lies outside the priors of the recovery
+  contract, naming the parameter, its value and the bounds, before any
+  file is written; such a case used to be built and fitted.
 * The multi-observation validation workspace gives each observation
   without a seed of its own a distinct seed, the truth's `random_seed`
   plus its position, so the observations no longer share one noise

@@ -58,7 +58,8 @@ class MultiObservationValidationWorkspace:
         ``metadata["seed"]``, or, when it has none, with the ``random_seed``
         of the truth plus the position of the observation among the
         observations, as the noise campaign numbers the seeds of one case.
-        A case whose seeds are missing or repeated is refused before any
+        A case whose seeds are missing or repeated, or whose truth lies
+        outside the priors of the recovery contract, is refused before any
         file is written.
         """
         case_id = self._validate_case_id(
@@ -89,6 +90,9 @@ class MultiObservationValidationWorkspace:
         )
 
         noise_seeds = self._noise_seeds(
+            truth
+        )
+        parameter_config = self._parameter_config(
             truth
         )
 
@@ -366,9 +370,7 @@ class MultiObservationValidationWorkspace:
                 "sampler": sampler_config,
                 "multi_observation": {
                     "parameter_frame": "sky",
-                    "parameters": self._parameter_config(
-                        truth
-                    ),
+                    "parameters": parameter_config,
                 },
             },
         }
@@ -465,7 +467,11 @@ class MultiObservationValidationWorkspace:
     def _parameter_config(
         truth: MultiObservationGroundTruth,
     ) -> dict[str, Any]:
-        """Build the initial joint recovery prior contract."""
+        """Build the initial joint recovery prior contract.
+
+        A truth outside one of the priors is refused, naming the parameter,
+        its value and the bounds: the posterior could not contain it.
+        """
         observations = tuple(
             truth.observations
         )
@@ -575,7 +581,44 @@ class MultiObservationValidationWorkspace:
             },
         }
 
+        MultiObservationValidationWorkspace._require_truth_inside_priors(
+            truth,
+            parameters,
+        )
+
         return parameters
+
+    @staticmethod
+    def _require_truth_inside_priors(
+        truth: MultiObservationGroundTruth,
+        parameters: dict[str, Any],
+    ) -> None:
+        """Refuse a truth that lies outside its uniform prior in the contract.
+
+        The posterior of a case cannot contain a truth outside the support of
+        its prior, so its recovery would fail for a reason that lies in the
+        validation prior, not in the fit.
+        """
+        for name, specification in parameters.items():
+            if specification["coupling"] == "independent":
+                priors = {
+                    f"{name}__{observation}": prior
+                    for observation, prior in specification["priors"].items()
+                }
+            else:
+                priors = {name: specification["prior"]}
+
+            for key, prior in priors.items():
+                value = truth.parameter(key)
+                lower, upper = prior["lower"], prior["upper"]
+
+                if not lower <= value <= upper:
+                    raise ValueError(
+                        f"The truth of {key}, {value!r}, lies outside its "
+                        f"validation prior, uniform from {lower!r} to {upper!r}, "
+                        "so the posterior of the case could not contain it: "
+                        "choose a truth inside the prior."
+                    )
 
     @staticmethod
     def _make_wcs(
