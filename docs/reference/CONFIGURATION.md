@@ -132,7 +132,7 @@ subsections are rejected.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `fit.models` | list | `[single_sersic]` | Registered morphology models to fit, each in its own fit directory. |
+| `fit.models` | list | `[single_sersic]` | Registered morphology models to fit, each in its own fit directory. An empty list, a name written outside a list, an unknown model or a model named twice is rejected. |
 | `fit.mode` | `evidence` or `fast` | `evidence` | Inference mode. `evidence` runs the nested sampler of `fit.sampler` and gives the Bayesian evidence; `fast` approximates the same posterior with the settings of `fit.fast`, in minutes, and gives no evidence. `baymorph run --mode` overrides it. See below and [Fitting](../guide/FITTING.md#the-inference-mode). |
 | `fit.likelihood.type` | string | `correlated_gaussian` | Image likelihood; see below. |
 | `fit.likelihood.include_normalization` | boolean | `true` | Normalize the correlated Gaussian likelihood, which every fit requires. |

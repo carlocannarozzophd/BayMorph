@@ -64,6 +64,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `fit.models` is now validated before any work: an empty list, a model name
+  written outside a list, an unknown model or a model named twice is
+  rejected, with the available models. An empty list used to report a
+  completed fit and completed diagnostics without fitting anything, a single
+  name outside a list was read one character at a time, and a repeated model
+  stopped on the completion marker of its own first fit.
 * `fit.comparison.enabled` must be `true` or `false`: a value such as `1` or
   a quoted `"true"` used to pass the checks of an enabled comparison, which
   tested for `true`, and still start the comparison after the fits, so a

@@ -589,6 +589,7 @@ def validate_config(config: dict[str, Any]) -> None:
     ValueError
         If a required top-level section or required entry is missing, if a
         top-level section or an entry of a closed section is unknown, if
+        ``fit.models`` is not a list of distinct registered model names, if
         ``outputs.overwrite`` or ``fit.comparison.enabled`` is not a boolean,
         or if a number is not finite.
     TypeError
@@ -807,6 +808,9 @@ def validate_config(config: dict[str, Any]) -> None:
             f"{sorted(allowed_fit_keys)}."
         )
 
+    if "models" in fit_config:
+        _validate_fit_models(fit_config["models"])
+
     if "mode" in fit_config:
         normalize_inference_mode(fit_config["mode"])
 
@@ -1003,6 +1007,41 @@ def validate_config(config: dict[str, Any]) -> None:
         )
 
     _refuse_unrecordable_values(config, "")
+
+
+def _validate_fit_models(models: Any) -> None:
+    """Refuse a ``fit.models`` that is not a list of distinct registered models.
+
+    An empty list would report a completed fit without fitting anything, a
+    single name outside a list would be read one character at a time, and a
+    repeated model would stop on the completion marker of its own first fit.
+    """
+    from baymorph.models import registered_models
+
+    if not isinstance(models, list) or not models:
+        raise ValueError(
+            "Config fit.models must be a list of at least one model name, "
+            f"such as [single_sersic]; got {models!r}."
+        )
+
+    available = registered_models()
+    unknown = [
+        name for name in models if not isinstance(name, str) or name not in available
+    ]
+
+    if unknown:
+        raise ValueError(
+            f"Unknown model in fit.models: {', '.join(map(repr, unknown))}. "
+            f"Available models: {', '.join(available)}."
+        )
+
+    repeated = sorted({name for name in models if models.count(name) > 1})
+
+    if repeated:
+        raise ValueError(
+            f"Config fit.models names {', '.join(map(repr, repeated))} more than "
+            "once: each model is fitted once, in its own directory."
+        )
 
 
 def _refuse_unrecordable_values(value: Any, path: str) -> None:
