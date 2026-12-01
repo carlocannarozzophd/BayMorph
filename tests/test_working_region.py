@@ -65,6 +65,7 @@ def _metadata(width: int, height: int, *, pixel_scale: float | None = 0.1):
         center_x=(width - 1) / 2.0,
         center_y=(height - 1) / 2.0,
         pixel_scale=pixel_scale,
+        header_reading=None,
     )
 
 
