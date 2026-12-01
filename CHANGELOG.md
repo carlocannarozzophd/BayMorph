@@ -64,6 +64,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* connected_source_mask and star_halo_mask now raise ValueError when the
+  seed is not finite or its nearest pixel lies outside the image. A seed
+  left of or below the image used to read the segmentation label through a
+  wrapped index and mask (or, with operation unmask, re-admit) a source on
+  the opposite side of the window; a seed beyond the other edges failed with
+  a bare IndexError.
 * estimate_background_constant and estimate_noise now accept only a boolean
   mask of the image shape and raise TypeError otherwise. An integer 0/1
   mask, as read from a FITS file, was read as row indices and silently

@@ -356,16 +356,35 @@ def connected_source_mask(
         Boolean mask for the connected detected structure containing the seed
         position. If no valid connected source is found, the returned mask is
         empty.
+
+    Raises
+    ------
+    ValueError
+        If the seed is not finite or its nearest pixel lies outside the image.
     """
     ny, nx = image.shape
 
+    if not (np.isfinite(x) and np.isfinite(y)):
+        raise ValueError(f"The seed position ({x}, {y}) must be finite.")
+
+    column = int(round(x))
+    row = int(round(y))
+
+    # A seed outside the image would read the segmentation label through a
+    # wrapped (negative) index and select a source on the opposite side.
+    if not (0 <= column < nx and 0 <= row < ny):
+        raise ValueError(
+            f"The seed position ({x}, {y}) lies outside the image of shape "
+            f"{image.shape}; its nearest pixel must be inside the image."
+        )
+
     half = box_size // 2
 
-    x0 = max(0, int(round(x)) - half)
-    x1 = min(nx, int(round(x)) + half + 1)
+    x0 = max(0, column - half)
+    x1 = min(nx, column + half + 1)
 
-    y0 = max(0, int(round(y)) - half)
-    y1 = min(ny, int(round(y)) + half + 1)
+    y0 = max(0, row - half)
+    y1 = min(ny, row + half + 1)
 
     local = image[y0:y1, x0:x1]
 
@@ -376,8 +395,8 @@ def connected_source_mask(
     if segmentation is None:
         return np.zeros_like(image, dtype=bool)
 
-    x_local = int(round(x)) - x0
-    y_local = int(round(y)) - y0
+    x_local = column - x0
+    y_local = row - y0
 
     label = segmentation.data[y_local, x_local]
 
@@ -428,6 +447,12 @@ def star_halo_mask(
     ndarray of bool
         Boolean mask covering the connected stellar source and its surrounding
         halo.
+
+    Raises
+    ------
+    ValueError
+        If the star centre is not finite or its nearest pixel lies outside the
+        image.
     """
     source_mask = connected_source_mask(
         image=image,
