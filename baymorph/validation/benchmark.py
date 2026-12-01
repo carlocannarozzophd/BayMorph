@@ -70,6 +70,15 @@ class TimedInferenceProblem(InferenceProblem):
         """Return wrapped parameter names in sampling order."""
         return self.problem.parameter_names
 
+    @property
+    def cyclic_coordinates(self) -> tuple[int, ...]:
+        """Return the cyclic coordinates of the wrapped problem.
+
+        The base class defines this property, so attribute delegation would
+        never reach the wrapped problem.
+        """
+        return self.problem.cyclic_coordinates
+
     def prior_transform(
         self,
         cube: np.ndarray,

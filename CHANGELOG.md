@@ -69,6 +69,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `TimedInferenceProblem` now reports the cyclic coordinates of the
+  problem it wraps. It reported none, so a fast fit timed through it
+  searched a position angle at the cut of its period as two modes, unlike
+  the same fit run by the pipeline.
 * The pocoMC backend kept only the particles that survive pocoMC's
   default trimming of small importance weights, which cuts the posterior
   at a likelihood contour and drops part of its tails. Every weighted
