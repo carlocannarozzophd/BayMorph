@@ -38,6 +38,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Changed
 
+* The help and the error of `baymorph init` now say that `--force`
+  replaces the packaged example configurations and tutorial notebooks
+  already in the directory, edits included, and keeps every other file.
 * The corner plot of a joint fit draws each hierarchical or
   wavelength-coupled parameter as its value in each image, named
   <name>__<image> like an independent parameter, with the weights of the

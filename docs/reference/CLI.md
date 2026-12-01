@@ -16,7 +16,7 @@ notebooks into it.
 | Option | Meaning |
 | --- | --- |
 | `project_name` | Directory to create. |
-| `--force` | Allow writing into an existing non-empty directory. |
+| `--force` | Write into an existing non-empty directory, replacing the packaged example configurations and tutorial notebooks already there, edits included; other files are kept. |
 
 ## `baymorph examples`
 

@@ -98,8 +98,10 @@ def _command_init(args: argparse.Namespace) -> int:
 
     if project_dir.exists() and any(project_dir.iterdir()) and not args.force:
         raise FileExistsError(
-            f"Project directory is not empty: {project_dir}. "
-            "Use --force to continue."
+            f"Project directory is not empty: {project_dir}. Use --force to "
+            "write into it; it replaces the packaged example configurations and "
+            "tutorial notebooks already there, edits included, and keeps every "
+            "other file."
         )
 
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -645,7 +647,11 @@ def _build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument(
         "--force",
         action="store_true",
-        help="Allow writing into an existing non-empty directory.",
+        help=(
+            "Write into an existing non-empty directory, replacing the packaged "
+            "example configurations and tutorial notebooks already there, edits "
+            "included; other files are kept."
+        ),
     )
     init_parser.set_defaults(handler=_command_init, command_parser=init_parser)
 
