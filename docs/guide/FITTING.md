@@ -110,16 +110,16 @@ The fast mode works in the coordinates of the prior cube, where every
 prior is uniform, so it respects any prior you declare. It searches the
 posterior from several starting points, takes the curvature at each
 mode, draws from that approximation and reweights every draw with the
-exact likelihood. In the four models that declare the period of their
-position angles, `single_sersic`, `double_sersic`, `sersic_point_source`
-and `bulge_disk`, a position angle whose prior is uniform over its whole
-period of π, such as `-pi/2` to `pi/2`, is treated as an angle: the cut
-of the period is moved half a period away from the first mode found, so
-the posterior of a galaxy whose orientation lies near the ends of the
-interval is not split in two. The weights are smoothed with
-Pareto-smoothed importance sampling, whose shape parameter `k` measures
-how good the approximation is: below 0.5 it is good, above 0.7 it is not
-to be trusted.
+exact likelihood. Every position angle, of a galaxy or of one of its
+components, has period `pi`, and so has the phase of the spiral arms of
+`bulge_disk_spiral`. Such a parameter with a uniform prior over its whole
+period, `-pi/2` to `pi/2` for a position angle and `0` to `pi` for the
+phase, is treated as an angle: the cut of the period is moved half a period
+away from the first mode found, so the posterior of a galaxy whose
+orientation lies near the ends of the interval is not split in two. The
+weights are smoothed with Pareto-smoothed importance sampling, whose shape
+parameter `k` measures how good the approximation is: below 0.5 it is good,
+above 0.7 it is not to be trusted.
 
 ```yaml
 fit:

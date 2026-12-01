@@ -91,10 +91,10 @@ them is clipped and does not widen the panels, so each marginal lines up
 with the contours below it. `write_medians=True` writes the median and the
 one-sigma interval of each parameter in the title of its diagonal panel,
 and keeps the label given by `title`. For a simulated image, the corner
-plot of `diagnostics()` marks the true values. In the four models that
-declare the period of their position angles (see
-[Fitting](FITTING.md#the-inference-mode)), a true position angle is moved
-onto the period that starts at the lower bound of its prior, where the
+plot of `diagnostics()` marks the true values. For a parameter whose
+period the model declares, a position angle or the phase of the spiral arms
+(see [Fitting](FITTING.md#the-inference-mode)), a true value is moved onto
+the period that starts at the lower bound of its prior, where the
 posterior of a correct recovery lies. The corner plot of a joint fit of
 several images marks no true values, and draws each hierarchical or
 wavelength parameter once per image, as `<name>__<image>` (see

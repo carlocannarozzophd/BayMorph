@@ -71,16 +71,12 @@ scale, the PSF and the backend.
 | `x0`, `y0` | centre | pixels of the cutout | finite |
 
 The position angle is periodic: $\theta$ and $\theta + \pi$ describe the
-same profile. In the fit of one image with `single_sersic`, `double_sersic`,
-`sersic_point_source` or `bulge_disk`, when its prior is uniform over
-exactly one period, as is the
-default from −π/2 to π/2, a posterior near ±π/2 lies on both ends of the
-range, so its summary is taken on the branch of the posterior, with the
-median in the range of the prior (see
-[Results](../guide/RESULTS.md#parameter-estimates)). The six other models
-do not declare the period of their angles yet: there such a posterior is
-summarized by linear quantiles, which put its median near 0 with a very
-wide interval. The truth of a simulated image records `theta` reduced onto
+same profile. Every model declares that period for each of its position
+angles. In the fit of one image, when the prior of an angle is uniform over
+exactly one period, as is the default from −π/2 to π/2, a posterior near
+±π/2 lies on both ends of the range, so its summary is taken on the branch
+of the posterior, with the median in the range of the prior (see
+[Results](../guide/RESULTS.md#parameter-estimates)). The truth of a simulated image records `theta` reduced onto
 [−π/2, π/2).
 
 **Rendering.** Detector pixels are finite regions, so the expected value of

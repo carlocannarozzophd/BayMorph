@@ -30,12 +30,11 @@ of `baymorph.validation` use the same rule. Samples and weights must be
 finite: a posterior with a NaN or infinite sample is refused when it is
 built, with the names of the parameters that hold one.
 
-In a fit of one image, with one of the four models that declare the period
-of their position angles (`single_sersic`, `double_sersic`,
-`sersic_point_source` and `bulge_disk`), a position angle whose prior is
-uniform over one period, such as `theta` from −π/2 to π/2, is periodic: a
-posterior near ±π/2 lies on both ends of the range, where linear quantiles
-mean nothing. Its summary is taken on the branch of the posterior: the
+In a fit of one image, every model declares the period of its position
+angles, π, and `bulge_disk_spiral` also that of the phase of its arms, π. A
+parameter with a declared period whose prior is uniform over one period,
+such as `theta` from −π/2 to π/2, is periodic: a posterior near the ends of
+the range lies on both of them, where linear quantiles mean nothing. Its summary is taken on the branch of the posterior: the
 circle is cut opposite the shortest arc that holds 99.9 percent of the
 weight, the median is given in the range of the prior, and `q16` and `q84`
 on either side of it, so a bound may fall outside the range. The summary of

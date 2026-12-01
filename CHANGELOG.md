@@ -150,6 +150,18 @@ from 0.6.0" below.
 
 ### Fixed
 
+* The position angles of boxy_sersic, core_sersic and the four composite
+  families, and the phase of the spiral arms of bulge_disk_spiral, are
+  now declared periodic with period pi, in the model definition
+  (ModelDefinition.periods), as the position angle of single_sersic
+  already was; the winding of the arms is not periodic. With their
+  default priors, uniform over one period, the fast mode now moves the
+  cut of the period away from the posterior, where a posterior near the
+  ends of the range was split or partly lost; the prior-boundary
+  diagnostics no longer report these angles at a bound; their summaries
+  are taken on the branch of the posterior; and a simulation truth is
+  drawn on their period in the corner plot. The nested samplers, their
+  posterior and the evidence are unchanged.
 * The recovery summary of `baymorph.validation` (`summarize_recovery`) and
   the calibration diagnostics (`calibration_from_inference_result`,
   `summarize_calibration`) compare the truth of a periodic parameter on
@@ -334,9 +346,9 @@ from 0.6.0" below.
   far from the galaxy, and the fit converged on its wings or on the sky
   without a warning.
 * In the fit of one image, the posterior summary of a periodic position
-  angle, one whose prior is uniform over its period in `single_sersic`,
-  `double_sersic`, `sersic_point_source` or `bulge_disk`, the four models
-  that declare that period, is now taken on the branch of its posterior. A
+  angle, one whose prior is uniform over its period, is now taken on the
+  branch of its posterior; so is that of the phase of the spiral arms of
+  `bulge_disk_spiral`. A
   posterior near +/- pi/2 lies on both ends
   of the range, and its linear quantiles gave a median near 0 with a very
   wide interval. The circle is now cut opposite the shortest arc that holds

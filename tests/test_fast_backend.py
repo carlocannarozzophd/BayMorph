@@ -349,4 +349,4 @@ def test_models_declare_the_period_of_their_position_angles():
 
     assert parameter_periods("single_sersic") == {"theta": pytest.approx(np.pi)}
     assert set(parameter_periods("bulge_disk")) == {"theta_bulge", "theta_disk"}
-    assert parameter_periods("boxy_sersic") == {}
+    assert parameter_periods("boxy_sersic") == {"theta": pytest.approx(np.pi)}

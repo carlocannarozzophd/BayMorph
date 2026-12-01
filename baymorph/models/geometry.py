@@ -64,6 +64,13 @@ class ModelGeometry:
         ...,
     ]
 
+    def position_angle_periods(self) -> dict[str, float]:
+        """Return the period, pi, of the position angle of every structure."""
+        return {
+            structure.position_angle: ELLIPSE_POSITION_ANGLE_PERIOD
+            for structure in self.elliptical_structures
+        }
+
 
 def get_model_geometry(
     model_name: str,
@@ -96,7 +103,11 @@ def parameter_periods(
     """Return the declared periods of the periodic parameters of a model.
 
     The position angle of every elliptical structure of the geometry contract
-    has period pi. A model without a geometry contract declares no period.
+    has period pi. A model also declares periods in its definition
+    (:attr:`~baymorph.models.definition.ModelDefinition.periods`): the
+    morphology families without a geometry contract declare there the
+    period of their position angles and of the phase of the spiral arms.
+    A name declared in both has the same period in both.
     """
     from baymorph.models.registry import get_model
 
@@ -104,13 +115,14 @@ def parameter_periods(
         model_name
     )
 
-    if definition.geometry is None:
-        return {}
+    periods = (
+        {}
+        if definition.geometry is None
+        else definition.geometry.position_angle_periods()
+    )
+    periods.update(definition.periods)
 
-    return {
-        structure.position_angle: ELLIPSE_POSITION_ANGLE_PERIOD
-        for structure in definition.geometry.elliptical_structures
-    }
+    return periods
 
 
 def sky_parameter_names(
