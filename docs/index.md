@@ -9,9 +9,10 @@ title: BayMorph
 
 BayMorph fits models of galaxy morphology, such as a Sérsic profile or a
 bulge and a disc, to astronomical images, and returns the full posterior
-distribution of their parameters together with the Bayesian evidence. It
-fits one image or several images of the same galaxy at once, and runs from
-a single configuration file, from the command line or from Python.
+distribution of their parameters together with the Bayesian evidence, or,
+in its fast mode, an approximate posterior without the evidence. It fits
+one image or several images of the same galaxy at once, and runs from a
+single configuration file, from the command line or from Python.
 
 ```python
 from baymorph import BayMorphRunner
@@ -45,10 +46,14 @@ chain backwards.*
 - **Builds the PSF** from the stars of the same image.
 - **Fits the model** with a likelihood that describes the noise of the sky,
   the Poisson noise of the galaxy and the correlation of neighbouring
-  pixels, and samples the posterior with Nautilus, the default, or with
-  Dynesty or pocoMC.
+  pixels. The default `evidence` mode samples the posterior with a nested
+  sampler, Nautilus by default, or Dynesty or pocoMC, and computes the
+  evidence. `fit.mode: fast`, or `baymorph run --mode fast`, gives an
+  approximate posterior without evidence, not yet for joint fits (see
+  [Fitting](guide/FITTING.md#the-inference-mode)).
 - **Reports** the posterior of every parameter, the evidence for comparing
-  models, and diagnostic figures of the residuals and the radial profile.
+  models in the evidence mode, and diagnostic figures of the residuals and
+  the radial profile.
 
 ## Where to start
 
@@ -98,6 +103,62 @@ chain backwards.*
     [Configuration](reference/CONFIGURATION.md)
 
 </div>
+
+## In development and planned
+
+BayMorph is meant to be an all-in-one Bayesian model of galaxy images, which
+goes from reading the image to the comparison of models, with every step in
+between, and which others can use. These are the next steps and why they
+serve that aim.
+
+### Done, for the next release
+
+- **Two inference modes on the same problem.** `evidence` samples the
+  posterior and computes the evidence. `fast` gives an approximate posterior
+  in minutes, without evidence, and flags it when it fails its checks
+  ([Fitting](guide/FITTING.md#the-inference-mode)). *Why:* a posterior
+  should be quick to get, while the choice between models still rests on
+  the evidence.
+
+### In development
+
+- **A new preparation of the image**, from the FITS file to the image that
+  the fit reads: the cutout, the masks of the other sources, the sky and the
+  inputs of the noise model, and the PSF from the stars. *Why:* ideally, any
+  image should reach the final result. The observation advisor is there to
+  make that work, so that the fit itself can stay strict.
+- **A trained proposal for the fast mode** (simulation-based inference), a
+  prototype being tested outside the package. A network trained on
+  simulated galaxies looks at the image and proposes where the posterior
+  lies, and BayMorph weighs every proposal with its exact likelihood and
+  priors. It would enter the fast mode as an option, never as the default
+  before it is validated. *Why:* the network proposes, the likelihood
+  decides.
+- **A head-to-head comparison with other tools**, GALFIT and pysersic first,
+  on simulated galaxies of known parameters, and next on galaxies injected
+  into public fields. *Why:* every version is judged by the parameters it
+  recovers, beside the tools that astronomers use today.
+- **An application in the browser**, being designed: open a FITS file, see
+  what the advisor proposes, correct the masks with the mouse, run `fast` or
+  `evidence`, and look at the residuals and the posterior, in layouts that
+  you choose and with colour maps of BayMorph's own. *Why:* an all-in-one
+  tool should also be simple to use.
+
+### Planned
+
+- **Version 1.0, for one image**, from the FITS file to the result: the new
+  preparation, the two modes, uncertainties that also include the
+  large-scale variations of the sky, the application in the browser, and two
+  example notebooks, one on a simulated galaxy and one on a public observed
+  image.
+- **Version 1.1, for several images of the same galaxy**: joint fits on the
+  new preparation, external weight maps for drizzled images and coadds, the
+  comparison extended to AstroPhot and Imfit and to several images, and an
+  installable application that includes Python and BayMorph.
+- **A model classifier**, trained on simulated images, which looks at an
+  image and ranks the most promising models before any fit. *Why:* machine
+  learning proposes the models, and the evidence on the real images decides.
+- **The paper describing BayMorph**, after version 1.1.
 
 ## Scope
 
