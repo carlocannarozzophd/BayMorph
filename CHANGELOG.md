@@ -82,6 +82,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The multi-observation validation workspace gives each observation
+  without a seed of its own a distinct seed, the truth's `random_seed`
+  plus its position, so the observations no longer share one noise
+  realization; a case with a missing or repeated seed is refused.
 * `with_validation_seed` now seeds the fast backend through its own
   `seed` entry, refuses a seed already in its configuration, and adds
   no `init` section, which the fast backend refuses.

@@ -52,7 +52,15 @@ class MultiObservationValidationWorkspace:
         *,
         sampler: dict[str, Any] | None = None,
     ) -> Path:
-        """Write synthetic FITS observations and joint validation configs."""
+        """Write synthetic FITS observations and joint validation configs.
+
+        The noise of each observation is drawn with its own seed,
+        ``metadata["seed"]``, or, when it has none, with the ``random_seed``
+        of the truth plus the position of the observation among the
+        observations, as the noise campaign numbers the seeds of one case.
+        A case whose seeds are missing or repeated is refused before any
+        file is written.
+        """
         case_id = self._validate_case_id(
             case_id
         )
@@ -78,6 +86,10 @@ class MultiObservationValidationWorkspace:
         run_dir = (
             case_dir
             / "runs"
+        )
+
+        noise_seeds = self._noise_seeds(
+            truth
         )
 
         input_dir.mkdir(
@@ -185,15 +197,8 @@ class MultiObservationValidationWorkspace:
                 )
             )
 
-            seed = observation_truth.metadata.get(
-                "seed"
-            )
-
-            if seed is None:
-                seed = truth.random_seed
-
             rng = np.random.default_rng(
-                seed
+                noise_seeds[name]
             )
 
             raw_background = float(
@@ -383,6 +388,48 @@ class MultiObservationValidationWorkspace:
             )
 
         return joint_path
+
+    @staticmethod
+    def _noise_seeds(
+        truth: MultiObservationGroundTruth,
+    ) -> dict[str, Any]:
+        """Return one distinct noise seed per observation.
+
+        An observation keeps its own ``metadata["seed"]``; one without it
+        takes ``truth.random_seed`` plus its position among the
+        observations. The joint likelihood treats the observations as
+        conditionally independent, so two of them never share a seed, and
+        a validation case is reproducible, so every observation has one.
+        """
+        seeds = {}
+
+        for offset, (name, observation_truth) in enumerate(
+            truth.observations.items()
+        ):
+            seed = observation_truth.metadata.get("seed")
+
+            if seed is None:
+                if truth.random_seed is None:
+                    raise ValueError(
+                        f"Observation {name!r} has no noise seed and the truth "
+                        "has no random_seed, so its noise would not be "
+                        "reproducible: set metadata['seed'] of the observation "
+                        "or the random_seed of the truth."
+                    )
+
+                seed = truth.random_seed + offset
+
+            seeds[name] = seed
+
+        if len(set(seeds.values())) != len(seeds):
+            raise ValueError(
+                f"The observations share a noise seed ({seeds}), so they would "
+                "share one noise realization, while the joint likelihood treats "
+                "them as conditionally independent: give each observation its "
+                "own metadata['seed']."
+            )
+
+        return seeds
 
     @staticmethod
     def _observation_parameters(
