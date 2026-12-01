@@ -28,6 +28,17 @@ cumulative distribution and interpolate linearly between samples (with equal
 weights, this is the Hazen rule of `numpy.quantile`). The validation helpers
 of `baymorph.validation` use the same rule.
 
+A position angle whose prior is uniform over one period, `theta` from −π/2
+to π/2, is periodic: a posterior near ±π/2 lies on both ends of the range,
+where linear quantiles mean nothing. Its summary is taken on the branch of
+the posterior: the circle is cut opposite the shortest arc that holds 99.9
+percent of the weight, the median is given in the range of the prior, and
+`q16` and `q84` on either side of it, so a bound may fall outside the range;
+the summary then also gives `period` and `resultant_length`, the modulus of
+the weighted mean of exp(2πi(θ − lower)/period). A posterior that does not
+cross the end of the range, or whose resultant length is below 0.5, keeps
+its linear quantiles.
+
 A table of every parameter:
 
 ```python

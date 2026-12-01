@@ -68,6 +68,7 @@ from baymorph.pipeline.prior_config import (
     prior_config_for_parameter,
 )
 from baymorph.pipeline.psf_construction import load_empirical_psf
+from baymorph.fitting.parameters import periodic_parameter_ranges
 from baymorph.results import InferenceResult, RealFitProducts
 from baymorph.results.inference import json_compatible_metadata
 from baymorph.simulation.psf import GaussianPSF
@@ -607,6 +608,12 @@ def _execute_single_model_fit(
         before_sampling()
 
     result = backend.fit(progress_label=model_name)
+
+    # The summaries of a periodic parameter need its period and range.
+    periodic = periodic_parameter_ranges(problem.parameters)
+
+    if periodic:
+        result.diagnostics["periodic_parameters"] = periodic
 
     best_model_image, best_parameters, best_source_image = _compute_best_model(
         result=result,

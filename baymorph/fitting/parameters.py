@@ -272,3 +272,21 @@ class ParameterSet:
             ],
             dtype=float,
         )
+
+
+def periodic_parameter_ranges(
+    parameters: ParameterSet,
+) -> dict[str, dict[str, float]]:
+    """Return the period and the lower end of the range of each cyclic parameter.
+
+    A parameter is cyclic when the model declares a period for it and its
+    prior is uniform over exactly one period; the range is the support of
+    that prior, ``[lower, lower + period)``.
+    """
+    return {
+        parameters.parameters[index].name: {
+            "period": float(parameters.parameters[index].period),
+            "lower": float(parameters.parameters[index].prior.lower),
+        }
+        for index in parameters.cyclic_coordinates
+    }

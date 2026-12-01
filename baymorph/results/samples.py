@@ -246,8 +246,16 @@ class PosteriorSamples:
     def summary(
         self,
         parameter_name: str,
+        *,
+        period: float | None = None,
+        lower: float | None = None,
     ) -> dict[str, float]:
-        """Return weighted posterior summary statistics for one parameter."""
+        """Return weighted posterior summary statistics for one parameter.
+
+        ``period`` and ``lower`` describe a periodic parameter whose prior is
+        uniform over ``[lower, lower + period)``; see
+        :func:`baymorph.stats.posterior_summary`.
+        """
         try:
             index = self.parameter_names.index(
                 parameter_name
@@ -260,6 +268,8 @@ class PosteriorSamples:
         return posterior_summary(
             self.samples[:, index],
             self.weights,
+            period=period,
+            lower=lower,
         )
 
     @property

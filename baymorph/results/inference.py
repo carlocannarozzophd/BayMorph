@@ -203,9 +203,28 @@ class InferenceResult:
         self,
         parameter_name: str,
     ) -> dict[str, float]:
-        """Return weighted posterior summary statistics."""
-        return self.posterior.summary(
+        """Return weighted posterior summary statistics.
+
+        A parameter recorded under ``diagnostics["periodic_parameters"]``,
+        whose prior is uniform over one period, is summarized on the branch
+        of its posterior; see :func:`baymorph.stats.posterior_summary`.
+        """
+        periodic = self.diagnostics.get(
+            "periodic_parameters",
+            {},
+        ).get(
             parameter_name
+        )
+
+        if periodic is None:
+            return self.posterior.summary(
+                parameter_name
+            )
+
+        return self.posterior.summary(
+            parameter_name,
+            period=float(periodic["period"]),
+            lower=float(periodic["lower"]),
         )
 
     def mahalanobis_distance(
@@ -326,8 +345,11 @@ class InferenceResult:
 
     @property
     def median_parameters(self) -> dict[str, float]:
-        """Return posterior-median parameters by name."""
-        return self.posterior.median_parameters
+        """Return posterior-median parameters by name, periodic ones on their branch."""
+        return {
+            name: float(self.summary(name)["median"])
+            for name in self.parameter_names
+        }
 
     @property
     def logz(self) -> float | None:

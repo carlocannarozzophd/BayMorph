@@ -99,6 +99,16 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The posterior summary of a periodic position angle, one whose prior is
+  uniform over its period, such as theta of single_sersic, is now taken on
+  the branch of its posterior. A posterior near +/- pi/2 lies on both ends
+  of the range, and its linear quantiles gave a median near 0 with a very
+  wide interval. The circle is now cut opposite the shortest arc that holds
+  99.9 percent of the weight; the median is given in the range of the prior
+  and q16 and q84 on either side of it, with the period and the resultant
+  length. A fit records the range of such parameters with its result, which
+  InferenceResult.summary and median_parameters read. A posterior that does
+  not cross the end of the range keeps its linear quantiles, bit for bit.
 * The noise scale of a clipped sample, truncated_gaussian_sigma, which
   the preparation uses for the sky scale of the noise model, now stops on a
   relative tolerance. Its absolute floor of 1e-12 in data units stopped the
