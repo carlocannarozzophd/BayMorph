@@ -38,6 +38,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Changed
 
+* The corner plot of a joint fit draws each hierarchical or
+  wavelength-coupled parameter as its value in each image, named
+  <name>__<image> like an independent parameter, with the weights of the
+  joint posterior, in place of its sampled correlation and latent
+  coordinates, which have no direct physical meaning.
 * The guide and the configuration reference now say that a seed repeats
   a Nautilus or Dynesty fit only with the same number of processes, which
   `processes: auto` takes from the machine, and that the number used is

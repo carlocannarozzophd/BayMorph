@@ -218,5 +218,6 @@ physical["g"].summary("n")                 # the index in the g image
   declare `data.hdu` or `data.calibration`: each image is the one BayMorph
   selects by default in its file, and its header is read as it is.
 - The posterior holds the latent coordinates of a hierarchical or
-  wavelength parameter, and the joint corner plot shows them;
-  `physical_posterior` gives the value of that parameter in each image.
+  wavelength parameter; `physical_posterior` gives the value of that
+  parameter in each image, and the joint corner plot draws these values,
+  as `<name>__<image>`, in place of the coordinates.

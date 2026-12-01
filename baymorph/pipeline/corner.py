@@ -8,10 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import matplotlib.pyplot as plt
+import numpy as np
 
 from baymorph.models.geometry import parameter_periods
 from baymorph.pipeline.image_preparation import (
     load_image_preparation_products,
+)
+from baymorph.pipeline.multi_observation_config import (
+    build_multi_observation_parameter_layout,
 )
 from baymorph.pipeline.multi_observation_outputs import (
     multi_observation_paths,
@@ -30,9 +34,142 @@ from baymorph.pipeline.prior_config import (
     prior_config_for_parameter,
 )
 from baymorph.plotting import corner_plot
+from baymorph.results.samples import PosteriorSamples
 
 
 _posterior_samples = posterior_samples
+
+_DEPENDENT_COUPLINGS = (
+    "hierarchical",
+    "wavelength",
+)
+
+
+def _joint_corner_posterior(
+    config: Mapping[str, Any],
+    posterior,
+) -> PosteriorSamples | None:
+    """Return the joint posterior drawn by the corner plot, if it differs.
+
+    A hierarchical or wavelength-coupled parameter is sampled through a
+    correlation, ``<name>__rho`` or ``<name>__rstar``, and one latent
+    coordinate per image, ``<name>__z__<image>``. The corner plot draws
+    instead its value in each image, named ``<name>__<image>`` like an
+    independent parameter, in place of those coordinates. The values are
+    mapped sample by sample through the routing the likelihood evaluated,
+    :meth:`MultiObservationParameterLayout.physical_posterior`, and keep the
+    weights of the joint posterior. Every other column is unchanged.
+
+    Returns
+    -------
+    PosteriorSamples or None
+        The weighted posterior to draw, or None when the layout of
+        ``config`` has no hierarchical or wavelength-coupled parameter, so
+        that the sampled posterior is drawn as it is.
+    """
+    layout = build_multi_observation_parameter_layout(
+        config
+    )
+
+    sampled_coordinates = {}
+
+    for specification in layout.specifications:
+        if specification.coupling not in _DEPENDENT_COUPLINGS:
+            continue
+
+        dependence_name = (
+            layout.correlation_name(
+                specification.name
+            )
+            if specification.coupling == "hierarchical"
+            else layout.reference_correlation_name(
+                specification.name
+            )
+        )
+
+        sampled_coordinates[
+            dependence_name
+        ] = specification.name
+
+        for observation in layout.observations:
+            sampled_coordinates[
+                layout.latent_name(
+                    specification.name,
+                    observation,
+                )
+            ] = specification.name
+
+    if not sampled_coordinates:
+        return None
+
+    weighted = getattr(
+        posterior,
+        "posterior",
+        posterior,
+    )
+
+    physical = layout.physical_posterior(
+        weighted
+    )
+
+    names = []
+    columns = []
+    drawn = set()
+
+    for column, name in enumerate(
+        weighted.parameter_names
+    ):
+        parameter = sampled_coordinates.get(
+            name
+        )
+
+        if parameter is None:
+            names.append(
+                name
+            )
+            columns.append(
+                weighted.samples[
+                    :,
+                    column,
+                ]
+            )
+            continue
+
+        if parameter in drawn:
+            continue
+
+        drawn.add(
+            parameter
+        )
+
+        for observation in layout.observations:
+            values = physical[
+                observation
+            ]
+            names.append(
+                layout.global_name(
+                    parameter,
+                    observation,
+                )
+            )
+            columns.append(
+                values.samples[
+                    :,
+                    values.parameter_names.index(
+                        parameter
+                    ),
+                ]
+            )
+
+    return PosteriorSamples(
+        samples=np.column_stack(
+            columns
+        ),
+        weights=weighted.weights,
+        parameter_names=names,
+        log_likelihood=weighted.log_likelihood,
+        log_prior=weighted.log_prior,
+    )
 
 
 def _truth_on_prior_period(
@@ -252,7 +389,9 @@ def run_corner_diagnostics(
 
     Single-observation fits use the established pipeline output tree.
     Multi-observation fits write one corner plot for the single joint
-    posterior into the joint analysis output tree.
+    posterior into the joint analysis output tree; a hierarchical or
+    wavelength-coupled parameter is drawn as its value in each image,
+    ``<name>__<image>``, with the weights of the joint posterior.
 
     Parameters
     ----------
@@ -299,6 +438,17 @@ def run_corner_diagnostics(
         samples = _posterior_samples(
             fit.posterior
         )
+        parameter_names = fit.posterior.parameter_names
+
+        if is_multi_observation:
+            drawn = _joint_corner_posterior(
+                resolved_config,
+                fit.posterior,
+            )
+
+            if drawn is not None:
+                samples = drawn.equal_weight_samples
+                parameter_names = drawn.parameter_names
 
         fit_paths = paths[
             model_name
@@ -313,7 +463,7 @@ def run_corner_diagnostics(
 
         corner_kwargs = {
             "parameters": samples.T,
-            "parameter_labels": fit.posterior.parameter_names,
+            "parameter_labels": parameter_names,
             "sigma": [
                 1,
                 2,

@@ -48,7 +48,42 @@ def _config(
             "models": [
                 "single_sersic",
             ],
+            "multi_observation": {
+                "parameter_frame": "sky",
+                "parameters": _parameters(),
+            },
         },
+    }
+
+
+def _parameters() -> dict:
+    """Return a joint parameter section without hierarchical coupling."""
+    uniform = {
+        "type": "uniform",
+        "lower": 0.0,
+        "upper": 1.0,
+    }
+    shared = {
+        "coupling": "shared",
+        "prior": uniform,
+    }
+    independent = {
+        "coupling": "independent",
+        "priors": {
+            "observation_a": uniform,
+            "visit_02": uniform,
+        },
+    }
+
+    return {
+        "flux": independent,
+        "re_arcsec": independent,
+        "n": shared,
+        "q": shared,
+        "position_angle": shared,
+        "ra": shared,
+        "dec": shared,
+        "background_level": independent,
     }
 
 
