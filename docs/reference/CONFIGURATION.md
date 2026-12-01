@@ -78,7 +78,7 @@ replaced by `data.mask_path`.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `outputs.root` | path | required | Root of the run directories. A relative path, here and in `data.image_path` and `data.mask_path`, is read from the working directory; when the configuration file lives in a `configs/` directory, it is read from the parent of `configs/`, the project directory. A leading `~` in these paths is the home directory, wherever the configuration lives. |
-| `outputs.overwrite` | boolean | `false` | Allow the products of an existing run to be rebuilt. With `false`, completed preparation and PSF products are reused and a completed fit raises `FileExistsError`. Only `true` or `false` is accepted: a quoted `"false"` is rejected. A signed sampler checkpoint is not removed; see [The Runner](../guide/RUNNER.md#running-again). |
+| `outputs.overwrite` | boolean | `false` | Allow the products of an existing run to be rebuilt. With `false`, completed preparation and PSF products are reused and a completed fit raises `FileExistsError`. Only `true` or `false` is accepted: a quoted `"false"` is rejected. A signed sampler checkpoint is not removed, nor are the sky-correlation calibration and its factorizations, which stop the fit when the rebuilt preparation differs; see [The Runner](../guide/RUNNER.md#running-again). |
 
 ## `preparation`
 

@@ -86,6 +86,14 @@ sampler keeps one: set `fit.sampler.init.filepath: auto` for Nautilus, or
 different data, priors or sampler settings is refused rather than resumed.
 Dynesty keeps no checkpoint.
 
+`outputs.overwrite: true` rebuilds the preparation and the PSF, but not the
+measured sky correlation of the noise model, `correlated_gaussian_noise.npz`,
+nor its nearest-neighbour factorizations, in `correlated_gaussian_vecchia/`,
+both in `image_preparation/`: they are immutable. While the rebuilt
+preparation is the same, they are used as before; when it changed, `fit()`
+stops before writing anything and names them. Write the analysis under a new
+`object.name`, or delete both to build them from the new preparation.
+
 `outputs.overwrite: true` does not remove a checkpoint. When the model was
 fitted with a checkpoint, an unchanged configuration resumes the checkpoint
 of the earlier fit instead of starting anew, and a changed one, such as a

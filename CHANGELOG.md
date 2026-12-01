@@ -64,6 +64,14 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* When `outputs.overwrite: true` rebuilds a preparation that differs from
+  the earlier one, the fit now stops before writing anything with a message
+  that names the stale sky-correlation calibration and its nearest-neighbour
+  factorizations and says what to do: write the analysis under a new
+  `object.name`, or delete both to build them from the new preparation.
+  These products are immutable and are not rebuilt; the fit used to stop
+  with a bare mismatch message. A rebuilt preparation that is the same keeps
+  them as before.
 * The simulation workflow now checks `simulation.psf` and
   `outputs.overwrite` before it generates or writes anything. A PSF type
   other than `gaussian` used to be simulated as a Gaussian, and the error

@@ -50,10 +50,13 @@ from baymorph.pipeline.psf_construction import empirical_psf_exists, load_empiri
 from baymorph.pipeline.noise_calibration import (
     build_correlated_noise_calibration,
     correlated_noise_calibration_path,
+    load_correlated_noise_calibration,
     reject_correlated_noise_calibration_settings,
+    validate_correlated_noise_calibration_sources,
 )
 from baymorph.pipeline.vecchia_factorization import (
     DEFAULT_MIN_CONDITIONAL_VARIANCE,
+    DEFAULT_VECCHIA_FACTORIZATION_DIRECTORY,
     PRODUCTION_VECCHIA_NEIGHBORS,
     ensure_vecchia_factorization_artifact,
 )
@@ -133,6 +136,47 @@ def _require_empirical_psf(config: Mapping[str, Any], *, action: str) -> None:
             f"declares psf.type={psf_type!r}. Analytic PSFs (for example "
             "'gaussian') need no construction step."
         )
+
+
+def _require_current_noise_calibration(
+    config: Mapping[str, Any], calibration_path: Path
+) -> None:
+    """Refuse a noise calibration that cannot serve the current preparation.
+
+    The calibration of the sky correlation and its nearest-neighbour
+    factorization are immutable products of the preparation they were
+    measured on. ``outputs.overwrite`` rebuilds the preparation but never
+    these products, so when the rebuilt preparation differs they are stale;
+    the fit is then stopped before any of its products is written, with the
+    two products named and the ways out. While the rebuilt preparation is the
+    same, they stay valid and are used as before.
+
+    Raises
+    ------
+    ValueError
+        If the calibration has an earlier schema, was made by another
+        version of its estimator, or does not match the current cutout,
+        prepared image, sky mask and fitting mask.
+    """
+    try:
+        validate_correlated_noise_calibration_sources(
+            load_correlated_noise_calibration(calibration_path),
+            load_image_preparation_products(dict(config)),
+        )
+    except ValueError as error:
+        factorizations = calibration_path.parent / (
+            DEFAULT_VECCHIA_FACTORIZATION_DIRECTORY
+        )
+
+        raise ValueError(
+            f"{error} The calibration {calibration_path} and the "
+            f"factorizations in {factorizations} cannot serve the current "
+            "preparation, and outputs.overwrite rebuilds the preparation but "
+            "never these immutable products. Write the analysis under a new "
+            "object.name, or delete both to build them from the current "
+            "preparation. The fit was stopped before any of its products "
+            "changed."
+        ) from error
 
 
 class BayMorphRunner:
@@ -671,6 +715,8 @@ class BayMorphRunner:
         calibration_path = correlated_noise_calibration_path(config)
         if not calibration_path.is_file():
             build_correlated_noise_calibration(config, save=True, overwrite=False)
+        else:
+            _require_current_noise_calibration(config, calibration_path)
 
         suffix = (
             "" if observation_name is None else f" for observation '{observation_name}'"
