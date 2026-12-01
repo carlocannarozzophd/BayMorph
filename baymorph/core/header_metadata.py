@@ -1874,10 +1874,11 @@ def _read_pixel_scale_quantity(
                 note=(
                     "The header declares a celestial WCS ("
                     + ", ".join(declared)
-                    + ") without its scale: it holds neither CDi_j nor CDELT1 "
-                    "and CDELT2, so the WCS standard would take one degree per "
-                    "pixel. Declare data.pixel_scale, and give a target in "
-                    "pixels."
+                    + ") without its scale: it holds neither a complete, "
+                    "non-singular CDi_j matrix, nor CDELT1 and CDELT2, nor a "
+                    "PCi_j matrix that carries the scale, so the WCS standard "
+                    "would take one degree per pixel on some axis. Declare "
+                    "data.pixel_scale, and give a target in pixels."
                 ),
             )
 
@@ -1958,12 +1959,69 @@ def _has_declared_scale(header: fits.Header) -> bool:
     """Return whether the header gives the scale of its WCS.
 
     Without any ``CDi_j``, and without both ``CDELT1`` and ``CDELT2``, the WCS
-    standard and Astropy take one degree per pixel, which no image has.
+    standard and Astropy take one degree per pixel, which no image has. A
+    ``CD`` matrix gives the scale only with both diagonal terms, since Astropy
+    takes a missing one as one degree, and only when it is not singular. A
+    ``PC`` matrix without ``CDELT`` gives it when, with the default ``CDELT``
+    of one degree, it scales the pixel to something other than one degree.
     """
-    if any(f"CD{i}_{j}" in header for i in (1, 2) for j in (1, 2)):
+    cd = _wcs_matrix(header, "CD")
+
+    if cd is not None:
+        return cd[0][0] is not None and cd[1][1] is not None and (
+            _scale_degrees(cd) > 0.0
+        )
+
+    if "CDELT1" in header and "CDELT2" in header:
         return True
 
-    return "CDELT1" in header and "CDELT2" in header
+    pc = _wcs_matrix(header, "PC")
+
+    if pc is None:
+        return False
+
+    # Astropy takes a missing diagonal term of PC as 1 and an off-diagonal
+    # term as 0, as the WCS standard does.
+    filled = [
+        [1.0 if pc[0][0] is None else pc[0][0], pc[0][1] or 0.0],
+        [pc[1][0] or 0.0, 1.0 if pc[1][1] is None else pc[1][1]],
+    ]
+    scale = _scale_degrees(filled)
+
+    return scale > 0.0 and not math.isclose(scale, 1.0, rel_tol=1e-6)
+
+
+def _wcs_matrix(
+    header: fits.Header, prefix: str
+) -> list[list[float | None]] | None:
+    """Return the ``CDi_j`` or ``PCi_j`` terms of the two axes, or None."""
+    terms = [
+        [_finite_card(header, f"{prefix}{i}_{j}") for j in (1, 2)] for i in (1, 2)
+    ]
+
+    if all(f"{prefix}{i}_{j}" not in header for i in (1, 2) for j in (1, 2)):
+        return None
+
+    return terms
+
+
+def _finite_card(header: fits.Header, keyword: str) -> float | None:
+    """Return a finite numeric card of the header, or None."""
+    value = header.get(keyword)
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def _scale_degrees(matrix: list[list[float | None]]) -> float:
+    """Return the square root of the absolute determinant of a 2x2 matrix."""
+    (a, b), (c, d) = (
+        [0.0 if value is None else value for value in row] for row in matrix
+    )
+    return math.sqrt(abs(a * d - b * c))
 
 
 def read_celestial_wcs(header: fits.Header | None) -> WCS | None:

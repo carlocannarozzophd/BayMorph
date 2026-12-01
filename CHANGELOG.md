@@ -99,6 +99,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The header reader of the observation advisor, open_observation and
+  ObservationMetadata takes the scale of a celestial WCS from a CD matrix
+  only when both of its diagonal terms are present and the matrix is not
+  singular: a header with one CD card used to give a derived scale of 1800
+  arcsec per pixel, since Astropy takes a missing diagonal term as one
+  degree. A PC matrix that carries the scale without CDELT, as the WCS
+  standard allows, now gives it, instead of being refused.
 * The multi-observation validation workspace, which writes the images of
   the real preparation, now honours a `crval` in the metadata of an
   observation, the sky position of its reference pixel, as the
