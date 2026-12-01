@@ -226,6 +226,33 @@ class CoreSersicComponent(ProfileComponent):
             np.abs(np.asarray(y, dtype=float) - self.y0) <= 3.0 * half
         )
 
+    def render(
+        self,
+        shape: tuple[int, int],
+        *,
+        renderer: str = "hybrid",
+        origin: tuple[float, float] = (0.0, 0.0),
+        **kwargs,
+    ) -> FloatArray:
+        """Render the component; see :meth:`ProfileComponent.render`.
+
+        A cusp, ``gamma > 0``, has no finite brightness at its centre. The
+        ``point`` renderer, which gives the outer image of the effective-PSF
+        rendering, returns zero for a cell centred exactly on it instead of
+        the brightness at the smallest radius: the window of that rendering
+        holds the light of the centre, and the brightness there, weighted by
+        one minus the window (1.3e-12), would add a flux that no
+        neighbouring centre has. Every other sample is unchanged.
+        """
+        image = super().render(shape, renderer=renderer, origin=origin, **kwargs)
+
+        if renderer == "point" and self.gamma > 0.0:
+            x = np.arange(shape[1], dtype=float) + origin[1]
+            y = np.arange(shape[0], dtype=float) + origin[0]
+            image[np.ix_(y == self.y0, x == self.x0)] = 0.0
+
+        return image
+
     def surface_brightness(self, radius: ArrayLike) -> FloatArray:
         """Return the surface brightness at elliptical radius ``radius``."""
         radius = np.maximum(

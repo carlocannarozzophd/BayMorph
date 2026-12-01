@@ -87,6 +87,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A core-Sérsic model with an inner cusp, rendered under an empirical PSF
+  with its centre exactly on a pixel centre, no longer gains a spurious
+  flux in that pixel, which reached 0.1 percent of the total within the
+  default priors: it now renders as at any neighbouring centre.
 * A core-Sérsic profile whose break radius is far larger than its
   effective radius, with small n and alpha, no longer renders as an empty
   image under an analytic PSF: the cells about its centre are split down
