@@ -64,6 +64,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `baymorph config` no longer replaces an existing YAML file: the file is
+  meant to be edited by hand, for example to declare the effective gain, and
+  repeating the command used to overwrite those edits silently. It now stops
+  with status 1, leaves the file as it is and asks to remove it or to choose
+  another path with `--output`. `--overwrite`, which only writes
+  `outputs.overwrite: true`, does not change this.
 * `data.target_position` written as a list `[x, y]`, or as `center` in
   another case such as `Center`, is now resolved to `{x, y}` and `center`,
   the forms that the preparation and the fit read. The image opener accepted

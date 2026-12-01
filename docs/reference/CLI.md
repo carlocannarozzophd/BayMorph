@@ -51,7 +51,7 @@ the galaxy is required: either `--target-center`, or `--target-x` and
 | `--hdu` | Index or `EXTNAME` of the HDU that holds the image, written to `data.hdu`. | selected by BayMorph |
 | `--region-size` | Side, in arcsec, of the square about the target within which the image is read, written to `data.region`. | the whole image up to 4096 pixels on a side, otherwise a square of 4096 pixels about the target |
 | `--whole-image` | Read the whole image, whatever its size: `data.region: whole`. Cannot be combined with `--region-size`. | |
-| `--output` | Path of the YAML file to write. | `<FITS stem>.yaml` in the current directory |
+| `--output` | Path of the YAML file to write. An existing file is never replaced, since it may hold your edits: the command stops with status 1 and leaves it as it is; remove it, or choose another path. `--overwrite` does not change this. | `<FITS stem>.yaml` in the current directory |
 | `--object-name` | Name of the analysis object, which names its output directory: one directory name, without `/` or `\`, and neither `.` nor `..`. | FITS file name without extension |
 | `--model` | Registered morphology model, one of the ten of the [Models](../models/index.md) section, such as `single_sersic`, `bulge_disk` or `core_sersic`. Repeat it with `--advise` for a configuration of several models. | `single_sersic` |
 | `--sampler` | Inference backend: `nautilus`, `dynesty` or `pocomc`. | `nautilus` |

@@ -401,6 +401,15 @@ def _command_config(args: argparse.Namespace) -> int:
             "configuration holds one model."
         )
 
+    # The written file is meant to be edited by hand, for example to declare
+    # the effective gain, so an existing one is never replaced.
+    if output_path.exists():
+        raise FileExistsError(
+            f"The configuration {output_path.resolve()} exists already and is "
+            "not replaced, since it may hold your edits. Remove it, or write "
+            "the new configuration to another path with --output."
+        )
+
     config = make_config_from_fits(
         fits_path,
         target_position=target_position,
@@ -649,7 +658,8 @@ def _build_parser() -> argparse.ArgumentParser:
     config_parser.add_argument(
         "--output",
         help=(
-            "Output YAML path. " "Default: <FITS stem>.yaml in the current directory."
+            "Output YAML path; an existing file is not replaced. "
+            "Default: <FITS stem>.yaml in the current directory."
         ),
     )
 

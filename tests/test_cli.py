@@ -1157,14 +1157,17 @@ def test_config_command_writes_the_declared_point_source_screen(
 
     assert selection["point_source_screen"] == "size_sequence_v1"
 
+    # An existing configuration is never replaced, so the second one is
+    # written beside it.
+    shape_only_path = tmp_path / "galaxy_shape_only.yaml"
     monkeypatch.setattr(
         "sys.argv",
-        [*arguments, "--overwrite", "--psf-point-source-screen", "none"],
+        [*arguments[:-1], str(shape_only_path), "--psf-point-source-screen", "none"],
     )
 
     assert main() == 0
 
-    config = yaml.safe_load(output_path.read_text(encoding="utf-8"))
+    config = yaml.safe_load(shape_only_path.read_text(encoding="utf-8"))
     selection = config["psf"]["empirical"]["candidate_selection"]
 
     assert selection["point_source_screen"] == "none"
