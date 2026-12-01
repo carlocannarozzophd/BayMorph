@@ -82,6 +82,14 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* ObservationAdvisor.propose_config now checks the priors of x0 and y0 in
+  pixels of the cutout, the frame in which the fit reads them, as the fit
+  does before it writes anything. A window declared without relative_to
+  through model_priors used to be checked in pixels of the whole image, so
+  for a cutout that does not start at pixel (0, 0) the advisor wrote a
+  window that the fit then refused, and refused the window that the fit
+  would accept. The fixed inputs of a proposal now record the origin of
+  the cutout.
 * The header reader of the observation advisor, open_observation and
   ObservationMetadata no longer builds a celestial WCS that the header
   declares without its scale, with neither CDi_j nor both CDELT1 and

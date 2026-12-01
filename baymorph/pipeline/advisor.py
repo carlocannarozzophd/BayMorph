@@ -186,6 +186,10 @@ class FixedInputs:
         Background level that the preparation measured and subtracted.
     cutout_shape : tuple of int
         Shape ``(rows, columns)`` of the prepared cutout.
+    cutout_origin : tuple of float
+        Pixel ``(x, y)`` of the whole image at which the prepared cutout
+        starts, the ``xmin`` and ``ymin`` of its bounds. The fit reads the
+        priors of ``x0`` and ``y0`` in pixels of the cutout.
     psf_fwhm_pixels : float
         FWHM of the PSF, in pixels.
     psf_fwhm_source : str
@@ -221,6 +225,7 @@ class FixedInputs:
     sky_scale: float
     measured_sky_level: float
     cutout_shape: tuple[int, int]
+    cutout_origin: tuple[float, float]
     psf_fwhm_pixels: float
     psf_fwhm_source: str
     psf_noise_equivalent_area: float
@@ -237,6 +242,7 @@ class FixedInputs:
             "sky_scale": float(self.sky_scale),
             "measured_sky_level": float(self.measured_sky_level),
             "cutout_shape": [int(value) for value in self.cutout_shape],
+            "cutout_origin": [float(value) for value in self.cutout_origin],
             "psf_fwhm_pixels": float(self.psf_fwhm_pixels),
             "psf_fwhm_source": self.psf_fwhm_source,
             "psf_noise_equivalent_area": float(self.psf_noise_equivalent_area),
@@ -1918,6 +1924,7 @@ class ObservationAdvisor:
             sky_scale=sky_scale,
             measured_sky_level=float(products.background),
             cutout_shape=(int(rows), int(columns)),
+            cutout_origin=(origin_x, origin_y),
             psf_fwhm_pixels=psf_fwhm,
             psf_fwhm_source=psf_fwhm_source,
             psf_noise_equivalent_area=psf_area,
@@ -2415,13 +2422,22 @@ class ObservationAdvisor:
         # The priors of the centre stay about the target position (AD-055):
         # the centre of the prepared target must lie within them, as the fit
         # will check again before it writes anything.
+        # The fit reads them in pixels of the cutout, so they are checked in
+        # that frame: a window declared without relative_to is a window of
+        # the cutout, not of the whole image.
+        origin_x, origin_y = fixed_inputs.cutout_origin
         seed_x, seed_y = fixed_inputs.target_seed
+        centre_x, centre_y = fixed_inputs.target_centre
 
         for name in chosen:
             require_centre_within_priors(
-                centre=fixed_inputs.target_centre,
+                centre=(centre_x - origin_x, centre_y - origin_y),
                 priors=config["fit"]["priors"][name],
-                references={"target_x": seed_x, "target_y": seed_y},
+                references={
+                    "target_x": seed_x - origin_x,
+                    "target_y": seed_y - origin_y,
+                },
+                origin=(origin_x, origin_y),
                 pixel_scale=pixel_scale,
                 seed_on_target=fixed_inputs.seed_on_target,
                 model_name=name,
