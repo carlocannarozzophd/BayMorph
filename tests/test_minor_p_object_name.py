@@ -67,7 +67,7 @@ def test_an_unsafe_object_name_is_refused(name: Any, message: str) -> None:
         BayMorphRunner(config, verbose=False)
 
 
-@pytest.mark.parametrize("name", ["galaxy", "PGC 12345", "ngc4472.v2", "a..b", 12345])
+@pytest.mark.parametrize("name", ["galaxy", "target 12345", "galaxy4472.v2", "a..b", 12345])
 def test_a_directory_name_is_accepted(name: Any) -> None:
     assert resolve_config(_config(name))["object"]["name"] == str(name)
 
