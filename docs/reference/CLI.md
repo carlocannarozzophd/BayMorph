@@ -52,7 +52,7 @@ the galaxy is required: either `--target-center`, or `--target-x` and
 | `--region-size` | Side, in arcsec, of the square about the target within which the image is read, written to `data.region`. | the whole image up to 4096 pixels on a side, otherwise a square of 4096 pixels about the target |
 | `--whole-image` | Read the whole image, whatever its size: `data.region: whole`. Cannot be combined with `--region-size`. | |
 | `--output` | Path of the YAML file to write. | `<FITS stem>.yaml` in the current directory |
-| `--object-name` | Name of the analysis object, which names its output directory. | FITS file name without extension |
+| `--object-name` | Name of the analysis object, which names its output directory: one directory name, without `/` or `\`, and neither `.` nor `..`. | FITS file name without extension |
 | `--model` | Registered morphology model, one of the ten of the [Models](../models/index.md) section, such as `single_sersic`, `bulge_disk` or `core_sersic`. Repeat it with `--advise` for a configuration of several models. | `single_sersic` |
 | `--sampler` | Inference backend: `nautilus`, `dynesty` or `pocomc`. | `nautilus` |
 | `--uniform-prior PARAMETER LOWER UPPER` | Uniform prior of one model parameter; repeat it for several. Without `--advise` it is required for every parameter without a default prior, such as `flux`, or `flux_bulge` and `flux_disk`. With several `--model` options, write the parameter as `MODEL.PARAMETER`, such as `double_sersic.q_bulge`. | |

@@ -589,9 +589,10 @@ def validate_config(config: dict[str, Any]) -> None:
     ValueError
         If a required top-level section or required entry is missing, if a
         top-level section or an entry of a closed section is unknown, if
-        ``fit.models`` is not a list of distinct registered model names, if
-        ``outputs.overwrite`` or ``fit.comparison.enabled`` is not a boolean,
-        or if a number is not finite.
+        ``object.name`` is not one directory name, if ``fit.models`` is not a
+        list of distinct registered model names, if ``outputs.overwrite`` or
+        ``fit.comparison.enabled`` is not a boolean, or if a number is not
+        finite.
     TypeError
         If a closed section is not a mapping, or if the configuration holds a
         non-string key, a date or a set.
@@ -603,6 +604,8 @@ def validate_config(config: dict[str, Any]) -> None:
 
     if "name" not in config["object"]:
         raise ValueError("Config section 'object' must contain 'name'.")
+
+    _validate_object_name(config["object"]["name"])
 
     if "image_path" not in config["data"]:
         raise ValueError("Config section 'data' must contain 'image_path'.")
@@ -1007,6 +1010,31 @@ def validate_config(config: dict[str, Any]) -> None:
         )
 
     _refuse_unrecordable_values(config, "")
+
+
+def _validate_object_name(name: Any) -> None:
+    """Refuse an ``object.name`` that is not one directory name.
+
+    The products of a target are written to ``outputs.root/object.name``. An
+    empty name would write them into the root itself, shared by every target
+    so named; ``..``, an absolute path or a name with a path separator would
+    write them outside the root, or deeper inside it.
+    """
+    text = "" if name is None else str(name)
+
+    if not text.strip():
+        raise ValueError(
+            "Config object.name must be a non-empty name: the products of the "
+            "target are written to outputs.root/object.name."
+        )
+
+    if text.strip() in {".", ".."} or "/" in text or "\\" in text:
+        raise ValueError(
+            f"Config object.name {text!r} must be one directory name, without "
+            "'/' or '\\' and other than '.' or '..': the products of the target "
+            "are written to outputs.root/object.name, and this name would put "
+            "them elsewhere."
+        )
 
 
 def _validate_fit_models(models: Any) -> None:

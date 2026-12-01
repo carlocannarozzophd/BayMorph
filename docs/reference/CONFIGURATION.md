@@ -41,7 +41,7 @@ accepted.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `object.name` | string | required | Name of the analysis. Products are written to `outputs.root/object.name/`. |
+| `object.name` | string | required | Name of the analysis. Products are written to `outputs.root/object.name/`, so the name is one directory name: an empty name, `.`, `..`, or a name with `/` or `\`, such as an absolute path, is rejected. |
 
 ## `data`
 

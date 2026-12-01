@@ -64,6 +64,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `object.name` must be one directory name: an empty name, `.`, `..`, or a
+  name with `/` or `\`, such as an absolute path, is rejected at validation,
+  before any directory is made, and so is such a name given to `baymorph
+  config --object-name`. The products of a target are written to
+  `outputs.root/object.name`, and these names used to put them into the root
+  itself, its parent, deeper inside it or anywhere on disk.
 * `fit.models` is now validated before any work: an empty list, a model name
   written outside a list, an unknown model or a model named twice is
   rejected, with the available models. An empty list used to report a
