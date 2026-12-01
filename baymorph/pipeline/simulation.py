@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ from baymorph.pipeline.config import (
 )
 from baymorph.pipeline.outputs import (
     make_output_tree,
+    pipeline_paths,
     save_resolved_config,
     simulation_truth_path,
 )
@@ -49,6 +52,184 @@ def _simulation_psf_config(
     )
 
     return psf_cfg
+
+
+def _validate_simulation_psf(
+    config: dict[str, Any],
+) -> None:
+    """Refuse a simulated PSF that the simulation cannot render.
+
+    The simulation convolves with a Gaussian PSF of ``simulation.psf.fwhm``,
+    whatever else the section declares, so another ``type`` would leave an
+    image convolved with a Gaussian beside a truth that names another PSF.
+    The section is checked before anything is generated or written.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved BayMorph configuration.
+
+    Raises
+    ------
+    TypeError
+        If ``simulation.psf`` is not a mapping.
+    ValueError
+        If its ``type`` is not ``gaussian``, if its ``fwhm`` is not a finite
+        positive number, or if its ``size`` is not a positive odd integer.
+    """
+    psf_cfg = _simulation_psf_config(
+        config
+    )
+
+    if psf_cfg is None:
+        return
+
+    if not isinstance(
+        psf_cfg,
+        Mapping,
+    ):
+        raise TypeError(
+            "simulation.psf must be a mapping, or be omitted for an image "
+            "without PSF."
+        )
+
+    psf_type = psf_cfg.get(
+        "type",
+        "gaussian",
+    )
+
+    if psf_type != "gaussian":
+        raise ValueError(
+            "simulation.psf.type must be 'gaussian', the only PSF that the "
+            f"simulation renders; got {psf_type!r}. Nothing was written."
+        )
+
+    fwhm = psf_cfg.get(
+        "fwhm"
+    )
+
+    try:
+        fwhm_value = float(
+            fwhm
+        )
+    except (TypeError, ValueError):
+        fwhm_value = math.nan
+
+    if (
+        isinstance(fwhm, bool)
+        or not math.isfinite(fwhm_value)
+        or fwhm_value <= 0.0
+    ):
+        raise ValueError(
+            "simulation.psf.fwhm must be a finite positive number of pixels; "
+            f"got {fwhm!r}. Nothing was written."
+        )
+
+    if "size" not in psf_cfg:
+        return
+
+    size = psf_cfg["size"]
+
+    try:
+        size_value = int(
+            size
+        )
+    except (TypeError, ValueError):
+        size_value = 0
+
+    if (
+        isinstance(size, bool)
+        or size_value <= 0
+        or size_value % 2 == 0
+    ):
+        raise ValueError(
+            "simulation.psf.size must be a positive odd number of pixels; "
+            f"got {size!r}. Nothing was written."
+        )
+
+
+def _simulation_output_paths(
+    config: dict[str, Any],
+) -> list[Path]:
+    """Return the files that a simulation writes, the truth last.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved BayMorph configuration.
+
+    Returns
+    -------
+    list of pathlib.Path
+        The image, the PSF products when a PSF is simulated, the resolved
+        configuration of the run and the truth.
+    """
+    paths = pipeline_paths(
+        config
+    )
+
+    outputs = [
+        Path(
+            config["data"]["image_path"]
+        ).expanduser()
+    ]
+
+    if _simulation_psf_config(config) is not None:
+        outputs.extend(
+            [
+                paths["psf"]["psf_fits"],
+                paths["psf"]["metadata"],
+            ]
+        )
+
+    outputs.extend(
+        [
+            paths["config_resolved"],
+            paths["truth"]["truth_json"],
+        ]
+    )
+
+    return outputs
+
+
+def _require_simulation_outputs_writable(
+    config: dict[str, Any],
+) -> None:
+    """Refuse to replace existing products unless overwrite is allowed.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved BayMorph configuration.
+
+    Raises
+    ------
+    FileExistsError
+        If ``outputs.overwrite`` is false and a file that the simulation
+        writes exists already.
+    """
+    if bool(
+        config["outputs"].get(
+            "overwrite",
+            False,
+        )
+    ):
+        return
+
+    existing = [
+        path
+        for path in _simulation_output_paths(config)
+        if path.exists()
+    ]
+
+    if existing:
+        raise FileExistsError(
+            "The simulation would replace existing products and "
+            "outputs.overwrite is false: "
+            + ", ".join(str(path) for path in existing)
+            + ". Write it under a new object.name and data.image_path, or set "
+            "outputs.overwrite: true. Nothing was written."
+        )
 
 
 def _simulation_noise_config(
@@ -210,7 +391,30 @@ def save_simulation_products(
     -------
     None
         Products are written to the configured output tree.
+
+    Raises
+    ------
+    FileExistsError
+        If ``outputs.overwrite`` is false and a product exists already.
+    TypeError, ValueError
+        If ``simulation.psf`` declares a PSF that the simulation cannot
+        render.
+
+    Notes
+    -----
+    Every check runs before the first file is written. The truth is written
+    last, and under ``outputs.overwrite: true`` the truth of an earlier
+    simulation is removed first, so a run stopped on the way leaves no truth
+    beside products that it does not describe.
     """
+    _validate_simulation_psf(
+        config
+    )
+
+    _require_simulation_outputs_writable(
+        config
+    )
+
     make_output_tree(
         config
     )
@@ -222,9 +426,16 @@ def save_simulation_products(
         )
     )
 
+    truth_path = simulation_truth_path(
+        config
+    )
+
+    if truth_path.exists():
+        truth_path.unlink()
+
     image_path = Path(
         config["data"]["image_path"]
-    )
+    ).expanduser()
 
     image_path.parent.mkdir(
         parents=True,
@@ -236,7 +447,30 @@ def save_simulation_products(
         overwrite=overwrite,
     )
 
-    truth_path = simulation_truth_path(
+    psf_cfg = _simulation_psf_config(
+        config
+    )
+
+    if (
+        observation.has_psf
+        and psf_cfg is not None
+    ):
+        kernel_size = int(
+            psf_cfg.get(
+                "size",
+                observation.psf_kernel.shape[0],
+            )
+        )
+
+        save_simulated_psf_products(
+            config,
+            fwhm=float(
+                psf_cfg["fwhm"]
+            ),
+            size=kernel_size,
+        )
+
+    save_resolved_config(
         config
     )
 
@@ -259,44 +493,6 @@ def save_simulation_products(
             indent=2,
         )
 
-    psf_cfg = _simulation_psf_config(
-        config
-    )
-
-    if (
-        observation.has_psf
-        and psf_cfg is not None
-    ):
-        psf_type = psf_cfg.get(
-            "type",
-            "gaussian",
-        )
-
-        if psf_type != "gaussian":
-            raise ValueError(
-                "Synthetic PSF product saving currently supports only "
-                f"Gaussian PSFs, got '{psf_type}'."
-            )
-
-        kernel_size = int(
-            psf_cfg.get(
-                "size",
-                observation.psf_kernel.shape[0],
-            )
-        )
-
-        save_simulated_psf_products(
-            config,
-            fwhm=float(
-                psf_cfg["fwhm"]
-            ),
-            size=kernel_size,
-        )
-
-    save_resolved_config(
-        config
-    )
-
 
 def run_simulation_from_config(
     config: str | Path | dict[str, Any],
@@ -313,6 +509,14 @@ def run_simulation_from_config(
     SyntheticObservation
         Generated synthetic observation, including intrinsic, convolved,
         sky-added, and final noisy images.
+
+    Raises
+    ------
+    FileExistsError
+        If ``outputs.overwrite`` is false and a product exists already.
+    TypeError, ValueError
+        If ``simulation.psf`` declares a PSF that the simulation cannot
+        render. Both are checked before the observation is generated.
     """
     if isinstance(
         config,
@@ -325,6 +529,14 @@ def run_simulation_from_config(
         resolved = resolve_config(
             config
         )
+
+    _validate_simulation_psf(
+        resolved
+    )
+
+    _require_simulation_outputs_writable(
+        resolved
+    )
 
     normalized = _normalized_simulation_config(
         resolved

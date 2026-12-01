@@ -353,5 +353,5 @@ the example `simulated_galaxy.yaml` does. `BayMorphRunner.simulate()` and
 | `simulation.shape` | Image shape `[ny, nx]`. |
 | `simulation.seed` | Random seed of the noise. |
 | `simulation.truth` | True parameters: `flux`, `re`, `n`, `q`, `theta_deg`, `x0`, `y0`. |
-| `simulation.psf` | PSF of the simulation, for example `type: gaussian` and `fwhm`. |
+| `simulation.psf` | PSF of the simulation: `type: gaussian`, the only type it renders, `fwhm` in pixels and optionally `size`, the odd side of the saved kernel. Another type is rejected before anything is written. |
 | `simulation.noise` | `sky` level, `poisson_noise` on or off, and `read_noise`. |

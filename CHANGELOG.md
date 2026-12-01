@@ -64,6 +64,20 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The simulation workflow now checks `simulation.psf` and
+  `outputs.overwrite` before it generates or writes anything. A PSF type
+  other than `gaussian` used to be simulated as a Gaussian, and the error
+  came only after the image and a truth naming the other PSF were on disk;
+  it is now refused first, and so are a `fwhm` that is not a positive number
+  and an even kernel `size`. With `outputs.overwrite: false` the simulation
+  stops before writing when its image, PSF, truth or the
+  `config_resolved.yaml` of the run exists already: a second realization
+  under the same object name used to replace the truth and the resolved
+  configuration of the first. The truth is now written last, and the earlier
+  truth is removed first under `outputs.overwrite: true`, so a run stopped
+  on the way leaves no truth beside an image it does not describe. A leading
+  `~` of `data.image_path` no longer makes a folder named `~` in the working
+  directory.
 * When a model is fitted again, for example under `outputs.overwrite: true`,
   the corner plot, the residual maps and the radial profile of its earlier
   fit are now removed, in any figure format, together with its completion

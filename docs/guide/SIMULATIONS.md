@@ -56,6 +56,15 @@ Here the angle is given in degrees, `theta_deg`. `runner.simulate()`, or
 `truth/truth.json` in the run directory and the Gaussian PSF, with a figure
 of it, to `psf/`; the corner plot of the fit marks the true values.
 
+The simulation renders only a Gaussian PSF: another `simulation.psf.type`,
+or a `fwhm` that is not a positive number, is refused before anything is
+written. With `outputs.overwrite: false` the simulation also stops before
+writing when the image, the PSF, the truth or the `config_resolved.yaml` of
+the run exists already, so a second realization never replaces the truth of
+the first; write it under a new `object.name` and `data.image_path`. With
+`true` they are replaced. The truth is written last, so a simulation stopped
+on the way leaves no truth beside an image that it does not describe.
+
 ```python
 runner = BayMorphRunner("configs/simulated_galaxy.yaml")
 simulation = runner.simulate()
