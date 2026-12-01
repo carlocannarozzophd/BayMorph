@@ -249,11 +249,12 @@ class PosteriorSamples:
         *,
         period: float | None = None,
         lower: float | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, float | bool]:
         """Return weighted posterior summary statistics for one parameter.
 
         ``period`` and ``lower`` describe a periodic parameter whose prior is
-        uniform over ``[lower, lower + period)``; see
+        uniform over ``[lower, lower + period)``; its summary also holds
+        ``period``, ``resultant_length`` and the boolean ``constrained``. See
         :func:`baymorph.stats.posterior_summary`.
         """
         try:

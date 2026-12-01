@@ -39,12 +39,15 @@ mean nothing. Its summary is taken on the branch of the posterior: the
 circle is cut opposite the shortest arc that holds 99.9 percent of the
 weight, the median is given in the range of the prior, and `q16` and `q84`
 on either side of it, so a bound may fall outside the range. The summary of
-such a parameter also gives `period` and `resultant_length`, the modulus of
-the weighted mean of exp(2πi(θ − lower)/period). A posterior that does not
-cross the end of the range, or whose resultant length is below 0.5, keeps
-its linear quantiles. The fit records the period and the range of these
-parameters with its result, in `posterior.npz`. A result saved by an earlier
-version of BayMorph records none, so its summaries stay linear.
+such a parameter also gives `period`, `resultant_length`, the modulus of the
+weighted mean of exp(2πi(θ − lower)/period), and `constrained`. A posterior
+that does not cross the end of the range keeps its linear quantiles, with
+`constrained` true. A posterior whose resultant length is below 0.5 is
+spread over the period: it keeps the linear quantiles of the range, which
+locate nothing, and `constrained` is false. The fit records the period and
+the range of these parameters with its result, in `posterior.npz`. A result
+saved by an earlier version of BayMorph records none, so its summaries stay
+linear.
 
 A table of every parameter:
 

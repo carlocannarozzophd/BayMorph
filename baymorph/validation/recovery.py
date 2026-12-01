@@ -9,6 +9,7 @@ from baymorph.validation.metrics import (
     fractional_error,
     interval_contains_truth,
     parameter_bias,
+    periodic_representative,
 )
 
 
@@ -18,8 +19,9 @@ class ParameterRecovery:
 
     For a periodic parameter, ``period`` is its period: the truth is then
     compared on the branch of the estimate, at the representative nearest to
-    it, so the bias lies in ``[-period / 2, period / 2)`` and the coverage is
-    tested where the interval of the summary lies.
+    it (``truth_on_branch - estimate`` in ``[-period / 2, period / 2)``), so
+    the bias lies within half a period and the coverage is tested where the
+    interval of the summary lies.
     """
 
     parameter: str
@@ -35,9 +37,7 @@ class ParameterRecovery:
         if self.period is None:
             return self.truth
 
-        offset = (self.truth - self.estimate + 0.5 * self.period) % self.period
-
-        return float(self.estimate + offset - 0.5 * self.period)
+        return periodic_representative(self.truth, self.estimate, self.period)
 
     @property
     def bias(self) -> float:

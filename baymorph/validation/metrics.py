@@ -12,6 +12,35 @@ def parameter_bias(estimate: float, truth: float) -> float:
     return float(estimate - truth)
 
 
+def periodic_representative(value: float, reference: float, period: float) -> float:
+    """Return ``value`` moved by whole periods next to ``reference``.
+
+    The result differs from ``value`` by a whole number of periods, and its
+    difference from ``reference`` lies in ``[-period / 2, period / 2)``. The
+    truth of a periodic parameter is compared with an estimate on the branch
+    of the posterior at this representative.
+
+    Raises
+    ------
+    ValueError
+        If the period is not finite and positive.
+    """
+    period = float(period)
+
+    if not (np.isfinite(period) and period > 0.0):
+        raise ValueError("The period must be finite and positive.")
+
+    reference = float(reference)
+    offset = (float(value) - reference + 0.5 * period) % period
+
+    # The remainder of a value a rounding error below a whole number of
+    # periods can round up to the period itself.
+    if offset >= period:
+        offset -= period
+
+    return float(reference + offset - 0.5 * period)
+
+
 def fractional_error(estimate: float, truth: float) -> float:
     """Return signed fractional error relative to the true value.
 

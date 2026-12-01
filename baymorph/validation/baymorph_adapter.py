@@ -18,7 +18,11 @@ def recovery_fit_from_inference_result(
     """Convert a canonical BayMorph inference result into a recovery fit.
 
     Posterior medians are used as point estimates. The 16th and 84th
-    posterior percentiles define the default recovery interval.
+    posterior percentiles define the default recovery interval. A periodic
+    parameter recorded under ``diagnostics["periodic_parameters"]`` is
+    summarized on the branch of its posterior; the metadata then give its
+    period under ``periods`` and the ``constrained`` flag of its summary
+    under ``constrained``.
 
     Parameters
     ----------
@@ -54,6 +58,7 @@ def recovery_fit_from_inference_result(
         str,
         tuple[float, float],
     ] = {}
+    constrained: dict[str, bool] = {}
 
     for name in parameter_names:
         summary = result.summary(
@@ -67,6 +72,9 @@ def recovery_fit_from_inference_result(
             float(summary["q16"]),
             float(summary["q84"]),
         )
+
+        if "constrained" in summary:
+            constrained[name] = bool(summary["constrained"])
 
     fit_metadata: dict[str, Any] = {
         "adapter": "baymorph_inference_result",
@@ -82,7 +90,8 @@ def recovery_fit_from_inference_result(
         fit_metadata["backend"] = backend
 
     # Periodic parameters are summarized on the branch of their posterior;
-    # their recovery is compared there too.
+    # their recovery is compared there too. A summary that is not
+    # constrained comes from a posterior spread over the period.
     periodic = result.diagnostics.get(
         "periodic_parameters"
     )
@@ -91,6 +100,7 @@ def recovery_fit_from_inference_result(
             name: float(entry["period"])
             for name, entry in periodic.items()
         }
+        fit_metadata["constrained"] = constrained
 
     if metadata is not None:
         fit_metadata.update(

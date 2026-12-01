@@ -468,7 +468,8 @@ def posterior_summary(
     dict
         Dictionary containing the 16th percentile (``q16``), median
         (``median``), and 84th percentile (``q84``). For a periodic
-        parameter it also holds ``period`` and ``resultant_length``.
+        parameter it also holds ``period``, ``resultant_length`` and the
+        boolean ``constrained``.
 
     Notes
     -----
@@ -483,6 +484,12 @@ def posterior_summary(
     length is below ``PERIODIC_SUMMARY_MIN_RESULTANT`` (a posterior spread
     over the period), the linear quantiles on the declared range are
     reported, unchanged.
+
+    ``constrained`` is False exactly when the resultant length is below
+    ``PERIODIC_SUMMARY_MIN_RESULTANT``: the posterior is spread over the
+    period, and its linear median and interval locate nothing. It is True
+    otherwise, also for a posterior that does not cross the end of the range.
+    A linear summary has no ``constrained``.
     """
     if (period is None) != (lower is None):
         raise ValueError("Give both period and lower, or neither.")
@@ -517,7 +524,7 @@ def _periodic_posterior_summary(
     *,
     period: float,
     lower: float,
-) -> dict[str, float]:
+) -> dict[str, float | bool]:
     """Summarize a periodic parameter; see :func:`posterior_summary`."""
     if not np.isfinite(period) or period <= 0.0 or not np.isfinite(lower):
         raise ValueError("period must be finite and positive, lower finite.")
@@ -528,9 +535,15 @@ def _periodic_posterior_summary(
     resultant = periodic_resultant_length(
         values, weights, period=period, lower=lower
     )
-    summary = {**linear, "period": period, "resultant_length": resultant}
+    constrained = not resultant < PERIODIC_SUMMARY_MIN_RESULTANT
+    summary = {
+        **linear,
+        "period": period,
+        "resultant_length": resultant,
+        "constrained": constrained,
+    }
 
-    if resultant < PERIODIC_SUMMARY_MIN_RESULTANT:
+    if not constrained:
         return summary
 
     cut = _periodic_cut(values, weights, period=period, lower=lower)
@@ -555,4 +568,5 @@ def _periodic_posterior_summary(
         "q84": unwrapped["q84"] + shift,
         "period": period,
         "resultant_length": resultant,
+        "constrained": constrained,
     }

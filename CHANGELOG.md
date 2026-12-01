@@ -27,6 +27,12 @@ from 0.6.0" below.
 
 ### Added
 
+* The summary of a periodic parameter now says whether it locates the
+  posterior: `constrained` is false when the resultant length is below
+  0.5, a posterior spread over the period whose linear median and
+  interval locate nothing, and true otherwise. `InferenceResult.summary`,
+  `PosteriorSamples.summary` and the validation adapter, in its metadata
+  beside `periods`, carry it.
 * The prior-boundary diagnostics of a fit now test every normal prior for
   a conflict with the data: the posterior weight more than 7 standard
   deviations below its mean and the weight more than 7 above it are
@@ -144,6 +150,16 @@ from 0.6.0" below.
 
 ### Fixed
 
+* The recovery summary of `baymorph.validation` (`summarize_recovery`) and
+  the calibration diagnostics (`calibration_from_inference_result`,
+  `summarize_calibration`) compare the truth of a periodic parameter on
+  the branch of its estimate, as the recovery of one case already did: the
+  bias, the scatter, the median error and the 68 % coverage use the truth
+  moved by whole periods next to the estimate, and the calibration takes
+  the median and the 68 % interval of the periodic summary. A true angle
+  near one end of the range, recovered at the other, counted as an error
+  of about pi. The posterior mean and the 95 % interval of a periodic
+  parameter keep their linear definitions.
 * The logarithmic image panels (plot_log_image, the data and model panels
   of plot_log_data_model_residual, the residual-map report and its PSF
   panel) set their lower limit relative to the brightest pixels, at

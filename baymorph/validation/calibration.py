@@ -11,6 +11,7 @@ from baymorph.results import InferenceResult
 from baymorph.stats import weighted_quantile
 from baymorph.validation.metrics import (
     interval_contains_truth,
+    periodic_representative,
     weighted_credible_interval,
     weighted_posterior_rank,
 )
@@ -18,7 +19,19 @@ from baymorph.validation.metrics import (
 
 @dataclass(frozen=True)
 class ParameterCalibration:
-    """Calibration diagnostics for one parameter in one posterior."""
+    """Calibration diagnostics for one parameter in one posterior.
+
+    For a periodic parameter, ``period`` is its period. Its median and its
+    68 % interval are those of its summary on the branch of the posterior
+    (:func:`baymorph.stats.posterior_summary`), whose flag is
+    ``constrained``, and the median error and the 68 % coverage use the
+    truth moved by whole periods next to the median, ``truth_on_branch``.
+    No convention is decided yet for the posterior mean of a periodic
+    parameter or for its other intervals, so its mean, the mean error, the
+    95 % interval and its coverage keep their linear definitions on the
+    declared range. The rank is unchanged: on the declared range it is a
+    valid calibration statistic for any fixed cut.
+    """
 
     parameter: str
     truth: float
@@ -27,6 +40,18 @@ class ParameterCalibration:
     posterior_rank: float
     interval_68: tuple[float, float]
     interval_95: tuple[float, float]
+    period: float | None = None
+    constrained: bool | None = None
+
+    @property
+    def truth_on_branch(self) -> float:
+        """float : The truth, moved by whole periods next to the median."""
+        if self.period is None:
+            return self.truth
+
+        return periodic_representative(
+            self.truth, self.posterior_median, self.period
+        )
 
     @property
     def mean_error(self) -> float:
@@ -36,14 +61,14 @@ class ParameterCalibration:
     @property
     def median_error(self) -> float:
         """Return posterior-median signed error."""
-        return float(self.posterior_median - self.truth)
+        return float(self.posterior_median - self.truth_on_branch)
 
     @property
     def covered_68(self) -> bool:
         """Return whether the 68% interval contains the truth."""
         return interval_contains_truth(
             *self.interval_68,
-            self.truth,
+            self.truth_on_branch,
         )
 
     @property
@@ -69,9 +94,15 @@ def calibration_from_inference_result(
     result: InferenceResult,
     truth: Mapping[str, float],
 ) -> CalibrationCase:
-    """Build posterior calibration diagnostics from one inference result."""
+    """Build posterior calibration diagnostics from one inference result.
+
+    A parameter recorded under ``diagnostics["periodic_parameters"]`` of the
+    result is summarized on the branch of its posterior, as
+    :class:`ParameterCalibration` describes.
+    """
     posterior = result.posterior
     names = posterior.parameter_names
+    periodic = result.diagnostics.get("periodic_parameters") or {}
 
     missing = set(truth).difference(names)
     if missing:
@@ -99,11 +130,27 @@ def calibration_from_inference_result(
             np.sum(weights * samples)
         )
 
-        posterior_median = weighted_quantile(
-            samples,
-            0.5,
-            weights,
-        )
+        entry = periodic.get(name)
+
+        if entry is None:
+            posterior_median = weighted_quantile(
+                samples,
+                0.5,
+                weights,
+            )
+            interval_68 = weighted_credible_interval(
+                samples,
+                weights,
+                probability=0.68,
+            )
+            period = None
+            constrained = None
+        else:
+            summary = result.summary(name)
+            posterior_median = float(summary["median"])
+            interval_68 = (float(summary["q16"]), float(summary["q84"]))
+            period = float(entry["period"])
+            constrained = bool(summary["constrained"])
 
         parameters[name] = ParameterCalibration(
             parameter=name,
@@ -115,16 +162,14 @@ def calibration_from_inference_result(
                 weights,
                 float(truth_value),
             ),
-            interval_68=weighted_credible_interval(
-                samples,
-                weights,
-                probability=0.68,
-            ),
+            interval_68=interval_68,
             interval_95=weighted_credible_interval(
                 samples,
                 weights,
                 probability=0.95,
             ),
+            period=period,
+            constrained=constrained,
         )
 
     return CalibrationCase(
@@ -136,7 +181,11 @@ def calibration_from_inference_result(
 def summarize_calibration(
     cases: Sequence[CalibrationCase],
 ) -> dict[str, dict[str, float | int]]:
-    """Summarize calibration diagnostics across repeated cases."""
+    """Summarize calibration diagnostics across repeated cases.
+
+    The median errors and the 68 % coverage of a periodic parameter are
+    taken on the branch of each posterior; see :class:`ParameterCalibration`.
+    """
     if not cases:
         raise ValueError(
             "At least one calibration case is required."

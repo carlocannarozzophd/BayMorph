@@ -25,7 +25,12 @@ def summarize_recovery(
     """Summarize recovery quality independently for each common parameter.
 
     Only parameters present in every result are summarized. Coverage is
-    included when all results provide an interval for that parameter.
+    included when all results provide an interval for that parameter. A
+    periodic parameter, one with a period under ``periods`` in the metadata
+    of a result, is compared on the branch of its estimate: the bias, the
+    scatter and the coverage use the truth moved by whole periods next to
+    the estimate (:attr:`ParameterRecovery.truth_on_branch`), so each error
+    lies within half a period.
 
     Raises
     ------
@@ -46,7 +51,7 @@ def summarize_recovery(
 
         recoveries = [result.parameter(name) for result in results]
         estimates = np.array([item.estimate for item in recoveries])
-        truths = np.array([item.truth for item in recoveries])
+        truths = np.array([item.truth_on_branch for item in recoveries])
 
         parameter_summary: dict[str, float | int] = {
             "count": len(recoveries),

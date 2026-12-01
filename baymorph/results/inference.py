@@ -202,12 +202,14 @@ class InferenceResult:
     def summary(
         self,
         parameter_name: str,
-    ) -> dict[str, float]:
+    ) -> dict[str, float | bool]:
         """Return weighted posterior summary statistics.
 
         A parameter recorded under ``diagnostics["periodic_parameters"]``,
         whose prior is uniform over one period, is summarized on the branch
-        of its posterior; see :func:`baymorph.stats.posterior_summary`.
+        of its posterior, and its summary also holds ``period``,
+        ``resultant_length`` and the boolean ``constrained``; see
+        :func:`baymorph.stats.posterior_summary`.
         """
         periodic = self.diagnostics.get(
             "periodic_parameters",
