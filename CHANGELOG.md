@@ -87,6 +87,15 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The repeated-noise campaign through the image preparation,
+  MultiObservationNoiseCampaign, now builds for each observation the
+  calibration of the sky correlation and its nearest-neighbour
+  factorization, as baymorph run does, after the preparation and before
+  the fit. Every case used to fail before sampling, because the
+  likelihood of a configuration fit needs both.
+* A validation campaign whose cases all failed now raises an error caused
+  by the first failure, instead of returning an empty list. A run with at
+  least one completed case returns the completed cases as before.
 * The SBC driver script, scripts/run_multi_observation_sbc_case.py, now
   passes its --pool value as fit.sampler.execution.processes. It used to
   put it under the pocoMC init options, which BayMorph refuses, so the

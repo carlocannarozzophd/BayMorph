@@ -160,7 +160,8 @@ def test_an_unreadable_result_is_a_failed_case(tmp_path, monkeypatch):
 
     _refuse_fits(monkeypatch)
 
-    assert campaign.run(continue_on_failure=True) == []
+    with pytest.raises(RuntimeError, match="1 of 1 cases failed"):
+        campaign.run(continue_on_failure=True)
     assert "stage: resume" in campaign._failure_path(0).read_text()
 
     with pytest.raises(Exception, match="zip"):

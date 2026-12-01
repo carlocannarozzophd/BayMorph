@@ -23,6 +23,13 @@ from baymorph.pipeline.image_preparation import (
 from baymorph.pipeline.multi_observation_fit import (
     run_multi_observation_inference_from_config,
 )
+from baymorph.pipeline.noise_calibration import (
+    build_correlated_noise_calibration,
+    correlated_noise_calibration_path,
+)
+from baymorph.pipeline.vecchia_factorization import (
+    ensure_vecchia_factorization_artifact,
+)
 from baymorph.results import InferenceResult
 from baymorph.validation.baymorph_adapter import (
     recovery_fit_from_inference_result,
@@ -101,12 +108,13 @@ class MultiObservationNoiseCampaign:
             sampler settings and the BayMorph source and library versions.
         continue_on_failure : bool, default=True
             Record failed cases and continue with the remaining campaign. A
-            saved result that cannot be read counts as a failed case.
+            saved result that cannot be read counts as a failed case. A run
+            in which every case failed raises all the same.
 
         Returns
         -------
         list of RecoveryResult
-            Successfully completed recovery results.
+            Successfully completed recovery results, at least one.
 
         Raises
         ------
@@ -114,8 +122,12 @@ class MultiObservationNoiseCampaign:
             If a saved result belongs to another campaign, another case or
             another code version, whatever ``continue_on_failure`` says: the
             campaign root must then be a new one.
+        RuntimeError
+            If no case completed, whatever ``continue_on_failure`` says. The
+            first failure is its cause.
         """
         results = []
+        first_failure: Exception | None = None
 
         for index in range(
             self.n_cases
@@ -145,6 +157,10 @@ class MultiObservationNoiseCampaign:
                         f"Recorded failure for "
                         f"{self._case_id(index)}"
                     )
+
+                    if first_failure is None:
+                        first_failure = exc
+
                     continue
 
                 print(
@@ -161,7 +177,7 @@ class MultiObservationNoiseCampaign:
                 result = self.run_case(
                     index
                 )
-            except Exception:
+            except Exception as exc:
                 if not continue_on_failure:
                     raise
 
@@ -169,11 +185,24 @@ class MultiObservationNoiseCampaign:
                     f"Recorded failure for "
                     f"{self._case_id(index)}"
                 )
+
+                if first_failure is None:
+                    first_failure = exc
+
                 continue
 
             results.append(
                 result
             )
+
+        if not results:
+            raise RuntimeError(
+                f"No case of the campaign under {self.root} completed: "
+                f"{self.n_cases} of {self.n_cases} cases failed, as printed "
+                "above, and the first failure is the cause of this error. The "
+                "failure records are the failure.yaml files of the case "
+                "directories."
+            ) from first_failure
 
         return results
 
@@ -663,7 +692,16 @@ class MultiObservationNoiseCampaign:
     def _prepare_observations(
         joint_path: Path,
     ) -> None:
-        """Run production image preparation for every observation."""
+        """Prepare every observation and build the products of its noise model.
+
+        The correlated Gaussian likelihood of a configuration fit reads, for
+        each prepared observation, the calibration of its sky correlation and
+        the nearest-neighbour factorization of that correlation. As in
+        ``baymorph run``, the calibration is built once, when missing, and
+        never overwritten; the factorization is built when missing and
+        validated otherwise. The fit refuses a calibration that does not
+        match the current preparation.
+        """
         with joint_path.open() as stream:
             joint = yaml.safe_load(
                 stream
@@ -682,4 +720,19 @@ class MultiObservationNoiseCampaign:
             prepare_real_image_from_config(
                 config_path,
                 save=True,
+            )
+
+            if not correlated_noise_calibration_path(
+                config_path
+            ).is_file():
+                build_correlated_noise_calibration(
+                    config_path,
+                    save=True,
+                    overwrite=False,
+                )
+
+            # The workspace declares the production factorization, whose
+            # settings are the defaults of this helper.
+            ensure_vecchia_factorization_artifact(
+                config_path
             )
