@@ -358,12 +358,57 @@ def _gaussian_psf_config(
     return {"type": "gaussian", "gaussian": {"fwhm": float(fwhm_pixels)}}
 
 
-def _write_yaml(path: Path, config: Mapping[str, Any]) -> None:
-    """Write one YAML configuration."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _python_scalars(value: Any) -> Any:
+    """Return ``value`` with every NumPy scalar replaced by its Python scalar.
 
-    with path.open("w", encoding="utf-8") as stream:
-        yaml.safe_dump(dict(config), stream, sort_keys=False)
+    A bound computed with NumPy, such as ``np.sqrt(1e14)``, is a NumPy scalar,
+    which YAML cannot write. Its Python scalar holds the same value, so the
+    configuration is validated and written with the numbers as given.
+    """
+    if isinstance(value, np.generic):
+        return value.item()
+
+    if isinstance(value, Mapping):
+        return {key: _python_scalars(item) for key, item in value.items()}
+
+    if isinstance(value, list):
+        return [_python_scalars(item) for item in value]
+
+    if isinstance(value, tuple):
+        return tuple(_python_scalars(item) for item in value)
+
+    return value
+
+
+def _yaml_text(config: Mapping[str, Any]) -> str:
+    """Return the YAML text of one configuration."""
+    return yaml.safe_dump(dict(config), sort_keys=False)
+
+
+def _write_text_atomically(path: Path, text: str) -> None:
+    """Write a text file in one step, as ``write_json_atomic`` does.
+
+    The text goes to a temporary file in the destination directory, which
+    then replaces ``path``, so a failure never leaves a truncated file and
+    keeps an earlier file at ``path`` as it was.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _write_yaml(path: Path, config: Mapping[str, Any]) -> None:
+    """Write one YAML configuration, serialized in full before any write."""
+    _write_text_atomically(path, _yaml_text(config))
 
 
 def _normalize_sampler_config(
@@ -694,6 +739,7 @@ def make_config_from_fits(
         "fit": fit_config,
     }
 
+    config = _python_scalars(config)
     resolved = resolve_config(config)
 
     if _require_complete_priors:
@@ -1052,13 +1098,21 @@ def make_multi_observation_config(
         },
     }
 
+    joint_config = _python_scalars(joint_config)
+
     # Validate the complete statistical contract before creating any YAML file.
     build_multi_observation_parameter_layout(joint_config)
 
-    for name in observation_names:
-        _write_yaml(observation_paths[name], observation_configs[name])
+    # Serialize every file before writing any, so a value that YAML cannot
+    # write leaves no partial set of configurations.
+    documents = [
+        (observation_paths[name], _yaml_text(observation_configs[name]))
+        for name in observation_names
+    ]
+    documents.append((joint_path, _yaml_text(joint_config)))
 
-    _write_yaml(joint_path, joint_config)
+    for path, text in documents:
+        _write_text_atomically(path, text)
 
     # Verify that all relative paths are consumable from the joint YAML.
     resolve_multi_observation_observation_configs(

@@ -79,6 +79,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `make_config_from_fits` and `make_multi_observation_config` accept
+  prior bounds computed with NumPy and write them as plain numbers;
+  they used to fail while writing and leave an empty file in place of
+  an existing configuration.
+* The configuration maker now writes each YAML file in one step, after
+  serializing all of them, so a failed call leaves earlier files as
+  they were and writes no partial set of joint configurations.
 * A joint fit refused by its sampler checkpoint or its sampler settings
   now leaves the products of the earlier joint fit unchanged: its
   COMPLETE.json is removed only once every check has passed, just before
