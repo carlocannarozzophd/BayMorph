@@ -123,7 +123,8 @@ def validate_region(value: Any) -> str | dict[str, float] | None:
 
 _WCS_WITHOUT_SCALE = (
     "declares a celestial WCS without its pixel scale, with neither CDi_j nor "
-    "both CDELT1 and CDELT2"
+    "both CDELT1 and CDELT2 that give it (a complete, non-singular CD matrix, "
+    "or a PC matrix that carries the scale)"
 )
 
 
