@@ -214,6 +214,13 @@ from 0.6.0" below.
 
 ### Fixed
 
+* With outputs.overwrite: false, a simulation now also stops before writing
+  anything when the figure of its PSF,
+  psf/diagnostics/empirical_psf_diagnostic.pdf, exists already. The figure
+  was the only product of the simulation that the check did not cover, so
+  a second realization replaced the figure of the first while it refused
+  to replace the image, the PSF, the truth and the resolved configuration.
+  The path is now defined once, beside the other PSF products.
 * The position angles of boxy_sersic, core_sersic and the four composite
   families, and the phase of the spiral arms of bulge_disk_spiral, are
   now declared periodic with period pi, in the model definition

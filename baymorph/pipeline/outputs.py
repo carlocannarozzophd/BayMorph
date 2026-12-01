@@ -258,6 +258,9 @@ def pipeline_paths(config: dict[str, Any]) -> dict[str, Any]:
             "dir": base / "psf",
             "psf_fits": base / "psf" / "psf.fits",
             "metadata": base / "psf" / "psf_metadata.json",
+            "diagnostic_figure": (
+                base / "psf" / "diagnostics" / "empirical_psf_diagnostic.pdf"
+            ),
             "candidates": base / "psf" / "psf_candidates.json",
             "candidates_provenance": (base / "psf" / "psf_candidates_provenance.json"),
             "candidate_screen": base / "psf" / "psf_candidate_screen.json",

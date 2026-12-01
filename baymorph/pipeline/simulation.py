@@ -161,8 +161,9 @@ def _simulation_output_paths(
     Returns
     -------
     list of pathlib.Path
-        The image, the PSF products when a PSF is simulated, the resolved
-        configuration of the run and the truth.
+        The image; when a PSF is simulated, the PSF, its diagnostic figure
+        and its metadata; the resolved configuration of the run and the
+        truth.
     """
     paths = pipeline_paths(
         config
@@ -175,9 +176,12 @@ def _simulation_output_paths(
     ]
 
     if _simulation_psf_config(config) is not None:
+        # The files of save_simulated_psf_products, in the order it writes
+        # them.
         outputs.extend(
             [
                 paths["psf"]["psf_fits"],
+                paths["psf"]["diagnostic_figure"],
                 paths["psf"]["metadata"],
             ]
         )

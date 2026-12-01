@@ -705,11 +705,16 @@ def save_psf_diagnostics(
     Returns
     -------
     None
-        Diagnostic figures are written to the configured PSF directory.
+        The PSF figure is written to the ``diagnostic_figure`` path of
+        :func:`baymorph.pipeline.outputs.pipeline_paths`, and the figure of
+        the cutouts, when given, beside it.
     """
     paths = pipeline_paths(config)["psf"]
 
-    diagnostics_dir = paths["dir"] / "diagnostics"
+    # The simulation checks the same path before it writes anything.
+    diagnostic_figure = paths["diagnostic_figure"]
+
+    diagnostics_dir = diagnostic_figure.parent
 
     diagnostics_dir.mkdir(parents=True, exist_ok=True)
 
@@ -777,7 +782,7 @@ def save_psf_diagnostics(
 
     axes[1].legend(frameon=False)
 
-    fig.savefig(diagnostics_dir / "empirical_psf_diagnostic.pdf", bbox_inches="tight")
+    fig.savefig(diagnostic_figure, bbox_inches="tight")
 
     plt.close(fig)
 
