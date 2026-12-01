@@ -140,9 +140,10 @@ reliable, in `fit_summary.txt` and in the `inference` entry of
 | `several_modes` | more than one mode was found: the share of the posterior in each may be wrong |
 | `hessian_not_positive_definite` | the curvature at a mode is not that of a maximum |
 | `optimizer_not_converged` | a local search stopped before converging |
+| `hessian_outside_support` | the curvature at a mode could not be measured inside the posterior support, so its approximation is a fallback |
 
-The first three make the fit unreliable: for that target, run the evidence
-mode. An unreliable fit is still written, but it is marked so:
+The first three and `hessian_outside_support` make the fit unreliable: for
+that target, run the evidence mode. An unreliable fit is still written, but it is marked so:
 `baymorph run` then ends with exit status 3, and
 `load_real_fit_products` refuses to read it unless you pass
 `allow_unreliable=True`. The fast mode has been validated on

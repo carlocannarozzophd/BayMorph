@@ -92,12 +92,20 @@ FLAG_EFFECTIVE_SAMPLE_SIZE = "effective_sample_size_below_400"
 FLAG_SEVERAL_MODES = "several_modes"
 FLAG_HESSIAN = "hessian_not_positive_definite"
 FLAG_OPTIMIZER = "optimizer_not_converged"
+FLAG_HESSIAN_SUPPORT = "hessian_outside_support"
 
 # A posterior with several modes is unreliable too: the starts may miss a
 # mode, and the masses the mixture gives to the modes it finds can be far
 # from the true ones while the Pareto shape and the effective sample size
 # stay within their limits.
-UNRELIABLE_FLAGS = (FLAG_PARETO, FLAG_EFFECTIVE_SAMPLE_SIZE, FLAG_SEVERAL_MODES)
+# A mode whose curvature could not be measured inside the posterior support
+# has a fallback Laplace covariance, of unknown quality: unreliable too.
+UNRELIABLE_FLAGS = (
+    FLAG_PARETO,
+    FLAG_EFFECTIVE_SAMPLE_SIZE,
+    FLAG_SEVERAL_MODES,
+    FLAG_HESSIAN_SUPPORT,
+)
 
 
 @dataclass(frozen=True)
@@ -545,7 +553,9 @@ def _hessian(
     values = evaluate(np.asarray(points))[0]
 
     if not np.all(np.isfinite(values)):
-        raise _HessianOutsideSupport()
+        raise _HessianOutsideSupport(
+            "A finite-difference point of the Hessian left the posterior support."
+        )
 
     centre_value = values[0]
     hessian = np.empty((ndim, ndim))
@@ -584,7 +594,8 @@ class _Mode:
     converged: bool
     iterations: int
     message: str
-    hessian_step_change: float = 0.0
+    hessian_step_change: float | None = 0.0
+    hessian_outside_support: bool = False
 
     @property
     def log_mass(self) -> float:
@@ -606,29 +617,49 @@ def _laplace_covariance(hessian: FloatArray) -> tuple[FloatArray, bool]:
     return 0.5 * (covariance + covariance.T), positive_definite
 
 
-def _geometry(evaluate: _Evaluator, search: _Search) -> tuple[FloatArray, bool, float]:
+def _geometry(
+    evaluate: _Evaluator, search: _Search
+) -> tuple[FloatArray, bool, float | None, bool]:
     """Return the Laplace covariance at a mode, from two Hessian passes.
 
     The third value is the largest relative change of the standard deviations
     between the two passes, whose steps differ: a check of the step size.
+
+    A pass whose finite-difference points leave the posterior support is
+    retried once with steps ten times smaller. When the retry leaves it too,
+    the covariance of the first pass is kept, or, in the first pass, the
+    inverse Hessian of the optimizer is used, and the fourth value is True:
+    the mode then has a fallback covariance and the fit is flagged
+    unreliable instead of stopping.
     """
-    if search.inverse_hessian is not None and search.inverse_hessian.shape == (
-        search.z.size,
-        search.z.size,
-    ):
+    has_inverse = (
+        search.inverse_hessian is not None
+        and search.inverse_hessian.shape == (search.z.size, search.z.size)
+    )
+
+    if has_inverse:
         rough = np.sqrt(np.clip(np.diag(search.inverse_hessian), 1e-12, 1e12))
     else:
         rough = np.ones(search.z.size)
 
     steps = HESSIAN_STEP * search.scales * rough
     changes: list[FloatArray] = []
+    covariance = None
+    positive_definite = False
 
     for _ in range(2):
         try:
-            hessian = _hessian(evaluate, search.z, steps)
+            try:
+                hessian = _hessian(evaluate, search.z, steps)
+            except _HessianOutsideSupport:
+                steps = 0.1 * steps
+                hessian = _hessian(evaluate, search.z, steps)
         except _HessianOutsideSupport:
-            steps = 0.1 * steps
-            hessian = _hessian(evaluate, search.z, steps)
+            if covariance is None:
+                covariance = _optimizer_covariance(search, has_inverse)
+                positive_definite = False
+
+            return covariance, positive_definite, None, True
 
         covariance, positive_definite = _laplace_covariance(hessian)
         deviations = np.sqrt(np.diag(covariance))
@@ -637,7 +668,30 @@ def _geometry(evaluate: _Evaluator, search: _Search) -> tuple[FloatArray, bool, 
 
     change = float(np.max(np.abs(changes[1] / changes[0] - 1.0)))
 
-    return covariance, positive_definite, change
+    return covariance, positive_definite, change, False
+
+
+def _optimizer_covariance(search: _Search, has_inverse: bool) -> FloatArray:
+    """Return a fallback covariance at a mode from the optimizer's curvature.
+
+    The quasi-Newton inverse Hessian of the search, mapped from its scaled
+    coordinates, with its eigenvalues floored as in a Laplace covariance;
+    without it, the squared scales of the search.
+    """
+    scales = np.asarray(search.scales, dtype=float)
+
+    if not has_inverse:
+        return np.diag(scales**2)
+
+    covariance = scales[:, None] * np.asarray(search.inverse_hessian) * scales[None, :]
+    symmetric = 0.5 * (covariance + covariance.T)
+    eigenvalues, eigenvectors = np.linalg.eigh(symmetric)
+    largest = float(np.max(np.abs(eigenvalues)))
+    floor = EIGENVALUE_FLOOR * (largest if largest > 0.0 else 1.0)
+    eigenvalues = np.maximum(eigenvalues, floor)
+    covariance = (eigenvectors * eigenvalues) @ eigenvectors.T
+
+    return 0.5 * (covariance + covariance.T)
 
 
 def _distinct(
@@ -953,7 +1007,9 @@ def run_fast_inference(
                 if not np.isfinite(search.log_posterior):
                     continue
 
-            covariance, positive_definite, change = _geometry(evaluate, search)
+            covariance, positive_definite, change, outside = _geometry(
+                evaluate, search
+            )
             modes.append(
                 _Mode(
                     z=search.z,
@@ -964,6 +1020,7 @@ def run_fast_inference(
                     iterations=search.iterations,
                     message=search.message,
                     hessian_step_change=change,
+                    hessian_outside_support=outside,
                 )
             )
 
@@ -1032,6 +1089,9 @@ def run_fast_inference(
     if not all(mode.converged for mode in modes):
         flags.append(FLAG_OPTIMIZER)
 
+    if any(mode.hessian_outside_support for mode in modes):
+        flags.append(FLAG_HESSIAN_SUPPORT)
+
     reliable = not any(flag in UNRELIABLE_FLAGS for flag in flags)
     seconds = time.perf_counter() - started
     configuration = settings.as_dict()
@@ -1050,7 +1110,12 @@ def run_fast_inference(
                     np.diag(mode.covariance)
                 ).tolist(),
                 "log_laplace_mass_logit_cube": float(mode.log_mass),
-                "hessian_step_change": float(mode.hessian_step_change),
+                "hessian_step_change": (
+                    None
+                    if mode.hessian_step_change is None
+                    else float(mode.hessian_step_change)
+                ),
+                "hessian_outside_support": bool(mode.hessian_outside_support),
                 "positive_definite": bool(mode.positive_definite),
                 "converged": bool(mode.converged),
                 "iterations": int(mode.iterations),

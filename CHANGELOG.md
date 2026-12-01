@@ -64,6 +64,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A fast fit no longer stops with an empty error when the finite
+  differences of the curvature at a mode leave the posterior support twice,
+  as on a posterior piled against a prior bound or a hard limit: the mode
+  keeps a fallback covariance, and the fit is written with the flag
+  `hessian_outside_support`, which makes it unreliable.
 * A point source under a Gaussian PSF is now the Gaussian centred at its
   position and evaluated at the pixel centres, the convention with which
   the extended components are convolved. Before, it was placed by a spline
