@@ -52,7 +52,15 @@ def test_convolution_refuses_a_kernel_with_an_even_side(
 
 def test_a_convolved_model_refuses_an_even_kernel_before_rendering() -> None:
     model = SersicModel(flux=1.0, re=3.0, n=1.0, q=0.8, theta=0.3, x0=12.0, y0=10.0)
-    convolved = ConvolvedModel(model, _KernelPSF(_delta_kernel(6, 6)))
+
+    # The PSF effect of the model refuses the kernel at construction.
+    with pytest.raises(ValueError, match="must be odd"):
+        ConvolvedModel(model, _KernelPSF(_delta_kernel(6, 6)))
+
+    # A kernel that turns even after construction is refused at rendering.
+    psf = _KernelPSF(_delta_kernel(5, 5))
+    convolved = ConvolvedModel(model, psf)
+    psf._kernel = _delta_kernel(6, 6)
 
     with pytest.raises(ValueError, match="must be odd"):
         convolved.render((21, 25))

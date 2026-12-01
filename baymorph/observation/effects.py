@@ -12,6 +12,7 @@ from baymorph.simulation.psf import (
     GaussianPSF,
     convolve_with_psf,
     validate_finite_nonnegative_kernel,
+    validate_odd_kernel_shape,
 )
 
 FloatArray = NDArray[np.float64]
@@ -57,9 +58,9 @@ def normalized_psf_kernel(
     TypeError
         If ``psf`` does not expose a ``kernel()`` method.
     ValueError
-        If the kernel is not 2D, contains non-finite or negative values, or
-        has non-positive total flux. Invalid kernels are rejected, not
-        repaired.
+        If the kernel is not 2D, contains non-finite or negative values, has
+        an even side (no central pixel), or has non-positive total flux.
+        Invalid kernels are rejected, not repaired.
     """
     if not hasattr(psf, "kernel"):
         raise TypeError(
@@ -84,6 +85,10 @@ def normalized_psf_kernel(
 
     kernel_array = validate_finite_nonnegative_kernel(
         kernel,
+        label="PSF",
+    )
+    validate_odd_kernel_shape(
+        kernel_array,
         label="PSF",
     )
 
@@ -162,8 +167,8 @@ def render_shifted_psf(
     ------
     ValueError
         If the shifted kernel's negative-flux fraction exceeds
-        ``PSF_SHIFT_RINGING_TOLERANCE``, or if it has non-positive total
-        flux.
+        ``PSF_SHIFT_RINGING_TOLERANCE``, if it has non-positive total
+        flux, or if a side of the kernel is even (it has no central pixel).
     """
     if (
         len(shape) != 2
@@ -336,8 +341,14 @@ def _place_kernel(
     """Place a flux-scaled kernel centred on a pixel of a footprint.
 
     The kernel centre falls on the local pixel ``(anchor_y, anchor_x)``;
-    the part of the kernel outside the footprint is lost.
+    the part of the kernel outside the footprint is lost. A kernel with an
+    even side has no central pixel and is refused, as in the convolution.
     """
+    validate_odd_kernel_shape(
+        shifted_kernel,
+        label="Point-source PSF",
+    )
+
     image = np.zeros(
         shape,
         dtype=float,

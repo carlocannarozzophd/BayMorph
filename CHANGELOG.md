@@ -74,6 +74,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `normalized_psf_kernel`, and so `PSFEffect` and `ConvolvedModel` at
+  construction, and the placement of a point source now refuse a PSF
+  kernel with an even side, as the convolution already did. A point
+  source could still be drawn with such a kernel, centred on another
+  pixel than the extended components convolved with the same PSF.
 * `PosteriorSamples` accepted a sample that is NaN or infinite, which then
   reached the posterior summaries and the equal-weight samples. It is now
   refused, with the names of the parameters that hold one.
