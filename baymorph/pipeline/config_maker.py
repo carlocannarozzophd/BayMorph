@@ -862,9 +862,14 @@ def _safe_observation_config_filename(observation_name: str) -> str:
 
 
 def _observation_config_paths(
-    observation_names: tuple[str, ...], *, output_dir: Path
+    observation_names: tuple[str, ...], *, output_dir: Path, joint_path: Path
 ) -> dict[str, Path]:
-    """Return collision-free observation YAML paths."""
+    """Return observation YAML paths that collide with no other YAML path.
+
+    The joint YAML is written last, so a path shared with it would lose the
+    configuration of that observation. Paths that differ only in case are
+    the same file on a case-insensitive file system, so they collide too.
+    """
     paths = {
         name: (output_dir / _safe_observation_config_filename(name))
         for name in observation_names
@@ -877,6 +882,16 @@ def _observation_config_paths(
             "Observation identifiers produce colliding configuration "
             "filenames. Rename the affected observation identifiers."
         )
+
+    joint = str(joint_path.resolve()).casefold()
+
+    for name, path in paths.items():
+        if str(path.resolve()).casefold() == joint:
+            raise ValueError(
+                f"The configuration file of observation '{name}', {path}, is "
+                f"the joint configuration file {joint_path}, which would replace "
+                "it. Rename the observation, or choose another joint_output_path."
+            )
 
     return paths
 
@@ -930,7 +945,9 @@ def make_multi_observation_config(
     output_dir : str or pathlib.Path
         Directory in which individual observation YAML files are written.
     joint_output_path : str or pathlib.Path, optional
-        Joint YAML path. Defaults to ``output_dir / "joint.yaml"``.
+        Joint YAML path. Defaults to ``output_dir / "joint.yaml"``. It must
+        differ from the YAML path of every observation, so an observation
+        whose identifier gives ``joint.yaml`` needs another joint path.
     analysis_name : str, default="joint_analysis"
         Name of the joint analysis output tree.
     model_name : str, default="single_sersic"
@@ -1019,7 +1036,7 @@ def make_multi_observation_config(
     )
 
     observation_paths = _observation_config_paths(
-        observation_names, output_dir=output_dir
+        observation_names, output_dir=output_dir, joint_path=joint_path
     )
 
     observation_configs: dict[str, dict[str, Any]] = {}

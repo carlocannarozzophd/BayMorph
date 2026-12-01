@@ -79,6 +79,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `make_multi_observation_config` refuses, before writing any file, an
+  observation whose YAML file would be the joint YAML (an observation
+  named `joint`, or a `joint_output_path` equal to the file of an
+  observation); the joint file used to replace that configuration.
 * `make_config_from_fits` and `make_multi_observation_config` accept
   prior bounds computed with NumPy and write them as plain numbers;
   they used to fail while writing and leave an empty file in place of
