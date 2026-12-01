@@ -38,7 +38,9 @@ class SyntheticObservation:
         Difference between the final observed image and ``sky_image``.
     truth : dict
         Dictionary containing the true model parameters used to generate the
-        observation.
+        observation. The position angle ``theta`` is reduced onto
+        ``[-pi/2, pi/2)``, the period of the profile and the support of the
+        default prior.
     """
 
     image: np.ndarray
@@ -87,6 +89,40 @@ class SyntheticObservation:
         hdu.writeto(filename, overwrite=overwrite)
 
 
+def _reduced_position_angle(
+    theta: float,
+) -> float:
+    """Return a position angle reduced onto ``[-pi/2, pi/2)``.
+
+    A Sersic profile is unchanged by a rotation of ``pi``, so ``theta`` and
+    ``theta + k pi`` render the same image; the fit recovers the value on the
+    support of the default prior. An angle already inside the interval is
+    returned unchanged, bit for bit.
+    """
+    theta = float(theta)
+
+    if not np.isfinite(theta):
+        raise ValueError(
+            f"The position angle must be finite; got {theta}."
+        )
+
+    half_turn = np.pi / 2.0
+
+    if -half_turn <= theta < half_turn:
+        return theta
+
+    reduced = float(
+        (theta + half_turn) % np.pi - half_turn
+    )
+
+    # The remainder can round up to pi itself for an angle just below the
+    # lower end, which would land on the excluded upper end.
+    if reduced >= half_turn:
+        reduced -= np.pi
+
+    return reduced
+
+
 def make_observation(
     galaxy: SyntheticSersic,
     shape: tuple[int, int],
@@ -121,6 +157,8 @@ def make_observation(
     -------
     SyntheticObservation
         Complete synthetic observation together with all intermediate products.
+        Its truth records ``theta`` reduced onto ``[-pi/2, pi/2)``; the image
+        is rendered with the angle as given, which draws the same profile.
     """
     intrinsic_image = galaxy.render(shape)
 
@@ -161,7 +199,9 @@ def make_observation(
         "re": galaxy.re,
         "n": galaxy.n,
         "q": galaxy.q,
-        "theta": galaxy.theta,
+        "theta": _reduced_position_angle(
+            galaxy.theta
+        ),
         "x0": galaxy.x0,
         "y0": galaxy.y0,
         "sky": sky,

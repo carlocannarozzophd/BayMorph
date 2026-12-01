@@ -64,6 +64,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The truth of a synthetic observation (make_observation,
+  make_observation_from_config, and so truth.json and the corner plot of a
+  simulation) now records theta reduced onto [-pi/2, pi/2), the period of
+  the profile and the support of the default prior. A theta_deg of 120 used
+  to be recorded as 2.094 rad, pi away from a correct recovery at -1.047
+  rad; the image is unchanged, and an angle already inside the interval is
+  recorded bit for bit as before.
 * convolve_with_psf (and so PSFEffect.apply) and ConvolvedModel now refuse a
   PSF kernel with an even side, which has no central pixel. The convolution
   centred such a kernel on pixel (K - 1) // 2 while the extended domain and
