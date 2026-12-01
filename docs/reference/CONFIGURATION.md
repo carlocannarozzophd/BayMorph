@@ -242,7 +242,7 @@ fit:
 | `fit.fast.seed` | `42` | Seed of the scan and of the draws, an integer of at least 0. The same seed gives the same draws, in one process or in several. |
 | `fit.fast.starts` | `4` | Local searches of the posterior, started from the best points of the scan; at least 1. |
 | `fit.fast.scan` | `256` | Points of the initial scan of the prior, a scrambled Sobol sequence; at least `fit.fast.starts`. |
-| `fit.fast.draws` | `2000` | Draws from the approximation of the posterior, each weighted with the exact likelihood; at least 400, since a fit whose effective sample size is below 400 is unreliable and the effective sample size cannot exceed the number of draws. |
+| `fit.fast.draws` | `2000` | Draws from the approximation of the posterior, each weighted with the exact likelihood; at least 400, since a fit whose effective sample size is below 400 is unreliable and the effective sample size cannot exceed the number of draws. The floor leaves no margin: even when the posterior is exactly Gaussian, the weights keep an effective sample size of about 0.9 times the draws for 2 parameters and about 0.77 times for 7, so a fit with close to 400 draws ends unreliable. |
 | `fit.fast.max_iterations` | `500` | Largest number of iterations of each local search. |
 | `fit.fast.execution.processes` | `auto` | Worker processes, as for `fit.sampler.execution.processes`. |
 | `fit.fast.execution.progress` | `true` | Show the progress of the fit. |
