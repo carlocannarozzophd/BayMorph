@@ -123,7 +123,8 @@ and the project follows Semantic Versioning in spirit.
   singular: a header with one CD card used to give a derived scale of 1800
   arcsec per pixel, since Astropy takes a missing diagonal term as one
   degree. A PC matrix that carries the scale without CDELT, as the WCS
-  standard allows, now gives it, instead of being refused.
+  standard allows, now gives it when both of its diagonal terms are given
+  and neither axis keeps one degree per pixel, instead of being refused.
 * The multi-observation validation workspace, which writes the images of
   the real preparation, now honours a `crval` in the metadata of an
   observation, the sky position of its reference pixel, as the

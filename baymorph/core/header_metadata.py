@@ -1962,8 +1962,9 @@ def _has_declared_scale(header: fits.Header) -> bool:
     standard and Astropy take one degree per pixel, which no image has. A
     ``CD`` matrix gives the scale only with both diagonal terms, since Astropy
     takes a missing one as one degree, and only when it is not singular. A
-    ``PC`` matrix without ``CDELT`` gives it when, with the default ``CDELT``
-    of one degree, it scales the pixel to something other than one degree.
+    ``PC`` matrix without ``CDELT`` gives it when both of its diagonal terms
+    are given and, with the default ``CDELT`` of one degree, neither axis keeps
+    one degree per pixel.
     """
     cd = _wcs_matrix(header, "CD")
 
@@ -1977,18 +1978,18 @@ def _has_declared_scale(header: fits.Header) -> bool:
 
     pc = _wcs_matrix(header, "PC")
 
-    if pc is None:
+    # Astropy takes a missing diagonal term of PC as 1, so with the default
+    # CDELT of one degree that axis would get one degree per pixel: both
+    # diagonal terms must be given, and neither axis may keep one degree.
+    if pc is None or pc[0][0] is None or pc[1][1] is None:
         return False
 
-    # Astropy takes a missing diagonal term of PC as 1 and an off-diagonal
-    # term as 0, as the WCS standard does.
-    filled = [
-        [1.0 if pc[0][0] is None else pc[0][0], pc[0][1] or 0.0],
-        [pc[1][0] or 0.0, 1.0 if pc[1][1] is None else pc[1][1]],
-    ]
-    scale = _scale_degrees(filled)
+    filled = [[pc[0][0], pc[0][1] or 0.0], [pc[1][0] or 0.0, pc[1][1]]]
+    axes = [math.hypot(filled[0][axis], filled[1][axis]) for axis in (0, 1)]
 
-    return scale > 0.0 and not math.isclose(scale, 1.0, rel_tol=1e-6)
+    return _scale_degrees(filled) > 0.0 and not any(
+        math.isclose(scale, 1.0, rel_tol=1e-6) for scale in axes
+    )
 
 
 def _wcs_matrix(

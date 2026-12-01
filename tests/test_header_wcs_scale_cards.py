@@ -40,6 +40,8 @@ def _scale(header: fits.Header):
         {"CD1_2": SCALE},
         {"CD1_1": -SCALE, "CD1_2": SCALE, "CD2_1": -SCALE, "CD2_2": SCALE},
         {"PC1_1": 0.8, "PC1_2": -0.6, "PC2_1": 0.6, "PC2_2": 0.8},
+        {"PC1_1": -SCALE},
+        {"PC1_1": -SCALE, "PC2_2": 1.0},
     ],
 )
 def test_an_incomplete_singular_or_unscaled_matrix_gives_no_scale(cards):
