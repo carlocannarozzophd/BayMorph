@@ -1,7 +1,7 @@
 """The recovery prior contract refuses a truth outside its own priors.
 
 The joint recovery contract of the validation workspace fixes the priors of
-``n`` (0.8 to 4), ``q`` (0.3 to 1) and ``position_angle`` (-1.5 to 1.5 rad),
+``n`` (0.8 to 4), ``q`` (0.3 to 1) and ``position_angle`` (-pi/2 to pi/2 rad),
 and no one compared the truth with them, so a case whose truth lay outside
 was written and fitted, and its recovery failed for a reason that lay in the
 validation prior. The contract now refuses such a truth, naming the
@@ -11,6 +11,7 @@ the preparation-free builder, which takes the same contract, refuses it too.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -57,9 +58,11 @@ def _truth(**parameters: float) -> MultiObservationGroundTruth:
     )
 
 
+ANGLE_BOUNDS = "uniform from -1.5707963267948966 to 1.5707963267948966"
+
 OUTSIDE = [
-    ("position_angle", 1.55, "uniform from -1.5 to 1.5"),
-    ("position_angle", -1.56, "uniform from -1.5 to 1.5"),
+    ("position_angle", 1.58, ANGLE_BOUNDS),
+    ("position_angle", -1.6, ANGLE_BOUNDS),
     ("n", 5.0, "uniform from 0.8 to 4.0"),
     ("q", 0.2, "uniform from 0.3 to 1.0"),
 ]
@@ -90,7 +93,7 @@ def test_the_preparation_free_builder_refuses_it_too(
 
 
 def test_a_truth_on_the_bounds_is_written(tmp_path: Path) -> None:
-    truth = _truth(position_angle=1.5, n=4.0, q=0.3)
+    truth = _truth(position_angle=0.5 * math.pi, n=4.0, q=0.3)
 
     joint = MultiObservationValidationWorkspace(tmp_path).write_case("case", truth)
 
@@ -103,4 +106,8 @@ def test_the_priors_of_the_contract_are_unchanged() -> None:
     assert {
         name: (contract[name]["prior"]["lower"], contract[name]["prior"]["upper"])
         for name in ("n", "q", "position_angle")
-    } == {"n": (0.8, 4.0), "q": (0.3, 1.0), "position_angle": (-1.5, 1.5)}
+    } == {
+        "n": (0.8, 4.0),
+        "q": (0.3, 1.0),
+        "position_angle": (-0.5 * math.pi, 0.5 * math.pi),
+    }

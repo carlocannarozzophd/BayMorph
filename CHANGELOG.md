@@ -69,6 +69,12 @@ from 0.6.0" below.
 
 ### Changed
 
+* The recovery prior of the multi-observation validation workspace now
+  gives the position angle one axial period, uniform from -pi/2 to pi/2,
+  as the packaged priors of `theta` do, instead of -1.5 to 1.5. A truth
+  between 1.5 and pi/2 in absolute value, a valid orientation, was
+  refused; a truth outside the period is still refused before any file
+  is written.
 * The flux review of the observation advisor no longer blocks a flux
   prior you declare, through `flux_prior`, `model_priors` or the
   `--uniform-prior` option of `baymorph config --advise`. When the flux

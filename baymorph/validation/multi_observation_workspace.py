@@ -482,7 +482,9 @@ class MultiObservationValidationWorkspace:
     ) -> dict[str, Any]:
         """Build the initial joint recovery prior contract.
 
-        A truth outside one of the priors is refused, naming the parameter,
+        The position angle is axial, so its prior covers one period, from
+        -pi/2 to pi/2 radians, as the packaged priors of ``theta`` do. A
+        truth outside one of the priors is refused, naming the parameter,
         its value and the bounds: the posterior could not contain it.
         """
         observations = tuple(
@@ -546,8 +548,8 @@ class MultiObservationValidationWorkspace:
             "position_angle": {
                 "coupling": "shared",
                 "prior": uniform(
-                    -1.5,
-                    1.5,
+                    -0.5 * np.pi,
+                    0.5 * np.pi,
                 ),
             },
             "ra": {

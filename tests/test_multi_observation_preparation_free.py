@@ -167,7 +167,7 @@ def test_preparation_free_case_preserves_end_to_end_prior_contract():
         "re_arcsec": (0.6, 1.8),
         "n": (0.8, 4.0),
         "q": (0.3, 1.0),
-        "position_angle": (-1.5, 1.5),
+        "position_angle": (-0.5 * np.pi, 0.5 * np.pi),
         "ra": (150.0 - 1.0 / 3600.0, 150.0 + 1.0 / 3600.0),
         "dec": (30.0 - 1.0 / 3600.0, 30.0 + 1.0 / 3600.0),
         "background_level__g": (-20.0, 20.0),
