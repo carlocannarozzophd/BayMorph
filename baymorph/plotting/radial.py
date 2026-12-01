@@ -258,6 +258,13 @@ def plot_radial_profile_diagnostics(
     axes : tuple of matplotlib.axes.Axes
         Profile and residual axes.
 
+    Raises
+    ------
+    ValueError
+        If ``radius``, ``profile_data`` or ``profile_model`` is not a
+        non-empty one-dimensional array, as for a profile that was never
+        measured (None), or if their shapes differ.
+
     Notes
     -----
     The observed p16--p84 range describes pixel scatter within each annulus.
@@ -316,6 +323,19 @@ def plot_radial_profile_diagnostics(
         profile_model,
         dtype=float,
     )
+
+    # A profile that was never measured (None) would become a 0-d NaN array
+    # and pass the shape comparison below, drawing an empty figure.
+    for name, values in (
+        ("radius", radius),
+        ("profile_data", profile_data),
+        ("profile_model", profile_model),
+    ):
+        if values.ndim != 1 or values.size == 0:
+            raise ValueError(
+                f"{name} must be a non-empty one-dimensional array, one value "
+                f"per radial bin; got shape {values.shape}."
+            )
 
     if (
         radius.shape

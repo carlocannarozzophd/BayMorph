@@ -74,6 +74,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* plot_radial_profile_diagnostics now raises ValueError when the radius,
+  the data profile or the model profile is not a non-empty one-dimensional
+  array, as for a profile that was never measured (None); it used to
+  return an empty two-panel figure without error.
 * The target selector now tells a user without Plotly, ipywidgets or
   anywidget to install baymorph[interactive]; it named baymorph[notebooks],
   an extra that does not exist, so following the advice installed nothing.
