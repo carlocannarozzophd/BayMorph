@@ -62,7 +62,11 @@ enforces.
   the point where it does. The default lower bound of `n`, 1.5, keeps the
   smallest core scale of the default priors at 0.029 px, at `re` = 1,
   `n` = 1.5, `rb` = 20 and `alpha` = 0.5; from `n` = 0.5 it fell to
-  1.6e-5 px.
+  1.6e-5 px. A narrower prior also changes the evidence: when the posterior
+  of `n` lies well inside both priors, the default from 1.5 to 6, against
+  0.5 to 6 for `single_sersic`, raises the evidence of `core_sersic` against
+  `single_sersic` by ln(5.5/4.5) = 0.20 by itself. Compare models with the
+  same prior on the parameters they share, or allow for the difference.
 - **`q`.** Under an empirical PSF, the default, the prior of `q` must stay
   at least 0.2, a provisional bound that a bench will settle: outside the
   window of the effective-PSF rendering the profile of a thinner component

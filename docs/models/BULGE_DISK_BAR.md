@@ -61,7 +61,10 @@ enforces. Flatter or thinner bars are integrated accurately over pixels, but
 their edge, sampled at pixel centres outside the window of the effective-PSF
 rendering, is not. The bound on `q_bar` is provisional, until a bench sets
 its final value: a thinner bar with boxy isophotes aliases at its edge when
-it runs along the rows of pixels. `re_bulge` and `re_disk` must be at least 1 px and
+it runs along the rows of pixels. The narrower default prior of `q_bar`, 0.4
+wide instead of 0.5, also raises the evidence of `bulge_disk_bar` against a
+model without a bar by ln(0.5/0.4) = 0.22 against the former default, when
+the posterior of `q_bar` lies well inside it. `re_bulge` and `re_disk` must be at least 1 px and
 `n_bulge` at most 6, the domain in which the rendering of a Sérsic
 component is validated; configuration validation enforces it too.
 

@@ -87,7 +87,11 @@ fit.reduced_chi2, fit.ndof             # 0.994 with 62160 degrees of freedom
 
 The log-evidence is used to compare models fitted to the same image (see
 [Bayesian Inference](../theory/BAYESIAN_INFERENCE.md#the-evidence-and-model-comparison));
-on its own it has no meaning. The
+on its own it has no meaning. It also depends on the priors: when the
+posterior of a parameter lies well inside its prior, a prior narrower by a
+factor raises the evidence by the logarithm of that factor. Compare models
+with the same priors on the parameters they share; where the default priors
+of two models differ, the model pages say so. The
 reduced chi-square is the quadratic form of the noise model divided by the
 degrees of freedom: close to 1 when the model and the noise model describe
 the image, larger when the galaxy has structure the model lacks or the
@@ -130,7 +134,12 @@ below the reach of the samplers that map the unit cube, Nautilus, Dynesty
 and the fast mode: a double resolves 1 − u only down to 2⁻⁵³, so they reach
 from −38.47 to +8.21 standard deviations about the mean, and above about +8
 the values they can draw are few and coarsely spaced. pocoMC samples the
-normal distribution itself and has no such limit.
+normal distribution itself and has no such limit. The flag sees only a
+conflict of 7 standard deviations or more: its absence does not show that
+prior and data agree. For a posterior close to Gaussian and no wider than
+the prior, a parameter that is not flagged has at most 2e-4 of its weight
+beyond the reach of +8.21 standard deviations. The joint fit of several
+images runs neither this check nor the boundary check above.
 
 ## Images
 
