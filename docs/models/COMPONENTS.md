@@ -210,7 +210,11 @@ radial integral computed numerically in $\ln R$, with the power law added
 analytically below $10^{-10} R_b$; it agrees with an independent integral
 within 1e-9. The power-law cusp is integrated adaptively; it converges for
 the validated slopes, and a slope near 2, where the central flux diverges,
-raises an error instead.
+raises an error instead. A break radius far larger than $R_e$, with small
+$n$ and $\alpha$, gathers the light into a spike far narrower than a pixel,
+which the nodes of adaptive integration can miss: the cells about the
+centre are then split down to the scale of the spike, and a steep cusp that
+does not converge within it raises an error rather than lose the light.
 
 | Parameter | Meaning | Units | Domain |
 | --- | --- | --- | --- |

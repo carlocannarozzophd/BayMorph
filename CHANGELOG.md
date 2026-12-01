@@ -87,6 +87,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A core-Sérsic profile whose break radius is far larger than its
+  effective radius, with small n and alpha, no longer renders as an empty
+  image under an analytic PSF: the cells about its centre are split down
+  to the scale of its spike, and a cusp too steep to converge there
+  raises an error instead of losing the light.
 * ObservationAdvisor, and so baymorph config --advise, now refuses a
   target given in pixels outside the image when it is created, with the
   rule and the message of the configuration maker. It used to accept it,

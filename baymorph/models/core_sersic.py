@@ -40,12 +40,22 @@ from baymorph.models.profile import (
 )
 
 FloatArray = NDArray[np.float64]
+BoolArray = NDArray[np.bool_]
 
 MAX_GAMMA = 2.0
 """Inner slopes of 2 or more hold an infinite flux at the centre."""
 
 _LOWEST_RADIUS_FRACTION = 1.0e-10
 """Smallest radius, as a fraction of ``rb``, of the normalization integral."""
+
+SPIKE_CORE_SCALE = 1.0e-3
+"""Core scale, in cells, below which the profile is a spike at its centre.
+
+A break radius far larger than ``re`` with small ``n`` and ``alpha`` holds the
+light within a small fraction of a cell, where the nodes of adaptive
+integration can miss it at two successive levels; the cell is then accepted
+with the light missing. Below this scale the cells about the centre are split
+down to the core scale whatever their agreement (see :meth:`edge_cells`)."""
 
 
 @dataclass(frozen=True)
@@ -172,6 +182,48 @@ class CoreSersicComponent(ProfileComponent):
 
         return float(
             np.log(self.flux) - np.log(2.0 * np.pi * self.q * integral)
+        )
+
+    @cached_property
+    def core_scale(self) -> float:
+        r"""Return the radius at which the outer factor falls by a factor e.
+
+        With ``K = b_n (rb / re)**(1 / n)`` the outer factor of the profile is
+        ``exp(-K [1 + (R / rb)**alpha]**(1 / (alpha n)))``, which falls by a
+        factor e from its central value at
+        ``rb [(1 + 1 / K)**(alpha n) - 1]**(1 / alpha)``. Below ``rb`` the
+        light lies within the core, about this radius: it is then a tiny
+        fraction of a pixel when the profile collapses to a spike at its
+        centre. Above ``rb`` the Sérsic body holds the light.
+        """
+        log_k = np.log(self.bn) + np.log(self.rb / self.re) / self.n
+        log_u = np.log(
+            np.expm1(self.alpha * self.n * np.log1p(np.exp(-log_k)))
+        )
+
+        return float(self.rb * np.exp(log_u / self.alpha))
+
+    def edge_cells(
+        self,
+        x: FloatArray,
+        y: FloatArray,
+        half: float,
+    ) -> BoolArray | None:
+        """Return the cells about a spike that adaptive integration must split.
+
+        When :attr:`core_scale` is below both ``rb`` and ``SPIKE_CORE_SCALE``
+        cells, the cells of half-width ``half`` centred within ``3 * half`` of
+        the centre, the one that holds it and its neighbours, are split
+        whatever their agreement until they are no larger than the core
+        scale. Any other profile returns ``None`` and renders as before.
+        """
+        scale = self.core_scale
+
+        if scale >= min(self.rb, SPIKE_CORE_SCALE) or half <= scale:
+            return None
+
+        return (np.abs(np.asarray(x, dtype=float) - self.x0) <= 3.0 * half) & (
+            np.abs(np.asarray(y, dtype=float) - self.y0) <= 3.0 * half
         )
 
     def surface_brightness(self, radius: ArrayLike) -> FloatArray:
