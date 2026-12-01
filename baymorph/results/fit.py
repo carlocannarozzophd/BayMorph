@@ -176,10 +176,34 @@ class RealFitProducts:
         tuple
             Figure and radial-profile axes returned by
             :func:`baymorph.plotting.plot_radial_profile_diagnostics`.
+
+        Raises
+        ------
+        ValueError
+            If the radial profile has not been measured: the radii, the data
+            profile and the model profile are filled by
+            ``runner.radial_profile()`` or ``runner.diagnostics()``.
         """
         from baymorph.plotting import (
             plot_radial_profile_diagnostics,
         )
+
+        missing = [
+            name
+            for name in (
+                "radius",
+                "profile_data",
+                "profile_model",
+            )
+            if getattr(self, name) is None
+        ]
+
+        if missing:
+            raise ValueError(
+                f"The radial profile of model {self.model_name!r} has not been "
+                f"measured ({', '.join(missing)} missing). Run "
+                "runner.radial_profile() or runner.diagnostics() first."
+            )
 
         return plot_radial_profile_diagnostics(
             self.radius,

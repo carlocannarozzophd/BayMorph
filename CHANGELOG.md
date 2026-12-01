@@ -64,6 +64,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* RealFitProducts.radial_profile() now raises ValueError, naming
+  runner.radial_profile() and runner.diagnostics(), when the radii and the
+  data and model profiles were never measured, as for products loaded with
+  load_real_fit_products; it used to return an empty two-panel figure
+  without error.
 * InferenceResult.save now returns the path of the archive it wrote. For a
   path whose name does not end in .npz, NumPy appends the suffix, and save
   used to return the path as given, which pointed to no file; it now writes
