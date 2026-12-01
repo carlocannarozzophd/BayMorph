@@ -60,7 +60,7 @@ class PosteriorSamples:
     Parameters
     ----------
     samples : ndarray
-        Posterior samples with shape ``(n_samples, n_parameters)``.
+        Finite posterior samples with shape ``(n_samples, n_parameters)``.
     weights : ndarray
         Non-negative posterior sample weights. They are normalized on
         construction.
@@ -106,6 +106,24 @@ class PosteriorSamples:
             raise ValueError(
                 "The number of parameter names must match the "
                 "number of sample columns."
+            )
+
+        non_finite = [
+            name
+            for name, column in zip(
+                names,
+                samples.T,
+            )
+            if not np.all(
+                np.isfinite(column)
+            )
+        ]
+
+        if non_finite:
+            raise ValueError(
+                "Posterior samples must be finite; non-finite values of: "
+                + ", ".join(non_finite)
+                + "."
             )
 
         weights = np.asarray(

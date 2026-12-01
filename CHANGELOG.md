@@ -74,6 +74,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `PosteriorSamples` accepted a sample that is NaN or infinite, which then
+  reached the posterior summaries and the equal-weight samples. It is now
+  refused, with the names of the parameters that hold one.
 * `TimedInferenceProblem` now reports the cyclic coordinates of the
   problem it wraps. It reported none, so a fast fit timed through it
   searched a position angle at the cut of its period as two modes, unlike
