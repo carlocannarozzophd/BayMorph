@@ -87,6 +87,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The SBC driver script, scripts/run_multi_observation_sbc_case.py, now
+  passes its --pool value as fit.sampler.execution.processes. It used to
+  put it under the pocoMC init options, which BayMorph refuses, so the
+  default command stopped before sampling, and --pool 1 still ran ten
+  processes.
 * A Cash likelihood on non-integer data was recorded as completely
   normalized, although its continuous extension is not a normalized
   density; it is now recorded as incomplete.

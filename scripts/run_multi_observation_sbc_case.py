@@ -57,20 +57,22 @@ def build_reference_truth() -> MultiObservationGroundTruth:
 
 
 def build_sampler(pool: int) -> dict:
-    """Return the pocoMC configuration used by the definitive SBC campaign."""
-    init = {
-        "n_effective": 512,
-        "n_active": 256,
-        "sample": "tpcn",
-        "random_state": 42,
-    }
+    """Return the pocoMC configuration used by the definitive SBC campaign.
 
-    if pool > 1:
-        init["pool"] = pool
-
+    The pool size is the process count of the backend-neutral execution
+    section, which owns the pocoMC worker pool; one process runs serially.
+    """
     return {
         "name": "pocomc",
-        "init": init,
+        "execution": {
+            "processes": pool,
+        },
+        "init": {
+            "n_effective": 512,
+            "n_active": 256,
+            "sample": "tpcn",
+            "random_state": 42,
+        },
         "run": {
             "n_total": 4096,
             "n_evidence": 4096,
