@@ -74,6 +74,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A joint fit refused by its sampler checkpoint or its sampler settings
+  now leaves the products of the earlier joint fit unchanged: its
+  COMPLETE.json is removed only once every check has passed, just before
+  the sampling, and the refusal says how to fit anew, under a new
+  outputs.analysis_name.
 * plot_radial_profile_diagnostics now raises ValueError when the radius,
   the data profile or the model profile is not a non-empty one-dimensional
   array, as for a profile that was never measured (None); it used to

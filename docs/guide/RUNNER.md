@@ -114,7 +114,10 @@ passed. At that point the diagnostic figures of the earlier fit of the model,
 `corner`, `data_model_residual` and `radial_profile` in any format, are
 removed too, since they were drawn from the posterior that the new fit
 replaces; `diagnostics=True`, `runner.diagnostics()` or `baymorph run` draws
-those of the new fit.
+those of the new fit. A joint fit stopped before its sampling starts keeps
+the `COMPLETE.json` of its earlier fit in the same way, removing it only once
+every check has passed; to fit a changed joint problem anew, write it under a
+new `outputs.analysis_name`.
 
 !!! note "Changing the configuration"
 

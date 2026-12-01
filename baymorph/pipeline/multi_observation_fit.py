@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -212,16 +212,23 @@ def run_multi_observation_fit_from_config(
                 "explicitly."
             )
 
-        if completion_path.exists():
-            completion_path.unlink()
-
-        make_multi_observation_output_tree(raw_config)
-
+    # The earlier completion marker is removed only after the problem, the
+    # signed checkpoint and the backend have been validated, so a refused run
+    # leaves the earlier products byte-identical.
     inference_result = _run_multi_observation_inference(
         fit_config=fit_config,
         model_name=model_name,
         context=context,
         checkpoint_directory=(None if fit_paths is None else fit_paths["dir"]),
+        before_sampling=(
+            None
+            if completion_path is None
+            else partial(
+                _start_multi_observation_fit_output,
+                raw_config,
+                completion_path=completion_path,
+            )
+        ),
     )
 
     inference_result.diagnostics["pre_fit_cross_observation_noise"] = noise_diagnostics
@@ -238,6 +245,28 @@ def run_multi_observation_fit_from_config(
         )
 
     return products
+
+
+def _start_multi_observation_fit_output(
+    config: Mapping[str, Any], *, completion_path: Path
+) -> None:
+    """Remove the completion marker of an earlier joint fit and make the tree.
+
+    Called after every identity and checkpoint check of the joint fit has
+    passed and before the sampler starts.
+    """
+    if completion_path.exists():
+        completion_path.unlink()
+
+    make_multi_observation_output_tree(config)
+
+
+_CHECKPOINT_REFUSAL_ADVICE = (
+    "outputs.overwrite does not remove a sampler checkpoint, and a checkpoint "
+    "is resumed only with the data, priors and sampler settings it was made "
+    "with. To fit anew, write the analysis under a new outputs.analysis_name, "
+    "or delete the checkpoint and its '.target.json' signature."
+)
 
 
 def _write_multi_observation_completion_marker(
@@ -454,8 +483,13 @@ def _run_multi_observation_inference(
     model_name: str,
     context: _MultiObservationBuildContext,
     checkpoint_directory: Path | None = None,
+    before_sampling: Callable[[], None] | None = None,
 ) -> InferenceResult:
-    """Execute the configured inference backend for one joint problem."""
+    """Execute the configured inference backend for one joint problem.
+
+    ``before_sampling`` is called once the signed checkpoint and the backend
+    are validated, and before the sampler starts.
+    """
     sampler_config = fit_config.get("sampler")
 
     if not isinstance(sampler_config, Mapping):
@@ -463,14 +497,28 @@ def _run_multi_observation_inference(
             "Multi-observation fit configuration requires a " "'sampler' mapping."
         )
 
-    runtime_sampler_config = _prepare_multi_observation_sampler_checkpoint(
-        sampler_config,
-        model_name=model_name,
-        context=context,
-        checkpoint_directory=checkpoint_directory,
-    )
+    try:
+        runtime_sampler_config = _prepare_multi_observation_sampler_checkpoint(
+            sampler_config,
+            model_name=model_name,
+            context=context,
+            checkpoint_directory=checkpoint_directory,
+        )
+    except (FileExistsError, RuntimeError) as exc:
+        resume = (
+            "Set fit.sampler.init.resume: true to continue the checkpoint. "
+            if isinstance(exc, FileExistsError)
+            else ""
+        )
+        raise type(exc)(
+            f"{exc}. The joint fit of model {model_name!r} was refused before "
+            f"any of its products changed. {resume}{_CHECKPOINT_REFUSAL_ADVICE}"
+        ) from exc
 
     backend = make_sampler(runtime_sampler_config, problem=context.problem)
+
+    if before_sampling is not None:
+        before_sampling()
 
     return backend.fit(progress_label=(f"multi_observation_{model_name}"))
 
