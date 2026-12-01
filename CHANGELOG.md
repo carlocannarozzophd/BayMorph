@@ -9,47 +9,71 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
+These changes add a fast inference mode, which approximates the posterior in
+minutes without the evidence and flags an approximation that fails its
+checks. They also add `fit.sampler.seed`, one seed for the three nested
+samplers. Many configurations that were accepted and then misread, or that
+failed only after the sampling, are now refused before any work. An
+interrupted run of several models continues, and reloads the models already
+fitted with the same configuration and code. In the fit of one image, the
+posterior summary of a periodic position angle is taken on the branch of its
+posterior. The radial residual panel of the diagnostics is in units of the
+error of each annulus median, and the joint corner plot draws a
+hierarchical or wavelength-coupled parameter as its value in each image.
+The observation advisor's readings of the gain and the saturation level of
+combined images, and of the pixel scale of a celestial WCS, are corrected.
+Some configurations and products of 0.6.0 must be updated: see "Upgrading
+from 0.6.0" below.
+
 ### Added
 
+* A fast inference mode. With `fit.mode: fast`, or `baymorph run --mode
+  fast`, BayMorph approximates the posterior in minutes instead of running a
+  nested sampler. It finds the posterior modes from several starting points,
+  measures their curvature, and reweights draws from that approximation with
+  the exact likelihood, with Pareto-smoothed importance weights. The priors,
+  the likelihood and the parameters are those of the default mode, now
+  called `evidence`, which stays the default. The fast mode computes no
+  Bayesian evidence, so it refuses model comparison, and it is not yet
+  available for joint fits of several observations. Each fast fit is written
+  to `fits/<model>/fast/` and reports whether its approximation is reliable.
+  It is not when its weighted draws are too poor, when the posterior has
+  several modes of non-negligible mass, or when the curvature at a mode
+  could not be measured inside the posterior support. Then `baymorph run`
+  ends with exit status 3, and the evidence mode is the one to run. On a
+  strongly curved posterior its intervals can still come out too narrow
+  without a flag: the Fitting guide lists its limits. Its settings live in
+  `fit.fast`.
+  `fit.fast.draws` must be at least 400: a fast fit whose effective sample
+  size is below 400 is flagged unreliable, and the effective sample size
+  cannot exceed the number of draws, so a configuration with fewer draws is
+  refused before the fit runs.
+* `fit.sampler.seed`, one seed for the three nested samplers, Nautilus,
+  Dynesty and pocoMC. Without it BayMorph draws a seed for each fit. The
+  seed used, whether it was declared or drawn, and whether the fit resumed a
+  checkpoint are written in `fit_summary.json` and `posterior.npz`, so every
+  fit of the evidence mode can be run again with its seed. A seed repeats a
+  Nautilus or Dynesty fit only with the same number of processes, which
+  `processes: auto` takes from the machine, and the number used is written
+  beside the seed, under `sampler.execution.processes`. pocoMC repeats a
+  seeded fit with any number of processes. The guide and the configuration
+  reference say so.
 * `MultiObservationParameterLayout.physical_posterior` turns the weighted
   joint posterior into the weighted posterior of each image's physical
   values. A hierarchical or wavelength-coupled parameter is sampled through
   latent coordinates; each sample is mapped through the same routing the
   likelihood evaluated, and keeps its weight, so the value of that
   parameter in each image can be summarized like any other.
-* A fast inference mode. With `fit.mode: fast`, or `baymorph run --mode
-  fast`, BayMorph approximates the posterior in minutes instead of running
-  a nested sampler. It finds the posterior modes from several starting
-  points, measures their curvature, and reweights draws from that
-  approximation with the exact likelihood, with Pareto-smoothed importance
-  weights. The priors, the likelihood and the parameters are those of the
-  default mode, now called `evidence`, which stays the default. The fast
-  mode computes no Bayesian evidence, so it refuses model comparison, and it
-  is not yet available for joint fits of several observations. Each fast fit
-  is written to `fits/<model>/fast/` and reports whether its approximation
-  is reliable. It is not when its weighted draws are too poor or when the
-  posterior has several modes; then `baymorph run` ends with exit status 3
-  and the evidence mode is the one to run. Its settings live in `fit.fast`.
-* `fit.sampler.seed`, one seed for the three nested samplers, Nautilus,
-  Dynesty and pocoMC. Without it BayMorph draws a seed for each fit. The
-  seed used, whether it was declared or drawn, and whether the fit resumed a
-  checkpoint are written in `fit_summary.json` and `posterior.npz`, so every
-  fit of the evidence mode can be run again with its seed.
+* `baymorph.preparation`, a new preparation of observations, under
+  construction. Neither the runner nor the command line uses it yet.
 
 ### Changed
 
-* The resampling variance factor that the observation advisor takes, and
-  `baymorph config --resampling-variance-factor`, is now described for
-  every combined image: the ratio of the variance of a pixel to the
-  variance that the gain of the detector gives at the same signal, 1 for
-  one exposure that was not resampled or for a sum of exposures, 1/N for
-  the mean of N exposures and about pi/(2N) for their median, times the
-  factor of any resampling. Read as a factor of the resampling alone, it
-  led to declaring 1 for an averaged stack, whose effective gain is then N
-  times too small.
-* The runner guide now says that a joint fit refused by its checkpoint is
-  fitted anew under a new `outputs.analysis_name`, not a new
-  `object.name`.
+* Dynesty's `fit.sampler.init.rstate` is no longer accepted: declare
+  `fit.sampler.seed` instead. Nautilus's `init.seed` and pocoMC's
+  `init.random_state` still work when `fit.sampler.seed` is absent;
+  declaring both is an error. The example configuration declares
+  `fit.sampler.seed`.
 * The Cash and Poisson-Gaussian likelihoods are rejected for every fit
   run from a configuration, as the independent Gaussian already was. Both
   model an image in detector counts, while the prepared image is the
@@ -58,21 +82,6 @@ and the project follows Semantic Versioning in spirit.
 * The help and the error of `baymorph init` now say that `--force`
   replaces the packaged example configurations and tutorial notebooks
   already in the directory, edits included, and keeps every other file.
-* The corner plot of a joint fit draws each hierarchical or
-  wavelength-coupled parameter as its value in each image, named
-  <name>__<image> like an independent parameter, with the weights of the
-  joint posterior, in place of its sampled correlation and latent
-  coordinates, which have no direct physical meaning.
-* The guide and the configuration reference now say that a seed repeats
-  a Nautilus or Dynesty fit only with the same number of processes, which
-  `processes: auto` takes from the machine, and that the number used is
-  written beside the seed, under `sampler.execution.processes`. pocoMC
-  repeats a seeded fit with any number of processes.
-* `fit.fast.draws` must now be at least 400. A fast fit whose effective
-  sample size is below 400 is flagged unreliable, and the effective
-  sample size cannot exceed the number of draws, so fewer draws were
-  accepted although their fit could never be reliable; the configuration
-  is now refused before the fit runs.
 * When the sky correlation of an image is rejected because its kernel is
   not positive definite, the message now says where the spectrum reaches
   its minimum and how strong the correlation beyond the kernel is, and
@@ -87,11 +96,20 @@ and the project follows Semantic Versioning in spirit.
   fractional residual. Medians the logarithmic panel cannot draw, and
   residuals beyond the axis range, are marked with triangles, and the
   legend sits beside the panels.
-* Dynesty's `fit.sampler.init.rstate` is no longer accepted: declare
-  `fit.sampler.seed` instead. Nautilus's `init.seed` and pocoMC's
-  `init.random_state` still work when `fit.sampler.seed` is absent;
-  declaring both is an error. The example configuration declares
-  `fit.sampler.seed`.
+* The corner plot of a joint fit draws each hierarchical or
+  wavelength-coupled parameter as its value in each image, named
+  `<name>__<image>` like an independent parameter, with the weights of the
+  joint posterior, in place of its sampled correlation and latent
+  coordinates, which have no direct physical meaning.
+* The resampling variance factor that the observation advisor takes, and
+  `baymorph config --resampling-variance-factor`, is now described for
+  every combined image: the ratio of the variance of a pixel to the
+  variance that the gain of the detector gives at the same signal, 1 for
+  one exposure that was not resampled or for a sum of exposures, 1/N for
+  the mean of N exposures and about pi/(2N) for their median when N is
+  large, times the factor of any resampling. Read as a factor of the resampling alone, it
+  led to declaring 1 for an averaged stack, whose effective gain is then N
+  times too small.
 * `run_corner_diagnostics`, `run_residual_map_diagnostics` and
   `run_radial_profile_diagnostics` take a `base_dir` keyword, the folder
   against which the configuration of each image is found, for a joint
@@ -104,295 +122,48 @@ and the project follows Semantic Versioning in spirit.
   dropped for its small Laplace mass. That mass comes from the fallback
   covariance, of unknown quality, so a mode could be dropped without the
   flag and the fit reported reliable.
-* The recovery diagnostics of baymorph.validation compare the truth of a
-  periodic parameter on the branch of its estimate, at the representative
-  nearest to it: the bias lies within half a period and the coverage is
-  tested where the interval lies. The adapter of an InferenceResult passes
-  the periods the fit recorded. A true angle near one end of the range,
-  recovered at the other, used to count as a bias of about pi and as not
-  covered.
-* The posterior summary of a periodic position angle, one whose prior is
-  uniform over its period, such as theta of single_sersic, is now taken on
-  the branch of its posterior. A posterior near +/- pi/2 lies on both ends
-  of the range, and its linear quantiles gave a median near 0 with a very
-  wide interval. The circle is now cut opposite the shortest arc that holds
-  99.9 percent of the weight; the median is given in the range of the prior
-  and q16 and q84 on either side of it, with the period and the resultant
-  length. A fit records the range of such parameters with its result, which
-  InferenceResult.summary and median_parameters read. A posterior that does
-  not cross the end of the range keeps its linear quantiles, bit for bit, as
-  does one spread over the period, whose resultant length is below 0.5. A
-  result saved by an earlier version records no periodic parameters, so its
-  summaries stay linear.
-* The noise scale of a clipped sample, truncated_gaussian_sigma, which
-  the preparation uses for the sky scale of the noise model, now stops on a
-  relative tolerance. Its absolute floor of 1e-12 in data units stopped the
-  correction after its first step for images in small units, such as
-  erg/s/cm2/A, so their sky scale was about 0.17 percent low (from 1e-11
-  data units down; 3e-6 low at 1e-8). Values for a scale of 1 or more are
-  unchanged bit for bit; for a scale between 1e-4 and 1 they change by less
-  than 1e-9 relative.
-* The header reader of the observation advisor, open_observation and
-  ObservationMetadata takes the scale of a celestial WCS from a CD matrix
-  only when both of its diagonal terms are present and the matrix is not
-  singular: a header with one CD card used to give a derived scale of 1800
-  arcsec per pixel, since Astropy takes a missing diagonal term as one
-  degree. A PC matrix that carries the scale without CDELT, as the WCS
-  standard allows, now gives it when both of its diagonal terms are given
-  and neither axis keeps one degree per pixel, instead of being refused.
-* The multi-observation validation workspace, which writes the images of
-  the real preparation, now honours a `crval` in the metadata of an
-  observation, the sky position of its reference pixel, as the
-  preparation-free builder does; it used to take the ra and dec of the
-  truth whatever the metadata said.
-* A native sampler option that BayMorph owns, such as Nautilus's `pool`,
-  which `execution.processes` sets, or Dynesty's `print_progress`, is now
-  refused when the configuration is validated and when the backend is
-  built. It used to be refused only when the sampler started, after a fit
-  under `outputs.overwrite: true` had removed the completion marker and the
-  figures of the earlier fit.
-* A validation campaign now writes the failure record of a case whose
-  workspace or saved result could not be written, as it already did for a
-  failed preparation or fit; it used to report the failure without a
-  record.
-* A joint fit whose configuration holds a value its completion marker
-  cannot record, such as a Python object passed as a native sampler option
-  or a NaN, is now refused before any work, as the fit of one image
-  already was. It used to sample, save its products and then stop without
-  a completion marker.
-* A target in RA and Dec, or a working region in arcsec, on an image
-  whose header declares a celestial WCS without its scale, with neither
-  CDi_j nor both CDELT1 and CDELT2, is now refused with a message that
-  says so and names data.pixel_scale, instead of one saying that the
-  header has no celestial WCS.
-* A joint fit run again, for example under `outputs.overwrite: true`, now
-  removes the corner plot and the residual maps and radial profiles of
-  each image of its earlier fit, in any figure format, together with its
-  completion marker, once every check of the new fit has passed, as the
-  fit of one image already did. A joint fit refused by its checks keeps
-  them as they were.
-* A core-Sérsic model with an inner cusp, rendered under an empirical PSF
-  with its centre on or next to a pixel centre, no longer gains a spurious
-  flux in that pixel, which reached 0.1 percent of the total within the
-  default priors: the outer samples of the cusp are taken at an elliptical
-  radius of at least 0.01 cell, so the rendering is continuous in the
-  centre and renders as at any neighbouring centre.
-* A core-Sérsic profile whose break radius is far larger than its
-  effective radius, with small n and alpha, no longer renders as an empty
-  image under an analytic PSF: the cells about its centre are split down
-  to the scale of its spike, and a cusp too steep to converge there
-  raises an error instead of losing the light.
-* ObservationAdvisor, and so baymorph config --advise, now refuses a
-  target given in pixels outside the image when it is created, with the
-  rule and the message of the configuration maker. It used to accept it,
-  inspect the image about it and announce the preparation before the
-  configuration maker stopped it.
-* The observation advisor no longer multiplies by the exposure time the
-  equivalent gain that SWarp writes for a coadd in ADU per second. SWarp
-  computes that gain after scaling and stacking the inputs, so it is
-  already in electrons per unit of the coadd; with a summed EXPTIME of
-  3600 s and GAIN 7200, the proposed gain was 3600 times too large and
-  the source variance as many times too small.
-* In the preparation-free SBC of two observations, a drawn centre now
-  moves the source on the detector. The world coordinates of every image
-  used to follow the drawn ra and dec, so the source sat on the same pixel
-  in every case and the sub-pixel phase, the offset from the image centre
-  and the registration of the two images were never varied. The sky
-  position of the reference pixel is now the ra and dec of the reference
-  truth, which must lie inside the prior of the centre.
-* The repeated-noise campaign through the image preparation,
-  MultiObservationNoiseCampaign, now builds for each observation the
-  calibration of the sky correlation and its nearest-neighbour
-  factorization, as baymorph run does, after the preparation and before
-  the fit. Every case used to fail before sampling, because the
-  likelihood of a configuration fit needs both.
-* A validation campaign whose cases all failed now raises an error caused
-  by the first failure, instead of returning an empty list. A run with at
-  least one completed case returns the completed cases as before.
-* The SBC driver script, scripts/run_multi_observation_sbc_case.py, now
-  passes its --pool value as fit.sampler.execution.processes. It used to
-  put it under the pocoMC init options, which BayMorph refuses, so the
-  default command stopped before sampling, and --pool 1 still ran ten
-  processes.
-* A Cash likelihood on non-integer data was recorded as completely
-  normalized, although its continuous extension is not a normalized
-  density; it is now recorded as incomplete.
-* After a request to a calibration service fails, the outcome now says
-  what asks again: a new ObservationAdvisor, or the command run again,
-  since an advisor asks once for an image and its calibration. It used to
-  say "propose again online", which the same advisor never does: proposing
-  again returned the stored failure without sending a request. When the
-  service is asked is unchanged.
-* The header reader of the observation advisor, open_observation and
-  ObservationMetadata now reads a keyword that the header writes more than
-  once with different values as conflicting, as the reader of the new
-  preparation already does, and its note lists the values. It used to take
-  the first card as usable without a note, so with two GAIN cards of 2 and
-  40 the advisor proposed an effective gain of 2. Repeated cards with the
-  same value, and repeated HISTORY or COMMENT cards, are read as before.
-* The semi-analytic integral of a Sersic profile over a pixel, which the
-  hybrid renderer uses for the pixels about the centre, now resolves the
-  narrow layer of its angular integrand when the centre lies within 1e-3
-  pixel of the line of a pixel edge without lying on it. The quadrature
-  used to leave that layer unresolved, often without a warning: the pixels
-  on either side of the edge were off by up to about 1e-5 of their value,
-  in opposite directions, as when a fit with an empirical PSF put the
-  centre less than 1e-5 of a fine cell away from one of its edges. The
-  angular intervals of those pixels are now split at points graded toward
-  their ends, at three to five times the former cost of such a render;
-  every other pixel is computed exactly as before.
-* ObservationAdvisor.propose_config now checks the priors of x0 and y0 in
-  pixels of the cutout, the frame in which the fit reads them, as the fit
-  does before it writes anything. A window declared without relative_to
-  through model_priors used to be checked in pixels of the whole image, so
-  for a cutout that does not start at pixel (0, 0) the advisor wrote a
-  window that the fit then refused, and refused the window that the fit
-  would accept. The fixed inputs of a proposal now record the origin of
-  the cutout.
-* The header reader of the observation advisor, open_observation and
-  ObservationMetadata no longer builds a celestial WCS that the header
-  declares without its scale, with neither CDi_j nor both CDELT1 and
-  CDELT2, as the reader of the new preparation already does: the pixel
-  scale is ambiguous, with a note asking for data.pixel_scale, and a target
-  cannot be given in RA and Dec. Such a header used to give a derived scale
-  of 3600 arcsec per pixel, the one degree of the WCS standard, which the
-  advisor printed, wrote to data.pixel_scale and used to convert a working
-  region in arcsec.
-* The multi-observation validation workspace and the preparation-free
-  builder refuse a truth that lies outside the priors of the recovery
-  contract, naming the parameter, its value and the bounds, before any
-  file is written; such a case used to be built and fitted.
-* The multi-observation validation workspace gives each observation
-  without a seed of its own a distinct seed, the truth's `random_seed`
-  plus its position, so the observations no longer share one noise
-  realization; a case with a missing or repeated seed is refused.
-* `with_validation_seed` now seeds the fast backend through its own
-  `seed` entry, refuses a seed already in its configuration, and adds
-  no `init` section, which the fast backend refuses.
-* The model screening no longer measures its background, noise and
-  features on pixels without data: areas of exact zeros of a
-  floating-point image, such as the empty corners of a drizzled or
-  rotated image, are excluded as in the preparation.
-* `make_config_from_fits` and `baymorph config --target-x --target-y`
-  refuse a target position outside the image, with the size of the
-  image; such a position was written, and the preparation then took
-  the detected source nearest to it.
-* `make_multi_observation_config` refuses, before writing any file, an
-  observation whose YAML file would be the joint YAML (an observation
-  named `joint`, or a `joint_output_path` equal to the file of an
-  observation); the joint file used to replace that configuration.
-* `make_config_from_fits` and `make_multi_observation_config` accept
-  prior bounds computed with NumPy and write them as plain numbers;
-  they used to fail while writing and leave an empty file in place of
-  an existing configuration.
-* The configuration maker now writes each YAML file in one step, after
-  serializing all of them, so a failed call leaves earlier files as
-  they were and writes no partial set of joint configurations.
-* A joint fit refused by its sampler checkpoint or its sampler settings
-  now leaves the products of the earlier joint fit unchanged: its
-  COMPLETE.json is removed only once every check has passed, just before
-  the sampling, and the refusal says how to fit anew, under a new
-  outputs.analysis_name.
-* plot_radial_profile_diagnostics now raises ValueError when the radius,
-  the data profile or the model profile is not a non-empty one-dimensional
-  array, as for a profile that was never measured (None); it used to
-  return an empty two-panel figure without error.
-* The target selector now tells a user without Plotly, ipywidgets or
-  anywidget to install baymorph[interactive]; it named baymorph[notebooks],
-  an extra that does not exist, so following the advice installed nothing.
-* The corner plot of a simulated fit marks the true position angle on the
-  period of its declared prior, where the posterior of a correct recovery
-  lies, for every parameter the model declares periodic. A truth recorded
-  before the simulator reduced the angle, or a prior declared on another
-  period such as [0, pi), used to put the marker half a turn away.
-* corner_plot(write_medians=True) now keeps the title it is given. It used
-  to print the median and interval of the last parameter in its place, and
-  as a figure title when none was given.
-* A truth value outside the posterior samples no longer widens the
-  two-dimensional panels of corner_plot: every panel keeps the limits set
-  by the samples, as the diagonal panels already did and as documented, so
-  each marginal lines up with the contours below it.
-* When Nautilus or pocoMC cannot be imported, the error now names the
-  package to install, `nautilus-sampler` or `pocomc`, both dependencies
-  of BayMorph. It named `baymorph[nautilus]` and `baymorph[pocomc]`,
-  extras that do not exist, so pip installed nothing.
-* `normalized_psf_kernel`, and so `PSFEffect` and `ConvolvedModel` at
-  construction, and the placement of a point source now refuse a PSF
-  kernel with an even side, as the convolution already did. A point
-  source could still be drawn with such a kernel, centred on another
-  pixel than the extended components convolved with the same PSF.
-* `PosteriorSamples` accepted a sample that is NaN or infinite, which then
-  reached the posterior summaries and the equal-weight samples. It is now
-  refused, with the names of the parameters that hold one.
-* `TimedInferenceProblem` now reports the cyclic coordinates of the
-  problem it wraps. It reported none, so a fast fit timed through it
-  searched a position angle at the cut of its period as two modes, unlike
-  the same fit run by the pipeline.
-* The pocoMC backend kept only the particles that survive pocoMC's
-  default trimming of small importance weights, which cuts the posterior
-  at a likelihood contour and drops part of its tails. Every weighted
-  particle is now kept, as with Nautilus and Dynesty.
-* A run of several models interrupted after its first model could not
-  continue: running it again stopped with `FileExistsError` at the finished
-  model, so the models after it were never fitted, although the tutorial
-  and the runner guide say that an interrupted analysis continues. `fit()`
-  now reloads the finished fit of a model whose `COMPLETE.json` records the
-  same configuration and the same BayMorph source and library versions,
-  says so, and goes on with the models not yet fitted; a rerun of a
-  finished analysis reloads its results. A finished fit made with another
-  configuration or code, or recorded by an earlier BayMorph, is still
-  refused.
-* A multi-observation validation campaign resumed in the same root took
-  any saved result as a completed case, whatever campaign, truth, noise,
-  sampler or code had made it, and an empty or truncated result stopped
-  the whole run. Each case result now records the identity of its case:
-  its truth with the observation setup and noise seeds, the sampler
-  settings, and the BayMorph source and library versions. Only the same
-  case of the same campaign reuses it; any other result is refused, with a
-  new root as the remedy, and one that cannot be read counts as a failed
-  case. The driver of the simulation-based calibration checks the same. The
-  identity is computed before the fit, so a case whose settings cannot be
-  recorded stops before sampling.
-* InferenceResult.save writes the archive to a temporary file and renames
-  it, so an interrupted save leaves the earlier file or none, never a
-  truncated archive.
-* The observation advisor proposed the gain of the detector as the
-  effective gain of images that combine several exposures: a stack whose
-  `NCOMBINE` is above 1, an HST image drizzled to counts, and any image in
-  ADU per second. It now reads `NCOMBINE` in every header and the drizzle
-  kernel `D001KERN` of HST images, and for such images, as already for
-  images in electrons per second, proposes the gain of the detector only
-  with a declared resampling variance factor. When no keyword records a
-  combination, its note says so, instead of stating that the header
-  records none.
-* The header reader of the observation advisor, `baymorph config` and the
-  metadata of every observation takes `SATURATE` or `SATLEVEL` as a level in
-  the units of the image only when the image is in counts: ADU, DN, counts or
-  electrons. For an image in counts per second, in a calibrated unit or of
-  unknown unit, the level is now ambiguous, as in the reader of the new
-  preparation, so the advisor no longer sets the ceiling on the peak of the
-  PSF stars to half of it and warns that the default ceiling is unchecked.
-  The saturation level of the single exposures, kept in the header of a
-  coadd normalized to one second, used to give a ceiling hundreds of times
-  above the real saturation, recorded as coming from the header.
-* integrate_adaptively, and so the Sersic 'adaptive' validation renderer,
-  now flags a value that is not converged to the requested tolerance: when
-  cells reach max_depth above their local tolerance and the summed error
-  indicator exceeds atol + rtol * |value|, the result has converged = False
-  and a RuntimeWarning is issued. The value itself is unchanged; it used to
-  be returned without any sign, for example 2e-4 off for a central n = 6
-  pixel at the default rtol of 1e-6. The result also reports
-  unconverged_cells, the number of cells stopped by the depth limit.
-* RealFitProducts.radial_profile() now raises ValueError, naming
-  runner.radial_profile() and runner.diagnostics(), when the radii and the
-  data and model profiles were never measured, as for products loaded with
-  load_real_fit_products; it used to return an empty two-panel figure
-  without error.
-* InferenceResult.save now returns the path of the archive it wrote. For a
-  path whose name does not end in .npz, NumPy appends the suffix, and save
-  used to return the path as given, which pointed to no file; it now writes
-  and returns the name with .npz appended. Paths ending in .npz, as the
-  pipeline uses, are unchanged.
+* An unknown top-level section, or an unknown entry of `object`,
+  `outputs`, `data.cutout`, `preparation` and its subsections, `psf`,
+  `psf.gaussian`, `psf.empirical` or `fit.comparison`, is now rejected with
+  the accepted names. Before, a misspelt key such as
+  `preparation.detection.nsigma` was ignored and its default used.
+  `outputs.overwrite` accepts only `true` or `false`: a quoted `"false"`
+  used to turn the overwrite on.
+* `fit.comparison.enabled` must be `true` or `false`: a value such as `1` or
+  a quoted `"true"` used to pass the checks of an enabled comparison, which
+  tested for `true`, and still start the comparison after the fits, so a
+  fast fit of two models ended with an error after both fits were saved. It
+  is now refused at validation, and the run and the runner test the flag in
+  the same way.
+* `object.name` must be one directory name: an empty name, `.`, `..`, or a
+  name with `/` or `\`, such as an absolute path, is rejected at validation,
+  before any directory is made, and so is such a name given to `baymorph
+  config --object-name`. The products of a target are written to
+  `outputs.root/object.name`, and these names used to put them into the root
+  itself, its parent, deeper inside it or anywhere on disk.
+* `fit.models` is now validated before any work: an empty list, a model name
+  written outside a list, an unknown model or a model named twice is
+  rejected, with the available models. An empty list used to report a
+  completed fit and completed diagnostics without fitting anything, a single
+  name outside a list was read one character at a time, and a repeated model
+  stopped on the completion marker of its own first fit.
+* A prior under `fit.background.priors` that the background model does not
+  read, such as a misspelt `background_level`, `sky`, or a gradient prior
+  with the `constant` model, was accepted and had no effect: the fit kept
+  the default prior of `background_level`, or fitted no gradient. It is now
+  refused with the parameters of the model; a gradient prior equal to the
+  default, which every resolved configuration carries, is still accepted.
+  An unknown entry of `fit.background`, such as `prior`, is refused too, and
+  so is a `fit.background` or `fit.background.priors` that is not a mapping.
+* In a joint fit, a background prior declared in an image's own
+  configuration, under `fit.background.priors`, was ignored without a word:
+  the joint fit reads its background priors from
+  `fit.multi_observation.parameters`. Such a prior is now refused, unless it
+  equals the default that every resolved configuration carries.
+* A joint configuration without an `outputs` section is refused before
+  any image is prepared. Before, `baymorph run` prepared the images and ran
+  the whole joint sampling, then saved nothing. Fitting in memory only
+  needs `require_outputs=False` in `run_multi_observation_fit_from_config`.
 * The validated rendering domains of bulge_broken_disk, bulge_disk_bar,
   bulge_disk_ring and bulge_disk_spiral now include the domain of their
   Sersic bulge (re_bulge at least 1 px, n_bulge at most 6) and, for the bar
@@ -401,88 +172,19 @@ and the project follows Semantic Versioning in spirit.
   boxy_sersic and core_sersic. The default priors and the packaged
   configuration still validate. The table of validated domains in the
   configuration reference lists them too.
-* The truth of a synthetic observation (make_observation,
-  make_observation_from_config, and so truth.json and the corner plot of a
-  simulation) now records theta reduced onto [-pi/2, pi/2), the period of
-  the profile and the support of the default prior. A theta_deg of 120 used
-  to be recorded as 2.094 rad, pi away from a correct recovery at -1.047
-  rad; the image is unchanged, and an angle already inside the interval is
-  recorded bit for bit as before.
-* convolve_with_psf (and so PSFEffect.apply) and ConvolvedModel now refuse a
-  PSF kernel with an even side, which has no central pixel. The convolution
-  centred such a kernel on pixel (K - 1) // 2 while the extended domain and
-  the point-source placement used K // 2, so an even kernel passed through a
-  custom PSF object or an EmpiricalPSF without sub-pixel kernels shifted the
-  extended components by one pixel in x and y, silently. Kernels from a
-  configuration were already odd.
-* mahalanobis_distance_squared (and InferenceResult.mahalanobis_distance)
-  now tests singularity on the posterior correlation matrix and solves in
-  standardized coordinates, so the result and the test no longer depend on
-  parameter units; a posterior whose standard deviations differ by more than
-  about 1e8 (for example a flux in image units beside an axis ratio) was
-  refused as singular. A parameter whose posterior spread is not resolved by
-  floating-point precision is still refused as fixed. weighted_quantile, and
-  so posterior_summary, now refuses non-finite values, non-finite weights
-  and a total weight that overflows; a NaN sample used to come back as
-  finite, wrong quantiles. Valid quantiles are unchanged bit for bit.
-* truncated_gaussian_sigma (the corrected_std scale of
-  estimate_background_constant) now raises ValueError, as documented, when
-  its fixed-point iteration does not converge, and when the clipped sample
-  is too wide for any truncated Gaussian (standard deviation at or above
-  threshold / sqrt(3)); it used to return the last unconverged iterate, 4 to
-  70 per cent too small for clips of 1.5 sigma or less. The iteration budget
-  grows from 100 to 1000 steps, so truncations down to about 0.45 sigma now
-  converge; every case that converged before returns the same value.
-* make_constant_noise_map now raises ValueError for a NaN or infinite sigma,
-  as its docstring requires a finite, strictly positive scale; it used to
-  return a map of NaN or inf.
-* connected_source_mask and star_halo_mask now raise ValueError when the
-  seed is not finite or its nearest pixel lies outside the image. A seed
-  left of or below the image used to read the segmentation label through a
-  wrapped index and mask (or, with operation unmask, re-admit) a source on
-  the opposite side of the window; a seed beyond the other edges failed with
-  a bare IndexError.
-* estimate_background_constant and estimate_noise now accept only a boolean
-  mask of the image shape and raise TypeError otherwise. An integer 0/1
-  mask, as read from a FITS file, was read as row indices and silently
-  selected two rows instead of the unmasked pixels; the detrended branch
-  used to convert any mask to boolean and now applies the same check.
-* When `outputs.overwrite: true` rebuilds a preparation that differs from
-  the earlier one, the fit now stops before writing anything with a message
-  that names the stale sky-correlation calibration and its nearest-neighbour
-  factorizations and says what to do: write the analysis under a new
-  `object.name`, or delete both to build them from the new preparation.
-  These products are immutable and are not rebuilt; the fit used to stop
-  with a bare mismatch message. A rebuilt preparation that is the same keeps
-  them as before.
-* The simulation workflow now checks `simulation.psf` and
-  `outputs.overwrite` before it generates or writes anything. A PSF type
-  other than `gaussian` used to be simulated as a Gaussian, and the error
-  came only after the image and a truth naming the other PSF were on disk;
-  it is now refused first, and so are a `fwhm` that is not a positive number
-  and an even kernel `size`. With `outputs.overwrite: false` the simulation
-  stops before writing when its image, PSF, truth or the
-  `config_resolved.yaml` of the run exists already: a second realization
-  under the same object name used to replace the truth and the resolved
-  configuration of the first. The truth is now written last, and the earlier
-  truth is removed first under `outputs.overwrite: true`, so a run stopped
-  on the way leaves no truth beside an image it does not describe. A leading
-  `~` of `data.image_path` no longer makes a folder named `~` in the working
-  directory.
-* When a model is fitted again, for example under `outputs.overwrite: true`,
-  the corner plot, the residual maps and the radial profile of its earlier
-  fit are now removed, in any figure format, together with its completion
-  marker, once every check of the new fit has passed. They used to stay
-  beside the new posterior and its completion marker whenever the
-  diagnostics were not drawn again, as with `runner.run()`, `baymorph run
-  --no-diagnostics`, a disabled figure or a changed `diagnostics.format`. A
-  fit refused by its checks keeps them as they were.
-* `baymorph config` no longer replaces an existing YAML file: the file is
-  meant to be edited by hand, for example to declare the effective gain, and
-  repeating the command used to overwrite those edits silently. It now stops
-  with status 1, leaves the file as it is and asks to remove it or to choose
-  another path with `--output`. `--overwrite`, which only writes
-  `outputs.overwrite: true`, does not change this.
+* A native sampler option that BayMorph owns, such as Nautilus's `pool`,
+  which `execution.processes` sets, or Dynesty's `print_progress`, is now
+  refused when the configuration is validated and when the backend is
+  built. It used to be refused only when the sampler started, after a fit
+  under `outputs.overwrite: true` had removed the completion marker and the
+  figures of the earlier fit.
+* A configuration that a fit cannot record in its completion marker is now
+  refused before sampling. An unquoted date, a set, `.inf`, `.nan` or a
+  non-string key is rejected with its key path before any work. A Python
+  object passed as a native sampler option is refused before the sampling of
+  one image, and before any work of a joint fit, which also refuses a NaN.
+  Before, the fit sampled to the end and then failed to write its completion
+  marker, and a joint fit had saved its products first.
 * `data.target_position` written as a list `[x, y]`, or as `center` in
   another case such as `Center`, is now resolved to `{x, y}` and `center`,
   the forms that the preparation and the fit read. The image opener accepted
@@ -503,93 +205,353 @@ and the project follows Semantic Versioning in spirit.
   the FITS files went to the real home, and a curated mask under `~` was not
   found. `baymorph config --outputs-root` expands it too, as `--advise`
   already did.
-* `object.name` must be one directory name: an empty name, `.`, `..`, or a
-  name with `/` or `\`, such as an absolute path, is rejected at validation,
-  before any directory is made, and so is such a name given to `baymorph
-  config --object-name`. The products of a target are written to
-  `outputs.root/object.name`, and these names used to put them into the root
-  itself, its parent, deeper inside it or anywhere on disk.
-* `fit.models` is now validated before any work: an empty list, a model name
-  written outside a list, an unknown model or a model named twice is
-  rejected, with the available models. An empty list used to report a
-  completed fit and completed diagnostics without fitting anything, a single
-  name outside a list was read one character at a time, and a repeated model
-  stopped on the completion marker of its own first fit.
-* `fit.comparison.enabled` must be `true` or `false`: a value such as `1` or
-  a quoted `"true"` used to pass the checks of an enabled comparison, which
-  tested for `true`, and still start the comparison after the fits, so a
-  fast fit of two models ended with an error after both fits were saved. It
-  is now refused at validation, and the run and the runner test the flag in
-  the same way.
-* A fast fit no longer stops with an empty error when the finite
-  differences of the curvature at a mode leave the posterior support twice,
-  as on a posterior piled against a prior bound or a hard limit: the mode
-  keeps a fallback covariance, and the fit is written with the flag
-  `hessian_outside_support`, which makes it unreliable.
-* A point source under a Gaussian PSF is now the Gaussian centred at its
-  position and evaluated at the pixel centres, the convention with which
-  the extended components are convolved. Before, it was placed by a spline
-  shift of the kernel, which failed at some sub-pixel positions for a FWHM
-  of 1.6-1.7 px and was off by up to a few per cent of the peak elsewhere.
-* A joint fit in the `detector` frame now stops, before sampling and
-  before writing anything, when the centre the preparation measured in a
-  cutout lies outside the priors of `x0` or `y0`, which are pixels of the
-  cutout. Before, priors written in whole-image pixels confined the model
-  far from the galaxy, and the fit converged on its wings or on the sky
-  without a warning.
-* In a joint fit, a background prior declared in an image's own
-  configuration, under `fit.background.priors`, was ignored without a word:
-  the joint fit reads its background priors from
-  `fit.multi_observation.parameters`. Such a prior is now refused, unless it
-  equals the default that every resolved configuration carries.
-* A joint configuration without an `outputs` section is refused before
-  any image is prepared. Before, `baymorph run` prepared the images and ran
-  the whole joint sampling, then saved nothing. Fitting in memory only
-  needs `require_outputs=False` in `run_multi_observation_fit_from_config`.
+* `baymorph config` no longer replaces an existing YAML file: the file is
+  meant to be edited by hand, for example to declare the effective gain, and
+  repeating the command used to overwrite those edits silently. It now stops
+  with status 1, leaves the file as it is and asks to remove it or to choose
+  another path with `--output`. `--overwrite`, which only writes
+  `outputs.overwrite: true`, does not change this.
+* `make_config_from_fits` and `baymorph config --target-x --target-y`
+  refuse a target position outside the image, with the size of the
+  image; such a position was written, and the preparation then took
+  the detected source nearest to it.
+* `make_multi_observation_config` refuses, before writing any file, an
+  observation whose YAML file would be the joint YAML (an observation
+  named `joint`, or a `joint_output_path` equal to the file of an
+  observation); the joint file used to replace that configuration.
+* `make_config_from_fits` and `make_multi_observation_config` accept
+  prior bounds computed with NumPy and write them as plain numbers;
+  they used to fail while writing and leave an empty file in place of
+  an existing configuration.
+* The configuration maker now writes each YAML file in one step, after
+  serializing all of them, so a failed call leaves earlier files as
+  they were and writes no partial set of joint configurations.
+* The simulation workflow now checks `simulation.psf` and
+  `outputs.overwrite` before it generates or writes anything. A PSF type
+  other than `gaussian` used to be simulated as a Gaussian, and the error
+  came only after the image and a truth naming the other PSF were on disk;
+  it is now refused first, and so are a `fwhm` that is not a positive number
+  and an even kernel `size`. With `outputs.overwrite: false` the simulation
+  stops before writing when its image, PSF, truth or the
+  `config_resolved.yaml` of the run exists already: a second realization
+  under the same object name used to replace the truth and the resolved
+  configuration of the first. The truth is now written last, and the earlier
+  truth is removed first under `outputs.overwrite: true`, so a run stopped
+  on the way leaves no truth beside an image it does not describe. A leading
+  `~` of `data.image_path` no longer makes a folder named `~` in the working
+  directory.
+* `BayMorphRunner.diagnostics()` of a joint analysis, and so `baymorph run`
+  with diagnostics, now finds the configuration of each image beside the
+  joint file from any working directory; before, it looked in the working
+  directory and stopped when the file was not there.
+* A run of several models interrupted after its first model could not
+  continue: running it again stopped with `FileExistsError` at the finished
+  model, so the models after it were never fitted, although the tutorial
+  and the runner guide say that an interrupted analysis continues. `fit()`
+  now reloads the finished fit of a model whose `COMPLETE.json` records the
+  same configuration and the same BayMorph source and library versions,
+  says so, and goes on with the models not yet fitted; a rerun of a
+  finished analysis reloads its results. A finished fit made with another
+  configuration or code, or recorded by an earlier BayMorph, is still
+  refused.
+* A fit refused by its priors, its inputs or its sampler checkpoint now
+  leaves the earlier products of the model unchanged: `COMPLETE.json` and
+  `config_resolved.yaml` are replaced only after every check has passed, and
+  the refusal says how to fit anew. A joint fit refused by its sampler
+  checkpoint or its sampler settings likewise leaves the products of the
+  earlier joint fit unchanged: its `COMPLETE.json` is removed only once
+  every check has passed, just before the sampling, and the refusal says how
+  to fit anew, under a new `outputs.analysis_name`. The runner guide now
+  says the same: a joint fit refused by its checkpoint is fitted anew under
+  a new `outputs.analysis_name`, not a new `object.name`.
+* When `outputs.overwrite: true` rebuilds a preparation that differs from
+  the earlier one, the fit now stops before writing anything with a message
+  that names the stale sky-correlation calibration and its nearest-neighbour
+  factorizations and says what to do: write the analysis under a new
+  `object.name`, or delete both to build them from the new preparation.
+  These products are immutable and are not rebuilt; the fit used to stop
+  with a bare mismatch message. A rebuilt preparation that is the same keeps
+  them as before.
 * The checkpoint signature of a joint fit now covers the physical prior of
   each hierarchical or wavelength-coupled parameter, its correlation prior
   and the wavelength of each image. Before, a joint fit interrupted and run
   again with another physical prior, or with a corrected wavelength,
   resumed the old checkpoint and mixed two different models in one
   posterior and one evidence.
-* The sky plateau of an image in small physical units, for example
-  erg/s/cm²/Å per pixel, is no longer found at radius 0.
+* A joint fit in the `detector` frame now stops, before sampling and
+  before writing anything, when the centre the preparation measured in a
+  cutout lies outside the priors of `x0` or `y0`, which are pixels of the
+  cutout. Before, priors written in whole-image pixels confined the model
+  far from the galaxy, and the fit converged on its wings or on the sky
+  without a warning.
+* In the fit of one image, the posterior summary of a periodic position
+  angle, one whose prior is uniform over its period in `single_sersic`,
+  `double_sersic`, `sersic_point_source` or `bulge_disk`, the four models
+  that declare that period, is now taken on the branch of its posterior. A
+  posterior near +/- pi/2 lies on both ends
+  of the range, and its linear quantiles gave a median near 0 with a very
+  wide interval. The circle is now cut opposite the shortest arc that holds
+  99.9 percent of the weight; the median is given in the range of the prior
+  and q16 and q84 on either side of it, with the period and the resultant
+  length. A fit records the range of such parameters with its result, which
+  InferenceResult.summary and median_parameters read. A posterior that does
+  not cross the end of the range keeps its linear quantiles, bit for bit, as
+  does one spread over the period, whose resultant length is below 0.5. A
+  result saved by an earlier version records no periodic parameters, so its
+  summaries stay linear.
+* A fast fit no longer stops with an empty error when the finite
+  differences of the curvature at a mode leave the posterior support twice,
+  as on a posterior piled against a prior bound or a hard limit: the mode
+  keeps a fallback covariance, and the fit is written with the flag
+  `hessian_outside_support`, which makes it unreliable.
 * A Dynesty fit stopped by `maxiter`, `maxcall`, `logl_max` or, in
   dynamic mode, `maxbatch` before reaching its convergence target now stops
   with an error and saves no result, as a Nautilus fit already did.
-* The radial-profile figure no longer hides annuli whose median is zero
-  or negative, which made the outskirts of a correct fit look brighter than
-  the model.
+* The pocoMC backend kept only the particles that survive pocoMC's
+  default trimming of small importance weights, which cuts the posterior
+  at a likelihood contour and drops part of its tails. Every weighted
+  particle is now kept, as with Nautilus and Dynesty.
 * The prior-boundary check now flags a posterior that presses against a
   bound of its prior however wide it is; before, only posteriors narrower
   than about 8 % of the prior range were flagged. It reads bounds written in
   YAML as `5e3` as numbers instead of skipping the parameter, lists every
   parameter it cannot check with the reason, and leaves out position angles
   whose prior covers their whole period.
-* A fit refused by its priors, its inputs or its sampler checkpoint now
-  leaves the earlier products of the model unchanged: `COMPLETE.json` and
-  `config_resolved.yaml` are replaced only after every check has passed, and
-  the refusal says how to fit anew. A configuration a fit cannot record,
-  such as a Python object passed as a native sampler option, is refused
-  before sampling instead of after it.
-* An unknown top-level section, or an unknown entry of `object`,
-  `outputs`, `data.cutout`, `preparation` and its subsections, `psf`,
-  `psf.gaussian`, `psf.empirical` or `fit.comparison`, is now rejected with
-  the accepted names. Before, a misspelt key such as
-  `preparation.detection.nsigma` was ignored and its default used.
-  `outputs.overwrite` accepts only `true` or `false`: a quoted `"false"`
-  used to turn the overwrite on.
-* A configuration holding an unquoted date, a set, `.inf`, `.nan` or a
-  non-string key is rejected with its key path before any work. Before, the
-  fit sampled to the end and then failed to write its completion marker.
-* A prior under `fit.background.priors` that the background model does not
-  read, such as a misspelt `background_level`, `sky`, or a gradient prior
-  with the `constant` model, was accepted and had no effect: the fit kept
-  the default prior of `background_level`, or fitted no gradient. It is now
-  refused with the parameters of the model; a gradient prior equal to the
-  default, which every resolved configuration carries, is still accepted.
-  An unknown entry of `fit.background`, such as `prior`, is refused too, and
-  so is a `fit.background` or `fit.background.priors` that is not a mapping.
+* When Nautilus or pocoMC cannot be imported, the error now names the
+  package to install, `nautilus-sampler` or `pocomc`, both dependencies
+  of BayMorph. It named `baymorph[nautilus]` and `baymorph[pocomc]`,
+  extras that do not exist, so pip installed nothing.
+* BayMorph depends on scikit-image, which Photutils 3.0, the newest
+  Photutils for Python 3.11, needs to deblend sources. Before, on Python
+  3.11 without scikit-image, the preparation of an image stopped with an
+  error as soon as the detection had to split blended sources.
+* `truncated_gaussian_sigma`, the noise scale of a clipped sample (the
+  `corrected_std` scale of `estimate_background_constant`), which the
+  preparation uses for the sky scale of the noise model, now stops on a
+  relative tolerance. Its absolute floor of 1e-12 in data units stopped the
+  correction after its first step for images in small units, such as
+  erg/s/cm2/A, so their sky scale was about 0.17 percent low (from 1e-11
+  data units down; 3e-6 low at 1e-8). It now also raises `ValueError`, as
+  documented, when its fixed-point iteration does not converge, and when the
+  clipped sample is too wide for any truncated Gaussian (standard deviation
+  at or above threshold / sqrt(3)). It used to return the last unconverged
+  iterate, 4 to 70 percent too small for clips of 1.5 sigma or less. The
+  iteration budget grows from 100 to 1000 steps, so truncations down to
+  about 0.45 sigma now converge. A case that converged before returns the
+  same value, bit for bit, for a scale of 1 or more, and a value that
+  changes by less than 1e-9 relative for a scale between 1e-4 and 1.
+* The sky plateau of an image in small physical units, for example
+  erg/s/cm²/Å per pixel, is no longer found at radius 0.
+* A point source under a Gaussian PSF is now the Gaussian centred at its
+  position and evaluated at the pixel centres, the convention with which
+  the extended components are convolved. Before, it was placed by a spline
+  shift of the kernel, which failed at some sub-pixel positions for a FWHM
+  of 1.6-1.7 px and was off by up to a few percent of the peak elsewhere.
+* A core-Sérsic model with an inner cusp, rendered under an empirical PSF
+  with its centre on or next to a pixel centre, no longer gains a spurious
+  flux in that pixel, which reached 0.1 percent of the total within the
+  default priors: the outer samples of the cusp are taken at an elliptical
+  radius of at least 0.01 cell, so the rendering is continuous in the
+  centre and renders as at any neighbouring centre.
+* A core-Sérsic profile whose break radius is far larger than its
+  effective radius, with small n and alpha, no longer renders as an empty
+  image under an analytic PSF: the cells about its centre are split down
+  to the scale of its spike, and a cusp too steep to converge there
+  raises an error instead of losing the light.
+* The semi-analytic integral of a Sersic profile over a pixel, which the
+  hybrid renderer uses for the pixels about the centre, now resolves the
+  narrow layer of its angular integrand when the centre lies within 1e-3
+  pixel of the line of a pixel edge without lying on it. The quadrature
+  used to leave that layer unresolved, often without a warning: the pixels
+  on either side of the edge were off by up to about 1e-5 of their value,
+  in opposite directions, as when a fit with an empirical PSF put the
+  centre less than 1e-5 of a fine cell away from one of its edges. The
+  angular intervals of those pixels are now split at points graded toward
+  their ends, at three to five times the former cost of such a render;
+  every other pixel is computed exactly as before.
+* The truth of a synthetic observation (make_observation,
+  make_observation_from_config, and so truth.json and the corner plot of a
+  simulation) now records theta reduced onto [-pi/2, pi/2), the period of
+  the profile and the support of the default prior. A theta_deg of 120 used
+  to be recorded as 2.094 rad, pi away from a correct recovery at -1.047
+  rad; the image is unchanged, and an angle already inside the interval is
+  recorded bit for bit as before.
+* When a model is fitted again, for example under `outputs.overwrite: true`,
+  the corner plot, the residual maps and the radial profile of its earlier
+  fit, and for a joint fit the residual maps and radial profiles of each
+  image, are now removed, in any figure format, together with its completion
+  marker, once every check of the new fit has passed. They used to stay
+  beside the new posterior and its completion marker whenever the
+  diagnostics were not drawn again, as with `runner.run()`, `baymorph run
+  --no-diagnostics`, a disabled figure or a changed `diagnostics.format`. A
+  fit refused by its checks, single or joint, keeps them as they were.
+* The radial-profile figure no longer hides annuli whose median is zero
+  or negative, which made the outskirts of a correct fit look brighter than
+  the model.
+* `plot_radial_profile_diagnostics` and `RealFitProducts.radial_profile()`
+  no longer return an empty two-panel figure without error.
+  `plot_radial_profile_diagnostics` raises `ValueError` when the radius, the
+  data profile or the model profile is not a non-empty one-dimensional
+  array, as for a profile that was never measured (`None`).
+  `RealFitProducts.radial_profile()` raises `ValueError`, naming
+  `runner.radial_profile()` and `runner.diagnostics()`, when the radii and
+  the data and model profiles were never measured, as for products loaded
+  with `load_real_fit_products`.
+* corner_plot(write_medians=True) now keeps the title it is given. It used
+  to print the median and interval of the last parameter in its place, and
+  as a figure title when none was given.
+* A truth value outside the posterior samples no longer widens the
+  two-dimensional panels of corner_plot: every panel keeps the limits set
+  by the samples, as the diagonal panels already did and as documented, so
+  each marginal lines up with the contours below it.
+* The corner plot of a simulated fit marks the true position angle on the
+  period of its declared prior, where the posterior of a correct recovery
+  lies, for every parameter the model declares periodic. A truth recorded
+  before the simulator reduced the angle, or a prior declared on another
+  period such as [0, pi), used to put the marker half a turn away.
+* The observation advisor proposed the gain of the detector as the
+  effective gain of images that combine several exposures: a stack whose
+  `NCOMBINE` is above 1, an HST image drizzled to counts, and any image in
+  ADU per second. It now reads `NCOMBINE` in every header and the drizzle
+  kernel `D001KERN` of HST images, and for such images, as already for
+  images in electrons per second, proposes the gain of the detector only
+  with a declared resampling variance factor. When no keyword records a
+  combination, its note says so, instead of stating that the header
+  records none.
+* The observation advisor no longer multiplies by the exposure time the
+  equivalent gain that SWarp writes for a coadd in ADU per second. SWarp
+  computes that gain after scaling and stacking the inputs, so it is
+  already in electrons per unit of the coadd; with a summed EXPTIME of
+  3600 s and GAIN 7200, the proposed gain was 3600 times too large and
+  the source variance as many times too small.
+* The header reader of the observation advisor, `baymorph config` and the
+  metadata of every observation takes `SATURATE` or `SATLEVEL` as a level in
+  the units of the image only when the image is in counts: ADU, DN, counts
+  or electrons. For an image in counts per second, in a calibrated unit or
+  of unknown unit, the level is now ambiguous, so the advisor no longer sets
+  the ceiling on the peak of the PSF stars to half of it and warns that the
+  default ceiling is unchecked. The saturation level of the single
+  exposures, kept in the header of a coadd normalized to one second, used to
+  give a ceiling hundreds of times above the real saturation, recorded as
+  coming from the header.
+* The header reader of the observation advisor, `open_observation` and
+  `ObservationMetadata` no longer builds a celestial WCS that the header
+  declares without its scale, with neither a complete, non-singular CD
+  matrix, nor both CDELT1 and CDELT2, nor a PC matrix that carries the
+  scale. Such a header used to give a derived scale of 3600 arcsec per
+  pixel, the one degree of the WCS standard, which the advisor printed,
+  wrote to `data.pixel_scale` and used to convert a working region in
+  arcsec. The pixel scale is now ambiguous, with a note asking for
+  `data.pixel_scale`. A target in RA and Dec, or a working region in arcsec,
+  on such an image is refused with a message that says so, names the CD and
+  PC matrices and names `data.pixel_scale`, instead of one saying that the
+  header has no celestial WCS. The scale is taken from a CD matrix only when
+  both of its diagonal terms are present and the matrix is not singular: a
+  header with one CD card used to give a derived scale of 1800 arcsec per
+  pixel, since Astropy takes a missing diagonal term as one degree. A PC
+  matrix that carries the scale without CDELT, as the WCS standard allows,
+  now gives it when both of its diagonal terms are given and neither axis
+  keeps one degree per pixel, instead of being refused.
+* The header reader of the observation advisor, open_observation and
+  ObservationMetadata now reads a keyword that the header writes more than
+  once with different values as conflicting, and its note lists the values.
+  It used to take the first card as usable without a note, so with two GAIN
+  cards of 2 and 40 the advisor proposed an effective gain of 2. Repeated
+  cards with the same value, and repeated HISTORY or COMMENT cards, are read
+  as before.
+* ObservationAdvisor, and so baymorph config --advise, now refuses a
+  target given in pixels outside the image when it is created, with the
+  rule and the message of the configuration maker. It used to accept it,
+  inspect the image about it and announce the preparation before the
+  configuration maker stopped it.
+* ObservationAdvisor.propose_config now checks the priors of x0 and y0 in
+  pixels of the cutout, the frame in which the fit reads them, as the fit
+  does before it writes anything. A window declared without relative_to
+  through model_priors used to be checked in pixels of the whole image, so
+  for a cutout that does not start at pixel (0, 0) the advisor wrote a
+  window that the fit then refused, and refused the window that the fit
+  would accept. The fixed inputs of a proposal now record the origin of
+  the cutout.
+* After a request to a calibration service fails, the outcome now says
+  what asks again: a new ObservationAdvisor, or the command run again,
+  since an advisor asks once for an image and its calibration. It used to
+  say "propose again online", which the same advisor never does: proposing
+  again returned the stored failure without sending a request. When the
+  service is asked is unchanged.
+* The model screening no longer measures its background, noise and
+  features on pixels without data: areas of exact zeros of a
+  floating-point image, such as the empty corners of a drizzled or
+  rotated image, are excluded as in the preparation.
+* `PosteriorSamples` accepted a sample that is NaN or infinite, which then
+  reached the posterior summaries and the equal-weight samples. It is now
+  refused, with the names of the parameters that hold one.
+* mahalanobis_distance_squared (and InferenceResult.mahalanobis_distance)
+  now tests singularity on the posterior correlation matrix and solves in
+  standardized coordinates, so the result and the test no longer depend on
+  parameter units; a posterior whose standard deviations differ by more than
+  about 1e8 (for example a flux in image units beside an axis ratio) was
+  refused as singular. A parameter whose posterior spread is not resolved by
+  floating-point precision is still refused as fixed. weighted_quantile, and
+  so posterior_summary, now refuses non-finite values, non-finite weights
+  and a total weight that overflows; a NaN sample used to come back as
+  finite, wrong quantiles. Valid quantiles are unchanged bit for bit.
+* `InferenceResult.save` writes the archive to a temporary file and renames
+  it, so an interrupted save leaves the earlier file or none, never a
+  truncated archive. It now returns the path of the archive it wrote. For a
+  path whose name does not end in .npz, NumPy appends the suffix, and save
+  used to return the path as given, which pointed to no file; it now writes
+  and returns the name with .npz appended. Paths ending in .npz, as the
+  pipeline uses, are unchanged.
+* `TimedInferenceProblem` now reports the cyclic coordinates of the
+  problem it wraps. It reported none, so a fast fit timed through it
+  searched a position angle at the cut of its period as two modes, unlike
+  the same fit run by the pipeline.
+* A Cash likelihood on non-integer data was recorded as completely
+  normalized, although its continuous extension is not a normalized
+  density; it is now recorded as incomplete.
+* A PSF kernel with an even side, which has no central pixel, is now refused
+  by `convolve_with_psf` (and so `PSFEffect.apply`), by
+  `normalized_psf_kernel` (and so `PSFEffect` and `ConvolvedModel` at
+  construction) and by the placement of a point source. The convolution
+  centred such a kernel on pixel (K - 1) // 2 while the extended domain and
+  the point-source placement used K // 2, so an even kernel passed through a
+  custom PSF object or an `EmpiricalPSF` without sub-pixel kernels shifted
+  the extended components by one pixel in x and y, silently, and a point
+  source drawn with it was centred on another pixel than the extended
+  components convolved with the same PSF. Kernels from a configuration were
+  already odd.
+* estimate_background_constant and estimate_noise now accept only a boolean
+  mask of the image shape and raise TypeError otherwise. An integer 0/1
+  mask, as read from a FITS file, was read as row indices and silently
+  selected two rows instead of the unmasked pixels; the detrended branch
+  used to convert any mask to boolean and now applies the same check.
+* make_constant_noise_map now raises ValueError for a NaN or infinite sigma,
+  as its docstring requires a finite, strictly positive scale; it used to
+  return a map of NaN or inf.
+* connected_source_mask and star_halo_mask now raise ValueError when the
+  seed is not finite or its nearest pixel lies outside the image. A seed
+  left of or below the image used to read the segmentation label through a
+  wrapped index and mask (or, with operation unmask, re-admit) a source on
+  the opposite side of the window; a seed beyond the other edges failed with
+  a bare IndexError.
+* integrate_adaptively, and so the Sersic 'adaptive' validation renderer,
+  now flags a value that is not converged to the requested tolerance: when
+  cells reach max_depth above their local tolerance and the summed error
+  indicator exceeds atol + rtol * |value|, the result has converged = False
+  and a RuntimeWarning is issued. The value itself is unchanged; it used to
+  be returned without any sign, for example 2e-4 off for a central n = 6
+  pixel at the default rtol of 1e-6. The result also reports
+  unconverged_cells, the number of cells stopped by the depth limit.
+* The target selector now tells a user without Plotly, ipywidgets or
+  anywidget to install baymorph[interactive]; it named baymorph[notebooks],
+  an extra that does not exist, so following the advice installed nothing.
+* The recovery diagnostics of baymorph.validation compare the truth of a
+  periodic parameter on the branch of its estimate, at the representative
+  nearest to it: the bias lies within half a period and the coverage is
+  tested where the interval lies. The adapter of an InferenceResult passes
+  the periods the fit recorded. A true angle near one end of the range,
+  recovered at the other, used to count as a bias of about pi and as not
+  covered.
 * `weighted_credible_interval` and `calibration_from_inference_result` now
   use the weighted quantile of the posterior summaries, so for one posterior
   they report the same median and credible intervals as
@@ -598,14 +560,151 @@ and the project follows Semantic Versioning in spirit.
   slightly lower, by about half the spacing between neighbouring samples
   with equal weights. The rule is documented in `weighted_quantile` and in
   the Results guide.
-* `BayMorphRunner.diagnostics()` of a joint analysis, and so `baymorph run`
-  with diagnostics, now finds the configuration of each image beside the
-  joint file from any working directory; before, it looked in the working
-  directory and stopped when the file was not there.
-* BayMorph depends on scikit-image, which Photutils 3.0, the newest
-  Photutils for Python 3.11, needs to deblend sources. Before, on Python
-  3.11 without scikit-image, the preparation of an image stopped with an
-  error as soon as the detection had to split blended sources.
+* The multi-observation validation workspace, which writes the images of
+  the real preparation, now honours a `crval` in the metadata of an
+  observation, the sky position of its reference pixel, as the
+  preparation-free builder does; it used to take the ra and dec of the
+  truth whatever the metadata said.
+* The multi-observation validation workspace and the preparation-free
+  builder refuse a truth that lies outside the priors of the recovery
+  contract, naming the parameter, its value and the bounds, before any
+  file is written; such a case used to be built and fitted.
+* The multi-observation validation workspace gives each observation
+  without a seed of its own a distinct seed, the truth's `random_seed`
+  plus its position, so the observations no longer share one noise
+  realization; a case with a missing or repeated seed is refused.
+* `with_validation_seed` now seeds the fast backend through its own
+  `seed` entry, refuses a seed already in its configuration, and adds
+  no `init` section, which the fast backend refuses.
+* In the preparation-free SBC of two observations, a drawn centre now
+  moves the source on the detector. The world coordinates of every image
+  used to follow the drawn ra and dec, so the source sat on the same pixel
+  in every case and the sub-pixel phase, the offset from the image centre
+  and the registration of the two images were never varied. The sky
+  position of the reference pixel is now the ra and dec of the reference
+  truth, which must lie inside the prior of the centre.
+* The repeated-noise campaign through the image preparation,
+  MultiObservationNoiseCampaign, now builds for each observation the
+  calibration of the sky correlation and its nearest-neighbour
+  factorization, as baymorph run does, after the preparation and before
+  the fit. Every case used to fail before sampling, because the
+  likelihood of a configuration fit needs both.
+* A multi-observation validation campaign resumed in the same root took
+  any saved result as a completed case, whatever campaign, truth, noise,
+  sampler or code had made it, and an empty or truncated result stopped
+  the whole run. Each case result now records the identity of its case:
+  its truth with the observation setup and noise seeds, the sampler
+  settings, and the BayMorph source and library versions. Only the same
+  case of the same campaign reuses it; any other result is refused, with a
+  new root as the remedy, and one that cannot be read counts as a failed
+  case. The driver of the simulation-based calibration checks the same. The
+  identity is computed before the fit, so a case whose settings cannot be
+  recorded stops before sampling.
+* A validation campaign now writes the failure record of a case whose
+  workspace or saved result could not be written, as it already did for a
+  failed preparation or fit; it used to report the failure without a
+  record.
+* A validation campaign whose cases all failed now raises an error caused
+  by the first failure, instead of returning an empty list. A run with at
+  least one completed case returns the completed cases as before.
+* The SBC driver script, scripts/run_multi_observation_sbc_case.py, now
+  passes its --pool value as fit.sampler.execution.processes. It used to
+  put it under the pocoMC init options, which BayMorph refuses, so the
+  default command stopped before sampling, and --pool 1 still ran ten
+  processes.
+
+### Upgrading from 0.6.0
+
+* Correct or remove any unknown top-level section, and any unknown entry
+  of the sections that the configuration reference lists, such as a
+  misspelt key: it is refused. A fit made by 0.6.0 with such an entry
+  ignored it and used the default, so correcting a misspelt key can
+  change the result.
+* Write `outputs.overwrite` and `fit.comparison.enabled` as `true` or
+  `false`: any other value, such as `1` or a quoted `"false"`, is refused.
+  Under 0.6.0 a quoted `"false"` turned the overwrite on.
+* Make `object.name` one directory name: an empty name, `.`, `..`, or a name
+  with `/` or `\`, such as an absolute path, is refused, also by `baymorph
+  config --object-name`.
+* Write `fit.models` as a list of distinct registered models: an empty list,
+  a name outside a list, an unknown model or a model named twice is refused.
+* Correct or remove a prior under `fit.background.priors` that the
+  background model does not read, such as `sky`, a misspelt
+  `background_level`, or a gradient prior that differs from the default
+  with the `constant` model: it is
+  refused. A fit made by 0.6.0 with such a prior ignored it. To fit a
+  gradient, set `fit.background.model: plane`.
+* Move a background prior declared in the configuration of an image of a
+  joint fit, under `fit.background.priors`, to
+  `fit.multi_observation.parameters`, with coupling `independent` and one
+  prior per observation: it is refused unless it equals the default. A joint
+  fit made by 0.6.0 ignored it.
+* Give a joint configuration an `outputs` section, with `outputs.root` and
+  `outputs.analysis_name`: without it the configuration is refused before
+  any image is prepared. To fit in memory only, call
+  `run_multi_observation_fit_from_config` with `require_outputs=False`.
+* Keep the priors of `bulge_broken_disk`, `bulge_disk_bar`,
+  `bulge_disk_ring` and `bulge_disk_spiral` within the validated rendering
+  domain of their Sérsic bulge (`re_bulge` at least 1 px, `n_bulge` at most
+  6) and, for the bar and ring families, of their exponential disc
+  (`re_disk` at least 1 px): a prior outside it is refused.
+* Replace the Cash or Poisson-Gaussian likelihood in a configuration with
+  the correlated Gaussian, `type: correlated_gaussian` with
+  `factorization.type: nearest_neighbor` and a declared `effective_gain`:
+  both are refused for every fit run from a configuration. They remain
+  available through the Python API.
+* Replace Dynesty's `fit.sampler.init.rstate` with `fit.sampler.seed`: it is
+  refused.
+* Raise or remove `maxiter`, `maxcall`, `logl_max` or, in dynamic mode,
+  `maxbatch` when they stop a Dynesty fit before its convergence target:
+  such a fit now stops with an error and saves no result.
+* Write a relative `data.mask_path` of a configuration kept in a `configs/`
+  folder relative to the project directory, like `data.image_path`: it is
+  now read from there, not from the working directory.
+* To simulate again under the same `object.name`, set `outputs.overwrite:
+  true`, or write the simulation under a new `object.name` and
+  `data.image_path`: with `outputs.overwrite: false` the simulation now
+  stops before writing when its image, PSF, truth or `config_resolved.yaml`
+  exists already.
+* Remove an existing configuration file, or choose another path with
+  `--output`, before running `baymorph config` again: it no longer replaces
+  an existing YAML file, also with `--overwrite`, and stops with status 1.
+* Write the priors of `x0` and `y0` of a joint fit in the `detector` frame
+  in pixels of the cutout: the fit now stops, before sampling, when the
+  centre that the preparation measured in a cutout lies outside them. A
+  joint fit made by 0.6.0 with priors in whole-image pixels confined the
+  model far from the galaxy.
+* Fit again, under a new `object.name` (a new `outputs.analysis_name` for a
+  joint fit) or with `outputs.overwrite: true`, a model whose finished fit
+  was written by 0.6.0: its `COMPLETE.json` records no BayMorph source and
+  library versions, so it is not reloaded, and the run stops at it with
+  `FileExistsError`, as under 0.6.0.
+* Delete a checkpoint written by 0.6.0, with its `.target.json` signature,
+  or write the analysis under a new `object.name` (a new
+  `outputs.analysis_name` for a joint fit): a checkpoint resumes only under
+  the BayMorph source and library versions that wrote it, and
+  `outputs.overwrite` does not remove it. The signature of a joint
+  checkpoint now also covers the physical prior of each
+  hierarchical or wavelength-coupled parameter, its correlation prior and
+  the wavelength of each image.
+* A result saved by 0.6.0 records no periodic parameters, so
+  `InferenceResult.summary` and `median_parameters` keep the linear
+  quantiles of its position angles. Fit the model again to summarize a
+  position angle on the branch of its posterior.
+* Give an odd side to a PSF kernel passed through a custom PSF object or an
+  `EmpiricalPSF` without sub-pixel kernels: a kernel with an even side is
+  refused.
+* Pass a boolean mask of the image shape to `estimate_background_constant`
+  and `estimate_noise`: any other mask raises `TypeError`, such as an
+  integer 0/1 mask read from a FITS file, which 0.6.0 read as row indices.
+* Pass `base_dir`, the folder against which the configuration of each image
+  is found, to `run_corner_diagnostics`, `run_residual_map_diagnostics` and
+  `run_radial_profile_diagnostics` with a joint configuration given as a
+  mapping, or pass the path of the joint file: such a mapping is refused
+  without it.
+* Resume a multi-observation validation campaign of 0.6.0 in a new root, or
+  move its results away: a saved result that records no case identity is
+  refused.
 
 ---
 
