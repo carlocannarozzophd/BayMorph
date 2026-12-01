@@ -91,7 +91,9 @@ def test_cli_page_lists_every_command_and_option() -> None:
                 if name in {"-h", "--help"}:
                     continue
 
-                if f"`{name}" not in text:
+                # The name must end where it is quoted, so that `--mode` is
+                # not found inside `--model`.
+                if not re.search(rf"`{re.escape(name)}[` =]", text):
                     missing.append(f"{command} {name}")
 
     assert missing == []
