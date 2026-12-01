@@ -1003,9 +1003,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns
     -------
     int
-        Exit status: 0 on success, 1 when the command fails. An invalid
-        combination of options exits with status 2 and the usage of the
-        command, as argparse does.
+        Exit status: 0 on success, 1 when the command fails, and 3 when
+        ``baymorph run`` wrote a fit of the fast mode that is flagged
+        unreliable (its products are written; the evidence mode is the one to
+        run). An invalid combination of options exits with status 2 and the
+        usage of the command, as argparse does.
     """
     parser = _build_parser()
     args = parser.parse_args(argv)
