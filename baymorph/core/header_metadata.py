@@ -42,6 +42,9 @@ unless the deciding convention declares that it overrides the other one; the
 value it overrides is then recorded in the note of the reading. Two zeropoints
 agree when they differ by at most ``ZEROPOINT_AGREEMENT_MAG``, and the note
 names the other one.
+
+A keyword written twice with different values makes the quantity it gives
+conflicting.
 """
 
 from __future__ import annotations
@@ -800,12 +803,18 @@ class HeaderReading:
 
 @dataclass(frozen=True)
 class _Found:
-    """One keyword found in the image header or the inherited primary header."""
+    """One keyword found in the image header or the inherited primary header.
+
+    ``others`` holds the values of the later cards of the same keyword in the
+    same header when they differ from ``value``; it is empty for a keyword
+    written once, or repeated with the same value.
+    """
 
     keyword: str
     value: Any
     comment: str
     source: str
+    others: tuple[Any, ...] = ()
 
 
 class _HeaderLookup:
@@ -821,7 +830,12 @@ class _HeaderLookup:
         )
 
     def find(self, keyword: str) -> _Found | None:
-        """Return the first card with the keyword, or None."""
+        """Return the first card with the keyword, or None.
+
+        A commentary keyword, such as ``HISTORY``, gives all its cards as one
+        value; any other keyword written more than once keeps, in ``others``,
+        the values of its later cards that differ from the first.
+        """
         for source, header in self._headers:
             if keyword in header:
                 try:
@@ -829,11 +843,14 @@ class _HeaderLookup:
                 except (KeyError, IndexError, TypeError):
                     comment = ""
 
+                value = header[keyword]
+
                 return _Found(
                     keyword=keyword,
-                    value=header[keyword],
+                    value=value,
                     comment=str(comment or ""),
                     source=source,
+                    others=_differing_repeats(header, keyword, value),
                 )
 
         return None
@@ -843,6 +860,68 @@ class _HeaderLookup:
         for _, header in self._headers:
             for keyword in header.keys():
                 yield str(keyword).upper()
+
+
+_COMMENTARY_KEYWORDS = frozenset({"", "COMMENT", "HISTORY"})
+"""Keywords whose cards are commentary and may be repeated by design."""
+
+
+def _differing_repeats(
+    header: fits.Header, keyword: str, value: Any
+) -> tuple[Any, ...]:
+    """Return the distinct values of later cards of a keyword unlike the first."""
+    if keyword.strip().upper() in _COMMENTARY_KEYWORDS:
+        return ()
+
+    others: list[Any] = []
+
+    for index in range(1, header.count(keyword)):
+        other = header[(keyword, index)]
+
+        if not _same_header_value(value, other) and not any(
+            _same_header_value(other, seen) for seen in others
+        ):
+            others.append(other)
+
+    return tuple(others)
+
+
+def _same_header_value(first: Any, second: Any) -> bool:
+    """Return whether two values written for one keyword state the same thing."""
+    first_number = _finite_number(first, "number")
+    second_number = _finite_number(second, "number")
+
+    if first_number is not None and second_number is not None:
+        return _agree(first_number, second_number)
+
+    return str(first).strip() == str(second).strip()
+
+
+def _repeated_keyword(
+    definition: QuantityDefinition,
+    spec: QuantitySpec,
+    found: Sequence[_Found],
+    convention: HeaderConvention,
+    repeated: _Found,
+) -> HeaderQuantity:
+    """Report a quantity whose keyword the header writes with several values."""
+    values = ", ".join(repr(value) for value in (repeated.value, *repeated.others))
+
+    return HeaderQuantity(
+        name=definition.name,
+        status="conflicting",
+        keyword=repeated.keyword,
+        source=repeated.source,
+        convention=convention.name,
+        raw_value=repeated.value,
+        note=_join_notes(
+            spec.note,
+            f"The header writes {repeated.keyword} more than once, with the "
+            f"values {values}.",
+        ),
+        candidates=tuple((card.keyword, card.value) for card in found)
+        + tuple((repeated.keyword, value) for value in repeated.others),
+    )
 
 
 def read_header(
@@ -1264,6 +1343,11 @@ def _convention_reading(
 
     if spec.formula is not None and len(found) < len(names):
         return None
+
+    repeated = next((card for card in found if card.others), None)
+
+    if repeated is not None:
+        return _repeated_keyword(definition, spec, found, convention, repeated)
 
     unmet = next(
         (rule for rule in spec.requires if not rule.matches(lookup, resolved)), None

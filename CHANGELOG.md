@@ -82,6 +82,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The header reader of the observation advisor, open_observation and
+  ObservationMetadata now reads a keyword that the header writes more than
+  once with different values as conflicting, as the reader of the new
+  preparation already does, and its note lists the values. It used to take
+  the first card as usable without a note, so with two GAIN cards of 2 and
+  40 the advisor proposed an effective gain of 2. Repeated cards with the
+  same value, and repeated HISTORY or COMMENT cards, are read as before.
 * The semi-analytic integral of a Sersic profile over a pixel, which the
   hybrid renderer uses for the pixels about the centre, now resolves the
   narrow layer of its angular integrand when the centre lies within 1e-3

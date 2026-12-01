@@ -68,7 +68,7 @@ says how certain a value is:
 | `convention` | The convention that read it, the FITS standard or the documentation of the product, gives its meaning and its unit. | yes |
 | `derived` | BayMorph computed it from other keywords, such as an AB zeropoint from `PHOTFLAM` and `PHOTPLAM`, or the pixel scale from the celestial WCS. | yes |
 | `ambiguous` | The header does not establish its unit or its meaning, for example a saturation level in ADU in an image in ADU per second. | no |
-| `conflicting` | Two keywords, or two conventions, give values that disagree. | no |
+| `conflicting` | Two keywords, two cards of the same keyword, or two conventions, give values that disagree. | no |
 
 A quantity the header does not hold is left out of the report. BayMorph
 never infers a unit from a value: an `ambiguous` or `conflicting` quantity is
