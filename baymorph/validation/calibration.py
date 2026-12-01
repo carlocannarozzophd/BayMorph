@@ -24,8 +24,10 @@ class ParameterCalibration:
     For a periodic parameter, ``period`` is its period. Its median and its
     68 % interval are those of its summary on the branch of the posterior
     (:func:`baymorph.stats.posterior_summary`), whose flag is
-    ``constrained``, and the median error and the 68 % coverage use the
-    truth moved by whole periods next to the median, ``truth_on_branch``.
+    ``constrained``. The median error uses the truth moved by whole periods
+    next to the median, ``truth_on_branch``, and the 68 % coverage treats the
+    interval as an arc of the circle, which contains the truth when one of
+    its representatives lies in it.
     No convention is decided yet for the posterior mean of a periodic
     parameter or for its other intervals, so its mean, the mean error, the
     95 % interval and its coverage keep their linear definitions on the
@@ -65,10 +67,15 @@ class ParameterCalibration:
 
     @property
     def covered_68(self) -> bool:
-        """Return whether the 68% interval contains the truth."""
+        """Return whether the 68% interval contains the truth.
+
+        For a periodic parameter the interval is an arc of the circle, which
+        contains the truth when one of its representatives lies in it.
+        """
         return interval_contains_truth(
             *self.interval_68,
-            self.truth_on_branch,
+            self.truth,
+            period=self.period,
         )
 
     @property

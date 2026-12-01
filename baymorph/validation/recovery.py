@@ -20,8 +20,9 @@ class ParameterRecovery:
     For a periodic parameter, ``period`` is its period: the truth is then
     compared on the branch of the estimate, at the representative nearest to
     it (``truth_on_branch - estimate`` in ``[-period / 2, period / 2)``), so
-    the bias lies within half a period and the coverage is tested where the
-    interval of the summary lies.
+    the bias lies within half a period, and the interval is an arc of the
+    circle, which contains the truth when one of its representatives lies in
+    it.
     """
 
     parameter: str
@@ -56,7 +57,9 @@ class ParameterRecovery:
             return None
         if self.lower is None or self.upper is None:
             raise ValueError("Both interval bounds are required for coverage.")
-        return interval_contains_truth(self.lower, self.upper, self.truth_on_branch)
+        return interval_contains_truth(
+            self.lower, self.upper, self.truth, period=self.period
+        )
 
 
 @dataclass(frozen=True)

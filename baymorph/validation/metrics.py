@@ -58,17 +58,37 @@ def interval_contains_truth(
     lower: float,
     upper: float,
     truth: float,
+    period: float | None = None,
 ) -> bool:
     """Return whether a closed posterior interval contains the truth.
+
+    For a periodic parameter, ``period`` is its period and the interval is an
+    arc of the circle: the truth is contained when one of its representatives,
+    ``truth`` plus a whole number of periods, lies in ``[lower, upper]``, that
+    is when ``(truth - lower) mod period <= upper - lower``. An interval at
+    least one period long contains every truth.
 
     Raises
     ------
     ValueError
-        If the interval bounds are reversed.
+        If the interval bounds are reversed, or the period is not finite and
+        positive.
     """
     if lower > upper:
         raise ValueError("Posterior interval lower bound exceeds upper bound.")
-    return bool(lower <= truth <= upper)
+
+    if period is None:
+        return bool(lower <= truth <= upper)
+
+    period = float(period)
+
+    if not (np.isfinite(period) and period > 0.0):
+        raise ValueError("The period must be finite and positive.")
+
+    if upper - lower >= period:
+        return True
+
+    return bool((float(truth) - float(lower)) % period <= upper - lower)
 
 
 def bias(values: np.ndarray, truths: np.ndarray) -> float:

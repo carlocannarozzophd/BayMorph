@@ -238,9 +238,11 @@ from 0.6.0" below.
   the calibration diagnostics (`calibration_from_inference_result`,
   `summarize_calibration`) compare the truth of a periodic parameter on
   the branch of its estimate, as the recovery of one case already did: the
-  bias, the scatter, the median error and the 68 % coverage use the truth
-  moved by whole periods next to the estimate, and the calibration takes
-  the median and the 68 % interval of the periodic summary. A true angle
+  bias, the scatter and the median error use the truth moved by whole
+  periods next to the estimate, the 68 % coverage treats the interval as an
+  arc of the circle, which holds the truth when one of its representatives
+  lies in it, and the calibration takes the median and the 68 % interval of
+  the periodic summary. A true angle
   near one end of the range, recovered at the other, counted as an error
   of about pi. The posterior mean and the 95 % interval of a periodic
   parameter keep their linear definitions.
@@ -680,8 +682,9 @@ from 0.6.0" below.
   an extra that does not exist, so following the advice installed nothing.
 * The recovery diagnostics of baymorph.validation compare the truth of a
   periodic parameter on the branch of its estimate, at the representative
-  nearest to it: the bias lies within half a period and the coverage is
-  tested where the interval lies. The adapter of an InferenceResult passes
+  nearest to it: the bias lies within half a period, and the interval is an
+  arc of the circle, which holds the truth when one of its representatives
+  lies in it. The adapter of an InferenceResult passes
   the periods the fit recorded. A true angle near one end of the range,
   recovered at the other, used to count as a bias of about pi and as not
   covered.
