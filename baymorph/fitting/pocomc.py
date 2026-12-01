@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from scipy.stats import (
@@ -79,6 +81,53 @@ class PocoMCFitter:
             self.problem.log_likelihood(theta)
         )
 
+    @staticmethod
+    def validate_native_options(
+        init_config: Mapping[str, Any],
+        run_config: Mapping[str, Any],
+        *,
+        managed_execution: bool = True,
+    ) -> None:
+        """Refuse native options that BayMorph owns.
+
+        The prior, the likelihood and the dimensionality are always owned;
+        the pool and the progress output are owned when BayMorph manages the
+        execution, as every configured fit does. Called when a backend is
+        built, before any output of a fit changes, and again by :meth:`run`.
+        """
+        reserved_init = {
+            "prior",
+            "likelihood",
+            "n_dim",
+        }
+
+        collisions = sorted(
+            reserved_init
+            & set(init_config)
+        )
+
+        if collisions:
+            names = ", ".join(
+                collisions
+            )
+            raise ValueError(
+                "pocoMC constructor argument(s) owned by BayMorph "
+                f"cannot be configured explicitly: {names}."
+            )
+
+        if managed_execution:
+            if "pool" in init_config:
+                raise ValueError(
+                    "pocoMC constructor option 'pool' is owned by "
+                    "fit.sampler.execution.processes."
+                )
+
+            if "progress" in run_config:
+                raise ValueError(
+                    "pocoMC run option 'progress' is owned by "
+                    "fit.sampler.execution.progress."
+                )
+
     def run(
         self,
         *,
@@ -136,38 +185,11 @@ class PocoMCFitter:
             else run_kwargs
         )
 
-        reserved_init = {
-            "prior",
-            "likelihood",
-            "n_dim",
-        }
-
-        collisions = sorted(
-            reserved_init
-            & set(init_config)
+        self.validate_native_options(
+            init_config,
+            run_config,
+            managed_execution=execution is not None,
         )
-
-        if collisions:
-            names = ", ".join(
-                collisions
-            )
-            raise ValueError(
-                "pocoMC constructor argument(s) owned by BayMorph "
-                f"cannot be configured explicitly: {names}."
-            )
-
-        if execution is not None:
-            if "pool" in init_config:
-                raise ValueError(
-                    "pocoMC constructor option 'pool' is owned by "
-                    "fit.sampler.execution.processes."
-                )
-
-            if "progress" in run_config:
-                raise ValueError(
-                    "pocoMC run option 'progress' is owned by "
-                    "fit.sampler.execution.progress."
-                )
 
         if seed is not None:
             from baymorph.fitting.backends import (

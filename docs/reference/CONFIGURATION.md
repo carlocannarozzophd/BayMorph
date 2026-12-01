@@ -201,7 +201,9 @@ BayMorph keeps the native names of each sampler and does not translate them;
 see the documentation of the installed Nautilus, Dynesty or pocoMC version.
 The likelihood, prior transform, parameter order and dimension belong to
 BayMorph and cannot be overridden there, and `execution` owns the parallel
-pool and the progress output. `init.filepath` for Nautilus and
+pool and the progress output: a configuration that sets one of them in
+`init` or `run` is refused when it is validated, before the fit changes
+any of its outputs. `init.filepath` for Nautilus and
 `run.resume_state_path` for pocoMC accept `auto`, a signed checkpoint inside
 the run directory.
 

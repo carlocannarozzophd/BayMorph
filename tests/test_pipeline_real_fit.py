@@ -1020,9 +1020,11 @@ def test_fit_summary_preserves_complete_sampler_configuration(
                 42
             ),
         },
+        # print_progress is owned by fit.sampler.execution.progress and
+        # refused by configuration validation, so it is not part of the
+        # configuration a fit can record.
         "run": {
             "dlogz": 0.05,
-            "print_progress": False,
             "future_run_option": "value",
         },
     }
@@ -1134,6 +1136,5 @@ def test_fit_summary_preserves_complete_sampler_configuration(
 
     assert summary["sampler"]["run"] == {
         "dlogz": 0.05,
-        "print_progress": False,
         "future_run_option": "value",
     }

@@ -19,7 +19,10 @@ from baymorph.core.correlated_noise import (
 )
 from baymorph.core.header_metadata import validate_declarations
 from baymorph.core.observation import Observation, resolve_seeing_fwhm_pixels
-from baymorph.fitting.backends import resolve_configured_sampler_seed
+from baymorph.fitting.backends import (
+    resolve_configured_sampler_seed,
+    validate_native_sampler_options,
+)
 from baymorph.fitting.execution import resolve_sampler_execution
 from baymorph.fitting.fast import FAST_DEFAULTS, resolve_fast_settings
 from baymorph.likelihood.factory import normalize_likelihood_type
@@ -1858,11 +1861,14 @@ def normalize_inference_mode(mode: Any) -> str:
 def validate_sampler_config(sampler_config: dict[str, Any]) -> None:
     """Validate the BayMorph sampler-configuration envelope.
 
-    Native sampler keyword arguments are intentionally not interpreted here.
+    Native sampler keyword arguments are otherwise not interpreted here.
     They are forwarded by the selected backend to the corresponding upstream
-    constructor or run method. The one exception is the seed: the
-    backend-neutral ``fit.sampler.seed`` owns the native seed or random
-    state, and is validated by the same rule as the backend applies.
+    constructor or run method. Two exceptions: the backend-neutral
+    ``fit.sampler.seed`` owns the native seed or random state, and is
+    validated by the same rule as the backend applies; and the native options
+    that BayMorph owns, such as the pool, which ``execution.processes`` sets,
+    are refused by the check of the backend's own fitter, so a configuration
+    holding one stops before any output of the fit changes.
     """
     name = str(sampler_config.get("name", "")).strip().lower()
 
@@ -1898,3 +1904,4 @@ def validate_sampler_config(sampler_config: dict[str, Any]) -> None:
         raise ValueError(f"Sampler {name!r} does not define a BayMorph mode.")
 
     resolve_configured_sampler_seed(name, sampler_config)
+    validate_native_sampler_options(sampler_config)

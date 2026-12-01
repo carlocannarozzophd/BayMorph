@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 import dynesty
 import numpy as np
 
@@ -340,6 +343,65 @@ class DynestyFitter:
             self.problem.log_likelihood(theta)
         )
 
+    @staticmethod
+    def validate_native_options(
+        init_config: Mapping[str, Any],
+        run_config: Mapping[str, Any],
+        *,
+        managed_execution: bool = True,
+    ) -> None:
+        """Refuse native options that BayMorph owns.
+
+        The likelihood, the prior transform and the dimensionality are always
+        owned; the pool, its queue and the progress output are owned when
+        BayMorph manages the execution, as every configured fit does. Called
+        when a backend is built, before any output of a fit changes, and
+        again by :meth:`run`.
+        """
+        reserved_init = {
+            "loglikelihood",
+            "prior_transform",
+            "ndim",
+        }
+
+        collisions = sorted(
+            reserved_init
+            & set(init_config)
+        )
+
+        if collisions:
+            names = ", ".join(
+                collisions
+            )
+            raise ValueError(
+                "Dynesty constructor argument(s) owned by BayMorph "
+                f"cannot be configured explicitly: {names}."
+            )
+
+        if managed_execution:
+            execution_init_collisions = sorted(
+                {
+                    "pool",
+                    "queue_size",
+                }
+                & set(init_config)
+            )
+
+            if execution_init_collisions:
+                names = ", ".join(
+                    execution_init_collisions
+                )
+                raise ValueError(
+                    "Dynesty execution argument(s) owned by BayMorph "
+                    f"cannot be configured explicitly: {names}."
+                )
+
+            if "print_progress" in run_config:
+                raise ValueError(
+                    "Dynesty run option 'print_progress' is owned by "
+                    "fit.sampler.execution.progress."
+                )
+
     def run(
         self,
         *,
@@ -424,49 +486,11 @@ class DynestyFitter:
             else run_kwargs
         )
 
-        reserved_init = {
-            "loglikelihood",
-            "prior_transform",
-            "ndim",
-        }
-
-        collisions = sorted(
-            reserved_init
-            & set(init_config)
+        self.validate_native_options(
+            init_config,
+            run_config,
+            managed_execution=execution is not None,
         )
-
-        if collisions:
-            names = ", ".join(
-                collisions
-            )
-            raise ValueError(
-                "Dynesty constructor argument(s) owned by BayMorph "
-                f"cannot be configured explicitly: {names}."
-            )
-
-        if execution is not None:
-            execution_init_collisions = sorted(
-                {
-                    "pool",
-                    "queue_size",
-                }
-                & set(init_config)
-            )
-
-            if execution_init_collisions:
-                names = ", ".join(
-                    execution_init_collisions
-                )
-                raise ValueError(
-                    "Dynesty execution argument(s) owned by BayMorph "
-                    f"cannot be configured explicitly: {names}."
-                )
-
-            if "print_progress" in run_config:
-                raise ValueError(
-                    "Dynesty run option 'print_progress' is owned by "
-                    "fit.sampler.execution.progress."
-                )
 
         if seed is not None:
             from baymorph.fitting.backends import (

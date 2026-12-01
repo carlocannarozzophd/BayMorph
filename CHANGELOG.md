@@ -99,6 +99,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A native sampler option that BayMorph owns, such as Nautilus's `pool`,
+  which `execution.processes` sets, or Dynesty's `print_progress`, is now
+  refused when the configuration is validated and when the backend is
+  built. It used to be refused only when the sampler started, after a fit
+  under `outputs.overwrite: true` had removed the completion marker and the
+  figures of the earlier fit.
 * A validation campaign now writes the failure record of a case whose
   workspace or saved result could not be written, as it already did for a
   failed preparation or fit; it used to report the failure without a

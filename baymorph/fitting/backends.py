@@ -346,6 +346,15 @@ class _NativeSamplerBackend(InferenceBackend):
                 "seed"
             ] = configured_seed
 
+        # Native options that BayMorph owns are refused when the backend is
+        # built, before a fit changes any of its outputs, not only when the
+        # sampler starts.
+        self.fitter_class.validate_native_options(
+            resolved["init"],
+            resolved["run"],
+            managed_execution=True,
+        )
+
         super().__init__(
             problem=problem,
             config=resolved,
@@ -420,6 +429,33 @@ class _NativeSamplerBackend(InferenceBackend):
             seed_source=seed_source,
             progress_label=progress_label,
         )
+
+
+def validate_native_sampler_options(sampler_config: Mapping[str, Any]) -> None:
+    """Refuse the native options of a sampler configuration that BayMorph owns.
+
+    The check of the backend named by ``sampler_config["name"]``, the one its
+    fitter applies, with the execution managed by BayMorph as in every
+    configured fit. A backend without native options, such as the fast
+    backend, accepts any configuration here.
+    """
+    name = str(sampler_config.get("name", "")).strip().lower()
+    fitter_class = {
+        "dynesty": DynestyFitter,
+        "nautilus": NautilusFitter,
+        "pocomc": PocoMCFitter,
+    }.get(name)
+
+    if fitter_class is None:
+        return
+
+    init_config = sampler_config.get("init", {})
+    run_config = sampler_config.get("run", {})
+    fitter_class.validate_native_options(
+        {} if init_config is None else init_config,
+        {} if run_config is None else run_config,
+        managed_execution=True,
+    )
 
 
 class DynestyBackend(_NativeSamplerBackend):
