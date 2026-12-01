@@ -64,6 +64,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `data.target_position` written as a list `[x, y]`, or as `center` in
+  another case such as `Center`, is now resolved to `{x, y}` and `center`,
+  the forms that the preparation and the fit read. The image opener accepted
+  both forms, so the image was opened and the preparation then stopped with
+  a bare `TypeError` that did not name the entry. A list gives the same
+  prepared products, with the same identity, as the equivalent `{x, y}`
+  mapping.
 * When the configuration lives in a `configs/` folder, a relative
   `data.mask_path` is now read from the project directory, like
   `data.image_path` and `outputs.root`. It used to be read from the working

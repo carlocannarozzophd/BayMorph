@@ -1605,6 +1605,9 @@ def resolve_config(config: dict[str, Any]) -> dict[str, Any]:
 
     resolved["object"]["name"] = str(resolved["object"]["name"])
     resolved["data"]["image_path"] = str(Path(resolved["data"]["image_path"]))
+    resolved["data"]["target_position"] = _normalized_target_position(
+        resolved["data"].get("target_position")
+    )
 
     # A leading '~' is expanded here, once, wherever the configuration comes
     # from: the readers of the image expand it themselves, but the output
@@ -1617,6 +1620,25 @@ def resolve_config(config: dict[str, Any]) -> dict[str, Any]:
         )
 
     return resolved
+
+
+def _normalized_target_position(target: Any) -> Any:
+    """Return ``data.target_position`` in a form that every reader takes.
+
+    The image opener accepts ``center`` in any case and two coordinates
+    ``[x, y]``, but the preparation and the fit read only ``center`` and an
+    ``{x, y}`` mapping. The first two become the last two, with the
+    coordinates as written, so a list gives the identity of the equivalent
+    mapping. Any other value is returned unchanged, for the opener to
+    accept or refuse.
+    """
+    if isinstance(target, str) and target.strip().lower() == "center":
+        return "center"
+
+    if isinstance(target, (list, tuple)) and len(target) == 2:
+        return {"x": target[0], "y": target[1]}
+
+    return target
 
 
 def _estimate_psf_half_size_limits(*, seeing_fwhm_pixels: float) -> tuple[int, int]:
@@ -1651,12 +1673,16 @@ def resolve_runtime_config(
 
     data_cfg = resolved.get("data")
 
-    if data_cfg is not None:
-        if data_cfg.get("target_position") == "center":
-            data_cfg["target_position"] = {
+    if data_cfg is not None and "target_position" in data_cfg:
+        target_position = _normalized_target_position(data_cfg["target_position"])
+
+        if isinstance(target_position, str) and target_position == "center":
+            target_position = {
                 "x": observation.metadata.center_x,
                 "y": observation.metadata.center_y,
             }
+
+        data_cfg["target_position"] = target_position
 
     if data_cfg is not None:
         pixel_scale = data_cfg.get("pixel_scale")
