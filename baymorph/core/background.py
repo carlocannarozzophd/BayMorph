@@ -63,6 +63,46 @@ class BackgroundResult:
         self.background_level = value
 
 
+def _excluded_pixels(
+    mask: np.ndarray | None,
+    shape: tuple[int, ...],
+) -> np.ndarray | None:
+    """Return a validated boolean exclusion mask, or None.
+
+    Only a boolean mask of the image shape is accepted. The complement of an
+    integer 0/1 mask is -1/-2, which NumPy reads as row indices, so an integer
+    mask would select whole rows instead of the unmasked pixels.
+
+    Raises
+    ------
+    TypeError
+        If the mask is not boolean.
+    ValueError
+        If the mask does not have the shape of the image.
+    """
+    if mask is None:
+        return None
+
+    mask = np.asarray(
+        mask
+    )
+
+    if mask.dtype != bool:
+        raise TypeError(
+            "The mask must be a boolean array, True for the pixels to "
+            f"exclude; got dtype {mask.dtype}. Convert it explicitly, for "
+            "example with mask != 0."
+        )
+
+    if mask.shape != tuple(shape):
+        raise ValueError(
+            f"The mask has shape {mask.shape}, but the image has shape "
+            f"{tuple(shape)}."
+        )
+
+    return mask
+
+
 def _fit_plane(
     coordinates: np.ndarray,
     values: np.ndarray,
@@ -186,10 +226,7 @@ def _detrended_background(
     valid = np.isfinite(image)
 
     if mask is not None:
-        valid &= ~np.asarray(
-            mask,
-            dtype=bool,
-        )
+        valid &= ~mask
 
     values = image[valid]
     coordinates = np.column_stack(
@@ -281,6 +318,8 @@ def estimate_background_constant(
     ----------
     data : ndarray
         Input image.
+    mask : ndarray of bool, optional
+        Pixels to ignore (True = excluded), with the shape of ``data``.
     sigma_clip : float, default=3.0
         Sigma-clipping threshold applied during the iterative estimation.
     maxiters : int, default=5
@@ -302,9 +341,12 @@ def estimate_background_constant(
 
     Raises
     ------
+    TypeError
+        If ``mask`` is not boolean.
     ValueError
-        If the input image contains no finite values, or if ``detrend`` is
-        requested for input that is not two-dimensional.
+        If the input image contains no finite values, if ``mask`` does not
+        have the shape of ``data``, or if ``detrend`` is requested for input
+        that is not two-dimensional.
 
     Notes
     -----
@@ -329,6 +371,10 @@ def estimate_background_constant(
     subtracted.
     """
     image = np.asarray(data, dtype=float)
+    mask = _excluded_pixels(
+        mask,
+        image.shape,
+    )
 
     if detrend:
         return _detrended_background(
@@ -402,7 +448,7 @@ def estimate_noise(
     data : ndarray
         Input image.
     mask : ndarray of bool, optional
-        Boolean mask identifying pixels to ignore.
+        Pixels to ignore (True = excluded), with the shape of ``data``.
     method : {"mad", "std"}, default="mad"
         Noise estimator.
 
@@ -410,8 +456,20 @@ def estimate_noise(
     -------
     float
         Estimated background RMS.
+
+    Raises
+    ------
+    TypeError
+        If ``mask`` is not boolean.
+    ValueError
+        If ``mask`` does not have the shape of ``data``, if the input holds no
+        finite values, or if ``method`` is unknown.
     """
     values = np.asarray(data, dtype=float)
+    mask = _excluded_pixels(
+        mask,
+        values.shape,
+    )
 
     if mask is not None:
         values = values[~mask]

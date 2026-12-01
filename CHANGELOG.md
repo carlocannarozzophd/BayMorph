@@ -64,6 +64,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* estimate_background_constant and estimate_noise now accept only a boolean
+  mask of the image shape and raise TypeError otherwise. An integer 0/1
+  mask, as read from a FITS file, was read as row indices and silently
+  selected two rows instead of the unmasked pixels; the detrended branch
+  used to convert any mask to boolean and now applies the same check.
 * When `outputs.overwrite: true` rebuilds a preparation that differs from
   the earlier one, the fit now stops before writing anything with a message
   that names the stale sky-correlation calibration and its nearest-neighbour
