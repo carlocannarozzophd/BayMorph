@@ -8,6 +8,8 @@ references:
   - "FITS Standard 4.0 (BUNIT, TELESCOP, INSTRUME): https://fits.gsfc.nasa.gov/fits_standard.html"
   - "HEASARC, Dictionary of Commonly Used FITS Keywords (EXPTIME, FILTER, SATURATE): https://heasarc.gsfc.nasa.gov/docs/fcg/common_dict.html"
   - "NOAO keyword dictionary in the nom.tam FITS library (GAIN in electrons per ADU): https://heasarc.gsfc.nasa.gov/docs/heasarc/fits/java/v1.0/javadoc/nom/tam/fits/header/extra/NOAOExt.html"
+  - "ESO Science Data Products Standard, ESO-044286, version 6, 2020-06-15 (NCOMBINE, the number of raw science files combined into a product): https://www.eso.org/sci/observing/phase3/p3sdpstd_v6.pdf"
+  - "STScI, ACS Data Handbook, section 2.4, Headers and Keywords: NCOMBINE, 'Number of image sets combined during cosmic ray rejection': https://hst-docs.stsci.edu/acsdhb/chapter-2-acs-data-structure/2-4-headers-and-keywords"
 match: always
 quantities:
   telescope:
@@ -22,6 +24,9 @@ quantities:
     keywords: [EXPTIME]
     unit: s
     note: "EXPTIME is the exposure time in seconds."
+  n_combined:
+    keywords: [NCOMBINE]
+    note: "NCOMBINE is the number of exposures combined into the image, as the ESO Phase 3 standard and the HST pipelines write it. Above 1 it records a combination, whose effect on the noise the header does not state."
   total_exposure_time:
     keywords: [TEXPTIME]
     unit_from_comment: true

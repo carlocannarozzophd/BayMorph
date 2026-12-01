@@ -959,13 +959,58 @@ def _exposure_seconds(reading: HeaderReading) -> tuple[float | None, str]:
 
 
 def _resampled(reading: HeaderReading) -> bool:
-    """Return whether the header records a resampling or a combination."""
+    """Return whether the header may record a resampling or a combination.
+
+    A resampling kernel read in any state, or a number of combined exposures
+    above 1, records one. A number of combined exposures that is ambiguous
+    or conflicting may hide one, so it counts as a record too: the gain of
+    the detector is then proposed only with a declared resampling variance
+    factor.
+    """
     if reading["resampling_kernel"].status != "missing":
         return True
 
-    combined = reading.value("n_combined")
+    combined = reading["n_combined"]
 
-    return combined is not None and int(combined) > 1
+    if combined.status == "missing":
+        return False
+
+    if not combined.usable:
+        return True
+
+    return int(combined.value) > 1
+
+
+def _rate_image(reading: HeaderReading) -> bool:
+    """Return whether the image is in counts per second, ADU or electrons."""
+    unit = reading.value("image_unit")
+
+    if unit is None:
+        return False
+
+    return (
+        canonical_unit(unit) == "electron/s"
+        or _normalized_unit(unit) in _ADU_RATE_UNITS
+    )
+
+
+def _combination_record(reading: HeaderReading) -> str:
+    """Describe the keywords that record a resampling or a combination."""
+    records = []
+
+    for name, label in (
+        ("resampling_kernel", "resampling kernel"),
+        ("n_combined", "combined exposures"),
+    ):
+        quantity = reading[name]
+
+        if quantity.status == "missing":
+            continue
+
+        value = quantity.value if quantity.usable else quantity.status
+        records.append(f"{label} {value} ({quantity.keyword}, {quantity.convention})")
+
+    return "; ".join(records)
 
 
 def propose_effective_gain(
@@ -985,8 +1030,11 @@ def propose_effective_gain(
     variance factor is declared, the gain then divided by that factor. The
     gain of the detector is the gain keyword converted to the units of an
     image in ADU, or, for an image in electrons, 1, and for an image in
-    electrons per second, the exposure time. When two sources exist, their
-    ratio is reported,
+    electrons per second, the exposure time. An image in counts per second,
+    ADU or electrons, counts as resampled, since its header need not record
+    the combination it almost always is; so does an image whose number of
+    combined exposures is ambiguous or conflicting. When two sources exist,
+    their ratio is reported,
     with a warning when it departs from the ratio the declared resampling
     predicts by more than ``tolerance``.
 
@@ -1078,9 +1126,11 @@ def propose_effective_gain(
         notes.append(f"gain of the image unit not used: {unit_note}")
 
     # The gain keyword converts an image in ADU, the image unit gives the gain
-    # of an image in electrons: at most one of them applies.
-    rate = canonical_unit(reading.value("image_unit") or "") == "electron/s"
-    detector_resampled = resampled or (unit_gain is not None and rate)
+    # of an image in electrons: at most one of them applies. An image in counts
+    # per second is almost always a combination of exposures, often resampled,
+    # whose header need not record it, so it is treated as resampled.
+    rate = _rate_image(reading)
+    detector_resampled = resampled or rate
 
     for source, gain, note, name in (
         ("gain_keyword", keyword_gain, keyword_note, "the keyword"),
@@ -1093,7 +1143,10 @@ def propose_effective_gain(
 
         if not detector_resampled:
             declarations[source] = {"source": "declared", "gain": gain}
-            notes.append(f"{note}; the header records no resampling")
+            notes.append(
+                f"{note}; no keyword read from the header records a "
+                "resampling or a combination of exposures"
+            )
         elif factor is not None:
             declarations[source] = {"source": "declared", "gain": gain / factor}
             notes.append(
@@ -1102,15 +1155,16 @@ def propose_effective_gain(
             )
         elif resampled:
             notes.append(
-                f"{note}; the image was resampled and no resampling variance "
-                f"factor is declared, so {name} is not proposed"
+                f"{note}; the header records a resampling or a combination of "
+                f"exposures ({_combination_record(reading)}) and no resampling "
+                f"variance factor is declared, so {name} is not proposed"
             )
         else:
             notes.append(
-                f"{note}; an image in electrons per second combines exposures "
-                "that its header need not record, so this gain is proposed "
-                "only with a declared resampling variance factor, 1 for a "
-                "single exposure that was not resampled"
+                f"{note}; an image in counts per second, in ADU or electrons, "
+                "combines exposures that its header need not record, so "
+                f"{name} is proposed only with a declared resampling variance "
+                "factor, 1 for a single exposure that was not resampled"
             )
 
     ratio = None

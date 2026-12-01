@@ -22,7 +22,10 @@ what BayMorph has read, and how to declare the rest.
 
 The exposure time, and whether the image was combined or resampled, also
 enter the effective gain that the advisor proposes from the gain of the
-detector. Every quantity is recorded in the reports.
+detector: it is proposed without a declared resampling variance factor only
+for an image in counts or electrons whose header records neither a
+resampling kernel nor more than one combined exposure. Every quantity is
+recorded in the reports.
 
 ## Every image
 
@@ -36,6 +39,7 @@ and the conventions below take precedence where they read the same quantity.
 | Exposure time | `EXPTIME` | seconds |
 | Total exposure time | `TEXPTIME` | seconds, when the comment of the card says so |
 | Gain | `GAIN` | electrons per ADU |
+| Number of combined exposures | `NCOMBINE` | a number; above 1 the image is a combination, and the gain of the detector is proposed only with a declared resampling variance factor |
 | Saturation level | `SATURATE`, or its synonym `SATLEVEL` | the units of the image when the image is in counts (ADU, DN, counts or electrons); `ambiguous` for an image in counts per second or in a calibrated unit, as a coadd normalized to one second often is, and when the image unit is not known |
 | FWHM of the PSF | `FWHM` | arcsec or pixels, as `FWHMUNIT`, `SEEUNIT` or the comment of the card states |
 | Zeropoint | `PHOTZP` | `ambiguous`: outside the conventions that define it, its meaning is not established |
@@ -72,7 +76,7 @@ correction, and the zeropoint must be declared.
 
 | Products | Recognized by | BayMorph reads | You declare |
 | --- | --- | --- | --- |
-| HST images | `TELESCOP = 'HST'` | the detector `DETECTOR`; the start and end of the observation, `EXPSTART` and `EXPEND`, as Modified Julian Dates; the filter from `FILTER`, or for ACS from its two filter wheels `FILTER1` and `FILTER2`, leaving out a `CLEAR` element; the AB zeropoint −2.5 log10(`PHOTFLAM`) − 5 log10(`PHOTPLAM`) − 2.408 of a drizzled product (`FILENAME` with `_dr`) in electrons per second | the zeropoint of any other product: `flt` and `flc` exposures need the pixel area map first |
+| HST images | `TELESCOP = 'HST'` | the detector `DETECTOR`; the drizzle kernel `D001KERN`, which shows that a drizzled image was resampled; the start and end of the observation, `EXPSTART` and `EXPEND`, as Modified Julian Dates; the filter from `FILTER`, or for ACS from its two filter wheels `FILTER1` and `FILTER2`, leaving out a `CLEAR` element; the AB zeropoint −2.5 log10(`PHOTFLAM`) − 5 log10(`PHOTPLAM`) − 2.408 of a drizzled product (`FILENAME` with `_dr`) in electrons per second | the zeropoint of any other product: `flt` and `flc` exposures need the pixel area map first |
 | HST images drizzled to count rates | `D001OUUN = 'cps'` | the unit, electrons per second, when `BUNIT` starts with `ELECTRONS`, whatever `BUNIT` says of the output; the AB zeropoint from `PHOTFLAM` and `PHOTPLAM`, also when `FILENAME` names an input exposure | the zeropoint when `PHOTFLAM` is 0, which means that the pipeline did not compute it; the unit when `BUNIT` does not name electrons, since the counts may then be DN |
 | Hubble eXtreme Deep Field mosaics | `XDFVER` | the AB zeropoint of the release for the filter, for pixels in electrons per second: F435W 25.68, F606W 26.51, F775W 25.69, F814W 25.94, F850LP 24.87, F105W 26.27, F125W 26.23, F140W 26.45, F160W 25.94; the release does not correct the drift of the ACS zeropoints, of order one percent, over the years it combines | |
 | HST/ACS Coma Cluster Treasury Survey images | `FILENAME` with `_ivm_drz_cl`, from program 10861 | the AB zeropoint of the survey for pixels in electrons per second, F475W 26.068 and F814W 25.937, in place of the zeropoint of `PHOTFLAM`, which some of these headers give as 0 | |

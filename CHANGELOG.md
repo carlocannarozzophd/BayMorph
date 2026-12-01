@@ -64,6 +64,15 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The observation advisor proposed the gain of the detector as the
+  effective gain of images that combine several exposures: a stack whose
+  `NCOMBINE` is above 1, an HST image drizzled to counts, and any image in
+  ADU per second. It now reads `NCOMBINE` in every header and the drizzle
+  kernel `D001KERN` of HST images, and for such images, as already for
+  images in electrons per second, proposes the gain of the detector only
+  with a declared resampling variance factor. When no keyword records a
+  combination, its note says so, instead of stating that the header
+  records none.
 * The header reader of the observation advisor, `baymorph config` and the
   metadata of every observation takes `SATURATE` or `SATLEVEL` as a level in
   the units of the image only when the image is in counts: ADU, DN, counts or
