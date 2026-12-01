@@ -134,6 +134,29 @@ def _normalize_target_position(
     return {"x": x, "y": y}
 
 
+def _require_target_inside_image(
+    target: Mapping[str, float], *, width: int, height: int
+) -> None:
+    """Refuse a target position in pixels that lies outside the image.
+
+    The whole image covers x from -0.5 to ``width - 0.5`` and y from -0.5 to
+    ``height - 0.5``, the rule of the working region and of the target stage
+    of the preparation.
+    """
+    x, y = target["x"], target["y"]
+
+    if not (-0.5 <= x <= width - 0.5 and -0.5 <= y <= height - 0.5):
+        raise ValueError(
+            f"The target position ({x:g}, {y:g}) lies outside the image of "
+            f"{width} x {height} pixels, which covers x from -0.5 to "
+            f"{width - 0.5:g} and y from -0.5 to {height - 0.5:g}. BayMorph "
+            "counts pixels from zero, x along the columns, so the centre of the "
+            "first pixel is (0, 0): a position read in DS9, which counts from "
+            "one, is larger by one on each axis, and x and y may have been "
+            "swapped."
+        )
+
+
 def image_sky_gives_the_gain(image: np.ndarray, *, floating_point: bool = True) -> bool:
     """Return whether the sky of an image may give the effective gain.
 
@@ -522,6 +545,8 @@ def make_config_from_fits(
     target_position : mapping, sequence, or {"center"}
         Explicit target-identification seed. The value ``"center"`` requests
         the detector centre and does not imply automatic target discovery.
+        A position in pixels of the whole image, zero-based, must lie inside
+        the image: from -0.5 to its size minus 0.5 on each axis.
         A mapping with ``ra`` and ``dec`` gives the target on the sky
         (ICRS), in degrees or as texts with their units; it is converted
         through the celestial WCS of the header and written to
@@ -637,6 +662,12 @@ def make_config_from_fits(
     if isinstance(normalized_target, SkyPosition):
         x, y = normalized_target.pixel(observation.metadata)
         normalized_target = {"x": round(x, 2), "y": round(y, 2)}
+    elif isinstance(normalized_target, dict):
+        _require_target_inside_image(
+            normalized_target,
+            width=int(observation.metadata.width),
+            height=int(observation.metadata.height),
+        )
 
     resolved_name = fits_path.stem if object_name is None else str(object_name).strip()
 

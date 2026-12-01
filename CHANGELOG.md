@@ -79,6 +79,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `make_config_from_fits` and `baymorph config --target-x --target-y`
+  refuse a target position outside the image, with the size of the
+  image; such a position was written, and the preparation then took
+  the detected source nearest to it.
 * `make_multi_observation_config` refuses, before writing any file, an
   observation whose YAML file would be the joint YAML (an observation
   named `joint`, or a `joint_output_path` equal to the file of an
