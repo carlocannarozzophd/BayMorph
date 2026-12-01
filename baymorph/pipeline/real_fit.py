@@ -133,11 +133,15 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
         if completion_path.exists() and not bool(
             model_config["outputs"].get("overwrite", False)
         ):
-            raise FileExistsError(
-                "A complete fit already exists for model "
-                f"{model_name!r}: {completion_path}. Use a new output "
-                "namespace, or set outputs.overwrite=true explicitly."
+            # A finished model is reloaded, not fitted again, so a run of
+            # several models that was interrupted continues with the models
+            # it has not fitted yet.
+            all_products[model_name] = _load_completed_model_fit(
+                model_config,
+                model_name=model_name,
+                completion_path=completion_path,
             )
+            continue
 
         _require_recordable_fit_config(model_config, model_name)
 
@@ -211,6 +215,49 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
         save_bayesian_model_comparison(resolved, comparison)
 
     return all_products
+
+
+def _load_completed_model_fit(
+    config: dict[str, Any], *, model_name: str, completion_path: Path
+) -> RealFitProducts:
+    """Reload the finished fit of one model made with this configuration.
+
+    The completion marker must record the digest of this model configuration,
+    the one it was written with; a fit made with another configuration, or
+    whose marker cannot be read, is refused, as is a reloaded fit whose
+    products cannot be read. A fast fit marked unreliable is reloaded as the
+    run that made it returned it.
+    """
+    advice = "Use a new output namespace, or set outputs.overwrite=true explicitly."
+    exists = (
+        f"A complete fit already exists for model {model_name!r}: "
+        f"{completion_path}."
+    )
+
+    try:
+        marker = json.loads(completion_path.read_text())
+    except (OSError, ValueError) as exc:
+        raise FileExistsError(
+            f"{exists} Its completion marker cannot be read ({exc}), so it is "
+            f"not reused. {advice}"
+        ) from exc
+
+    expected = _canonical_json_sha256(_checkpoint_signature_value(config))
+
+    if not isinstance(marker, dict) or marker.get("config_sha256") != expected:
+        raise FileExistsError(
+            f"{exists} It was made with another configuration, so it is not "
+            f"reused. {advice}"
+        )
+
+    try:
+        return load_real_fit_products(config, model_name, allow_unreliable=True)
+    except (OSError, ValueError, KeyError) as exc:
+        raise ValueError(
+            f"The complete fit of model {model_name!r} in "
+            f"{completion_path.parent} was made with this configuration, but "
+            f"its products cannot be reloaded: {exc}. {advice}"
+        ) from exc
 
 
 def _require_recordable_fit_config(config: dict[str, Any], model_name: str) -> None:

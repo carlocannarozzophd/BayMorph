@@ -64,6 +64,14 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A run of several models interrupted after its first model could not
+  continue: running it again stopped with `FileExistsError` at the finished
+  model, so the models after it were never fitted, although the tutorial
+  and the runner guide say that an interrupted analysis continues. `fit()`
+  now reloads the finished fit of a model whose `COMPLETE.json` records the
+  same configuration, says so, and goes on with the models not yet fitted;
+  a rerun of a finished analysis reloads its results. A finished fit made
+  with another configuration is still refused.
 * A multi-observation validation campaign resumed in the same root took
   any saved result as a completed case, whatever campaign, truth, noise,
   sampler or code had made it, and an empty or truncated result stopped

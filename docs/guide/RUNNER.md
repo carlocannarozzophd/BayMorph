@@ -74,11 +74,15 @@ inputs, the runner loads them and says so instead of rebuilding them; when
 they no longer match, it stops with an error rather than use them. An
 interrupted analysis therefore continues by running it again.
 
-A finished fit is never overwritten by accident: with
-`outputs.overwrite: false`, the default, `fit()` raises `FileExistsError`
-when the model has already been fitted. To fit again, set
-`outputs.overwrite: true`, or, better, give the analysis a new
-`object.name`, so that the earlier results stay as they are.
+A finished fit is never overwritten by accident. With
+`outputs.overwrite: false`, the default, `fit()` reloads the finished fit of
+a model made with the same configuration, which its `COMPLETE.json`
+records, instead of fitting it again, says so, and goes on with the models
+not yet fitted: an interrupted run of several models continues where it
+stopped. It raises `FileExistsError` when the finished fit was made with
+another configuration. To fit again, set `outputs.overwrite: true`, or,
+better, give the analysis a new `object.name`, so that the earlier results
+stay as they are.
 
 A fit interrupted before it finished resumes from its checkpoint when the
 sampler keeps one: set `fit.sampler.init.filepath: auto` for Nautilus, or

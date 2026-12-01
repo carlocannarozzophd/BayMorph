@@ -32,6 +32,7 @@ from baymorph.pipeline.multi_observation_fit import (
     run_multi_observation_fit_from_config,
 )
 from baymorph.pipeline.multi_observation_outputs import multi_observation_paths
+from baymorph.pipeline.outputs import pipeline_paths
 from baymorph.pipeline.psf_candidate_screen import (
     PointSourceScreenChangeError,
     PointSourceScreenError,
@@ -787,13 +788,34 @@ class BayMorphRunner:
 
         self._ensure_observation_noise_calibration(self.config)
 
+        completed = self._completed_fit_models(self.config)
+
         self.fit_result = run_real_fit(self.config)
 
         self.profile_bands = None
 
+        # The fit reloads a finished model only when its marker records this
+        # configuration, and refuses it otherwise, so a marker present before
+        # a fit that returned means the model was reused.
+        for model_name in completed:
+            self._status(f"Accepted fit of model '{model_name}' reused")
+
         self._status("Bayesian fitting completed")
 
         return self.fit_result
+
+    def _completed_fit_models(self, config: Mapping[str, Any]) -> list[str]:
+        """Return the models whose finished fit the next fit will reload."""
+        if not self._reuses_products(config):
+            return []
+
+        fits = pipeline_paths(config)["fits"]
+
+        return [
+            str(model_name)
+            for model_name in config["fit"]["models"]
+            if fits[model_name]["complete"].exists()
+        ]
 
     def _joint_diagnostic_kwargs(self) -> dict[str, Path]:
         """Return the ``base_dir`` keyword of the joint diagnostics.
