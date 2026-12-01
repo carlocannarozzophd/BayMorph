@@ -87,6 +87,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* In the preparation-free SBC of two observations, a drawn centre now
+  moves the source on the detector. The world coordinates of every image
+  used to follow the drawn ra and dec, so the source sat on the same pixel
+  in every case and the sub-pixel phase, the offset from the image centre
+  and the registration of the two images were never varied. The sky
+  position of the reference pixel is now the ra and dec of the reference
+  truth, which must lie inside the prior of the centre.
 * The repeated-noise campaign through the image preparation,
   MultiObservationNoiseCampaign, now builds for each observation the
   calibration of the sky correlation and its nearest-neighbour

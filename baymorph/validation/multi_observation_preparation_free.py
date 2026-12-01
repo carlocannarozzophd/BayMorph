@@ -331,15 +331,25 @@ def _make_observation_wcs(
     observation_truth: ObservationTruth,
     metadata: Mapping[str, Any],
 ) -> WCS:
-    """Build one native synthetic WCS from the validation truth."""
+    """Build one native synthetic WCS from the validation truth.
+
+    The reference pixel ``crpix`` and its sky position ``crval`` (ra, dec in
+    degrees) come from the observation metadata when given. Otherwise the
+    reference pixel is the image centre and its sky position the ra, dec of
+    the truth, so the source sits on the reference pixel.
+    """
     crpix = metadata.get("crpix")
     if crpix is None:
         ny, nx = observation_truth.image_shape
         crpix = (0.5 * (nx + 1), 0.5 * (ny + 1))
 
+    crval = metadata.get("crval")
+    if crval is None:
+        crval = (truth.parameter("ra"), truth.parameter("dec"))
+
     return MultiObservationValidationWorkspace._make_wcs(
-        ra=truth.parameter("ra"),
-        dec=truth.parameter("dec"),
+        ra=float(crval[0]),
+        dec=float(crval[1]),
         pixel_scale_arcsec=observation_truth.pixel_scale,
         rotation_deg=float(metadata.get("rotation_deg", 0.0)),
         crpix=(float(crpix[0]), float(crpix[1])),

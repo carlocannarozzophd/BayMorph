@@ -98,7 +98,13 @@ def draw_multi_observation_sbc_truth(
     truth_seed_base: int = 30000,
     noise_seed_base: int = 40000,
 ) -> MultiObservationSBCTruthDraw:
-    """Draw one reproducible SBC truth from the fixed inference prior."""
+    """Draw one reproducible SBC truth from the fixed inference prior.
+
+    Each drawn observation keeps the fixed geometry of the reference truth.
+    The sky position of its reference pixel, ``crval`` in its metadata, is
+    the ra, dec of the reference truth, which must lie inside the prior of
+    the centre; a drawn ra, dec therefore moves the source on the detector.
+    """
     if not isinstance(reference_truth, MultiObservationGroundTruth):
         raise TypeError(
             "reference_truth must be a MultiObservationGroundTruth instance."
@@ -131,6 +137,7 @@ def draw_multi_observation_sbc_truth(
     }
 
     parameter_layout = build_multi_observation_parameter_layout(layout_config)
+    sky_reference = _sbc_sky_reference(reference_truth, parameter_layout)
 
     truth_seed = truth_seed_base + index
     rng = np.random.default_rng(truth_seed)
@@ -157,6 +164,7 @@ def draw_multi_observation_sbc_truth(
             + index * len(observations)
             + offset
         )
+        metadata["crval"] = sky_reference
 
         drawn_observations[name] = ObservationTruth(
             image_shape=reference.image_shape,
@@ -184,6 +192,34 @@ def draw_multi_observation_sbc_truth(
         parameter_layout=parameter_layout,
         truth_seed=truth_seed,
     )
+
+
+def _sbc_sky_reference(
+    reference_truth: MultiObservationGroundTruth,
+    parameter_layout: MultiObservationParameterLayout,
+) -> tuple[float, float]:
+    """Return the fixed sky position, ra and dec, of every reference pixel.
+
+    It is the ra, dec of the reference truth. Both must lie inside the prior
+    of the centre, so that every drawn centre falls near the reference pixel.
+    """
+    bounds = parameter_layout.parameter_set.bounds
+    reference = []
+
+    for name in ("ra", "dec"):
+        value = float(reference_truth.parameter(name))
+        lower, upper = bounds[name]
+
+        if not lower <= value <= upper:
+            raise ValueError(
+                f"The {name} of the SBC reference truth, {value!r} deg, lies "
+                f"outside its prior [{lower!r}, {upper!r}] deg, while it is "
+                "the sky position of the reference pixel of every image."
+            )
+
+        reference.append(value)
+
+    return reference[0], reference[1]
 
 
 def build_preparation_free_sbc_case(
