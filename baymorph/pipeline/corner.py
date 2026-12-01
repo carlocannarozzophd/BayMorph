@@ -9,6 +9,7 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 
+from baymorph.models.geometry import parameter_periods
 from baymorph.pipeline.image_preparation import (
     load_image_preparation_products,
 )
@@ -24,15 +25,79 @@ from baymorph.pipeline.diagnostics_common import (
     posterior_samples,
     resolve_diagnostic_config,
 )
+from baymorph.pipeline.prior_config import (
+    parse_prior_config,
+    prior_config_for_parameter,
+)
 from baymorph.plotting import corner_plot
 
 
 _posterior_samples = posterior_samples
 
 
+def _truth_on_prior_period(
+    value: float,
+    *,
+    name: str,
+    period: float,
+    priors: Mapping[str, Any],
+) -> float:
+    """Return a periodic truth on the period that starts at its prior bound.
+
+    A parameter with a declared period, such as a position angle, describes
+    the same model at ``value + k * period``; the posterior lies on the
+    branch of the declared prior. The truth is moved onto
+    ``[lower, lower + period)``, ``lower`` being the lower bound of that
+    prior, so that it is marked where the posterior of a correct recovery
+    lies. A value already in that interval is returned unchanged, bit for
+    bit; a prior without a lower bound leaves the value as given.
+
+    Raises
+    ------
+    ValueError
+        If the prior of the parameter is missing or cannot be parsed.
+    """
+    try:
+        prior = parse_prior_config(
+            prior_config_for_parameter(
+                name,
+                priors,
+            )
+        )
+    except (
+        TypeError,
+        ValueError,
+    ) as error:
+        raise ValueError(
+            f"The simulation truth of the periodic parameter {name!r} cannot "
+            "be placed on the period of its prior: "
+            f"{error}"
+        ) from error
+
+    lower = getattr(
+        prior,
+        "lower",
+        None,
+    )
+
+    if lower is None or lower <= value < lower + period:
+        return value
+
+    offset = (value - lower) % period
+
+    # The remainder of a value just below the lower bound can round up to the
+    # period itself, which would land on the excluded upper end.
+    if offset >= period:
+        offset -= period
+
+    return lower + offset
+
+
 def _simulation_truth_vector(
     config: Mapping[str, Any],
     parameter_names,
+    *,
+    model_name: str,
 ) -> list[float | None] | None:
     """Return simulation truth aligned to the sampled parameter order.
 
@@ -52,6 +117,10 @@ def _simulation_truth_vector(
 
     Truth ``x0``/``y0`` are full-image coordinates while sampled positions are
     cutout coordinates, so the prepared cutout origin is subtracted.
+
+    A parameter for which ``model_name`` declares a period, such as a
+    position angle, has its truth moved onto the period that starts at the
+    lower bound of its prior in ``fit.priors``, where the posterior lies.
 
     Returns
     -------
@@ -110,6 +179,15 @@ def _simulation_truth_vector(
         ),
     }
 
+    periods = parameter_periods(
+        model_name
+    )
+    model_priors = (
+        config.get("fit", {})
+        .get("priors", {})
+        .get(model_name, {})
+    )
+
     values: list[float | None] = []
 
     for name in parameter_names:
@@ -119,14 +197,23 @@ def _simulation_truth_vector(
             )
             continue
 
+        value = float(
+            truth[name]
+        ) - origin.get(
+            name,
+            0.0,
+        )
+
+        if name in periods:
+            value = _truth_on_prior_period(
+                value,
+                name=name,
+                period=periods[name],
+                priors=model_priors,
+            )
+
         values.append(
-            float(
-                truth[name]
-            )
-            - origin.get(
-                name,
-                0.0,
-            )
+            value
         )
 
     if all(
@@ -247,6 +334,7 @@ def run_corner_diagnostics(
             truths = _simulation_truth_vector(
                 resolved_config,
                 fit.posterior.parameter_names,
+                model_name=model_name,
             )
 
             if truths is not None:

@@ -74,6 +74,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The corner plot of a simulated fit marks the true position angle on the
+  period of its declared prior, where the posterior of a correct recovery
+  lies, for every parameter the model declares periodic. A truth recorded
+  before the simulator reduced the angle, or a prior declared on another
+  period such as [0, pi), used to put the marker half a turn away.
 * corner_plot(write_medians=True) now keeps the title it is given. It used
   to print the median and interval of the last parameter in its place, and
   as a figure title when none was given.

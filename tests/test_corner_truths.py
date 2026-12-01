@@ -258,6 +258,7 @@ def test_truth_positions_are_transformed_into_cutout_coordinates(
             "x0",
             "y0",
         ],
+        model_name="single_sersic",
     )
 
     # Only positions are offset; fluxes and sizes are frame-independent.
@@ -294,6 +295,7 @@ def test_simulated_sky_is_never_marked_as_background_level(
             "flux",
             "background_level",
         ],
+        model_name="single_sersic",
     )
 
     assert values == [
@@ -330,6 +332,7 @@ def test_missing_truth_file_yields_no_markers(
         [
             "flux",
         ],
+        model_name="single_sersic",
     ) is None
 
 
@@ -357,6 +360,7 @@ def test_truth_without_any_sampled_match_yields_no_markers(
             "flux",
             "background_level",
         ],
+        model_name="single_sersic",
     ) is None
 
 
@@ -389,4 +393,5 @@ def test_missing_cutout_bounds_fail_closed(
             [
                 "x0",
             ],
+            model_name="single_sersic",
         )
