@@ -87,6 +87,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* ObservationAdvisor, and so baymorph config --advise, now refuses a
+  target given in pixels outside the image when it is created, with the
+  rule and the message of the configuration maker. It used to accept it,
+  inspect the image about it and announce the preparation before the
+  configuration maker stopped it.
 * The observation advisor no longer multiplies by the exposure time the
   equivalent gain that SWarp writes for a coadd in ADU per second. SWarp
   computes that gain after scaling and stacking the inputs, so it is

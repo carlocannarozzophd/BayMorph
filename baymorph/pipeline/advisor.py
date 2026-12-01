@@ -38,7 +38,10 @@ from baymorph.pipeline.config import (
     resolve_config,
     validate_fit_priors,
 )
-from baymorph.pipeline.config_maker import make_config_from_fits
+from baymorph.pipeline.config_maker import (
+    _require_target_inside_image,
+    make_config_from_fits,
+)
 from baymorph.pipeline.image_preparation import (
     load_image_preparation_products,
     prepare_real_fits_image,
@@ -947,7 +950,8 @@ class ObservationAdvisor:
         ``{"x": ..., "y": ...}`` in pixels of the whole image, ``"center"``,
         or ``{"ra": ..., "dec": ...}`` on the sky (ICRS), in degrees or as
         texts with their units, which the advisor converts to pixels through
-        the celestial WCS of the header (:class:`SkyPosition`).
+        the celestial WCS of the header (:class:`SkyPosition`). A position
+        in pixels outside the image is refused when the advisor is created.
     hdu : int or str, optional
         Index or ``EXTNAME`` of the HDU that holds the image, written to
         ``data.hdu`` of the proposed configuration.
@@ -994,11 +998,33 @@ class ObservationAdvisor:
 
         self.target_position = _sky_or_given(target_position)
         self.hdu = hdu
+        self._require_pixel_target_inside_image()
         self.calibration = validate_declarations(calibration)
         self.online = online
         self.region = validate_region(region)
         self._inspection: ObservationInspection | None = None
         self._settled: _SettledCalibration | None = None
+
+    def _require_pixel_target_inside_image(self) -> None:
+        """Refuse a target given in pixels that lies outside the image.
+
+        The rule is that of the configuration maker, applied when the
+        advisor is created, before the image is inspected or prepared. A
+        target on the sky is refused outside the image when it is converted
+        to pixels.
+        """
+        target = self.target_position
+
+        if target is None or isinstance(target, (str, SkyPosition)):
+            return
+
+        metadata = read_observation_metadata(self.fits_path, hdu=self.hdu)
+        x, y = self._resolve_target(metadata)
+        _require_target_inside_image(
+            {"x": x, "y": y},
+            width=int(metadata.width),
+            height=int(metadata.height),
+        )
 
     @classmethod
     def from_project(
