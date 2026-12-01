@@ -193,3 +193,49 @@ def test_a_case_whose_identity_cannot_be_recorded_stops_before_its_fit(tmp_path)
         campaign.run_case(0)
 
     assert not campaign._case_dir(0).exists()
+
+
+def test_failures_of_the_workspace_and_of_the_save_are_recorded(
+    tmp_path, monkeypatch
+):
+    from baymorph.validation import multi_observation_campaign as module
+
+    campaign = _campaign(tmp_path)
+
+    def broken_workspace(self, case_id, truth, *, sampler):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(
+        module.MultiObservationValidationWorkspace, "write_case", broken_workspace
+    )
+
+    with pytest.raises(OSError, match="disk full"):
+        campaign.run_case(0)
+
+    assert "stage: workspace" in campaign._failure_path(0).read_text()
+
+    monkeypatch.setattr(
+        module.MultiObservationValidationWorkspace,
+        "write_case",
+        lambda self, case_id, truth, *, sampler: tmp_path / "joint.yaml",
+    )
+    monkeypatch.setattr(
+        MultiObservationNoiseCampaign,
+        "_prepare_observations",
+        staticmethod(lambda path: None),
+    )
+    monkeypatch.setattr(
+        module,
+        "run_multi_observation_inference_from_config",
+        lambda path: _result(campaign),
+    )
+
+    def broken_save(self, index, inference_result, identity=None):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(MultiObservationNoiseCampaign, "_save_result", broken_save)
+
+    with pytest.raises(OSError, match="read-only"):
+        campaign.run_case(1)
+
+    assert "stage: result_persistence" in campaign._failure_path(1).read_text()

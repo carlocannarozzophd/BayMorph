@@ -99,6 +99,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A validation campaign now writes the failure record of a case whose
+  workspace or saved result could not be written, as it already did for a
+  failed preparation or fit; it used to report the failure without a
+  record.
 * A joint fit whose configuration holds a value its completion marker
   cannot record, such as a Python object passed as a native sampler option
   or a NaN, is now refused before any work, as the fit of one image

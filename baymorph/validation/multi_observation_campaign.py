@@ -237,11 +237,19 @@ class MultiObservationNoiseCampaign:
             )
         )
 
-        joint_path = workspace.write_case(
-            case_id,
-            case_truth,
-            sampler=self.sampler,
-        )
+        try:
+            joint_path = workspace.write_case(
+                case_id,
+                case_truth,
+                sampler=self.sampler,
+            )
+        except Exception as exc:
+            self._write_failure(
+                index=index,
+                stage="workspace",
+                exc=exc,
+            )
+            raise
 
         try:
             self._prepare_observations(
@@ -276,11 +284,19 @@ class MultiObservationNoiseCampaign:
             - start
         )
 
-        self._save_result(
-            index,
-            inference_result,
-            identity,
-        )
+        try:
+            self._save_result(
+                index,
+                inference_result,
+                identity,
+            )
+        except Exception as exc:
+            self._write_failure(
+                index=index,
+                stage="result_persistence",
+                exc=exc,
+            )
+            raise
 
         failure_path = self._failure_path(
             index
