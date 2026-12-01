@@ -21,9 +21,10 @@ def object_output_dir(config: dict[str, Any]) -> Path:
     Returns
     -------
     pathlib.Path
-        Output directory for the configured object.
+        Output directory for the configured object. A leading ``~`` of
+        ``outputs.root`` is expanded to the home directory.
     """
-    root = Path(config["outputs"]["root"])
+    root = Path(config["outputs"]["root"]).expanduser()
     object_name = config["object"]["name"]
     return root / object_name
 

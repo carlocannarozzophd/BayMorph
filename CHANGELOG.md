@@ -64,6 +64,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A leading `~` of `outputs.root` and of `data.mask_path` is now the home
+  directory wherever the configuration comes from. Only a configuration kept
+  in a `configs/` folder used to expand it: from any other file, or from a
+  dictionary, the run made a folder named `~` in the working directory while
+  the FITS files went to the real home, and a curated mask under `~` was not
+  found. `baymorph config --outputs-root` expands it too, as `--advise`
+  already did.
 * `object.name` must be one directory name: an empty name, `.`, `..`, or a
   name with `/` or `\`, such as an absolute path, is rejected at validation,
   before any directory is made, and so is such a name given to `baymorph

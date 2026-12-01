@@ -1605,7 +1605,16 @@ def resolve_config(config: dict[str, Any]) -> dict[str, Any]:
 
     resolved["object"]["name"] = str(resolved["object"]["name"])
     resolved["data"]["image_path"] = str(Path(resolved["data"]["image_path"]))
-    resolved["outputs"]["root"] = str(Path(resolved["outputs"]["root"]))
+
+    # A leading '~' is expanded here, once, wherever the configuration comes
+    # from: the readers of the image expand it themselves, but the output
+    # tree and the curated mask would otherwise take it literally.
+    resolved["outputs"]["root"] = str(Path(resolved["outputs"]["root"]).expanduser())
+
+    if resolved["data"].get("mask_path") is not None:
+        resolved["data"]["mask_path"] = str(
+            Path(resolved["data"]["mask_path"]).expanduser()
+        )
 
     return resolved
 

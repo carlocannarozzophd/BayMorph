@@ -412,7 +412,7 @@ def _command_config(args: argparse.Namespace) -> int:
         model_name=models[0],
         model_priors=(None if model_priors is None else model_priors[models[0]]),
         sampler=args.sampler,
-        outputs_root=args.outputs_root,
+        outputs_root=str(Path(args.outputs_root).expanduser()),
         overwrite=args.overwrite,
         cutout_mode=args.cutout_mode,
         fixed_size=args.cutout_size,

@@ -72,14 +72,19 @@ def test_a_directory_name_is_accepted(name: Any) -> None:
     assert resolve_config(_config(name))["object"]["name"] == str(name)
 
 
-@pytest.mark.parametrize("name", ["..", "", "/tmp/elsewhere"])
+@pytest.mark.parametrize("name", ["..", "", "absolute"])
 def test_no_directory_is_made_for_a_refused_name(tmp_path: Path, name: str) -> None:
     root = tmp_path / "project" / "runs"
+    elsewhere = tmp_path / "elsewhere"
+
+    if name == "absolute":
+        name = str(elsewhere)
 
     with pytest.raises(ValueError, match="object.name"):
         make_output_tree(_config(name, root=root))
 
     assert not (tmp_path / "project").exists()
+    assert not elsewhere.exists()
 
 
 def test_the_config_command_refuses_an_escaping_name(

@@ -296,7 +296,7 @@ class BayMorphRunner:
         """Return the configured output root directory."""
         self._require_single_observation("output_dir")
 
-        return Path(self.config["outputs"]["root"])
+        return Path(self.config["outputs"]["root"]).expanduser()
 
     @property
     def run_dir(self) -> Path:
