@@ -60,6 +60,7 @@ from baymorph.pipeline.opening import open_configured_observation
 from baymorph.pipeline.outputs import (
     make_output_tree,
     pipeline_paths,
+    remove_diagnostic_figures,
     save_fit_resolved_config,
 )
 from baymorph.pipeline.prior_config import (
@@ -140,9 +141,10 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
 
         _require_recordable_fit_config(model_config, model_name)
 
-        # The earlier marker and configuration of the model are replaced only
-        # after the priors, the problem and the checkpoint have been validated,
-        # so a refused run leaves the earlier products byte-identical.
+        # The earlier marker, figures and configuration of the model are
+        # replaced only after the priors, the problem and the checkpoint have
+        # been validated, so a refused run leaves the earlier products
+        # byte-identical.
         products = _execute_single_model_fit(
             model_name=model_name,
             image_products=image_products,
@@ -249,12 +251,14 @@ def _start_model_fit_output(
     """Replace the completion marker and configuration of a model fit.
 
     Called after every identity and checkpoint check of the fit has passed
-    and before the sampler starts: the earlier marker is removed and the
-    configuration of this fit is written in its place.
+    and before the sampler starts: the earlier marker and the diagnostic
+    figures drawn from the earlier posterior are removed, and the
+    configuration of this fit is written in their place.
     """
     if completion_path.exists():
         completion_path.unlink()
 
+    remove_diagnostic_figures(config, model_name)
     save_fit_resolved_config(config, model_name)
 
 

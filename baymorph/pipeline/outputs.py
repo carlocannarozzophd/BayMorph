@@ -135,6 +135,48 @@ def diagnostic_format(config: dict[str, Any]) -> str:
     return str(config.get("diagnostics", {}).get("format", "pdf")).lower()
 
 
+DIAGNOSTIC_FIGURE_KEYS = ("corner", "residual", "radial_profile")
+"""Keys of the diagnostic figures of a model fit in :func:`pipeline_paths`."""
+
+
+def remove_diagnostic_figures(config: dict[str, Any], model_name: str) -> list[Path]:
+    """Remove the diagnostic figures of one model fit, in every figure format.
+
+    A new fit replaces the posterior of the model, so the figures drawn from
+    the earlier posterior must not stay beside it. Each figure is removed in
+    every format that Matplotlib writes, since ``diagnostics.format`` may have
+    changed since it was drawn; no other file is touched.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved or resolvable pipeline configuration.
+    model_name : str
+        Model, listed in ``fit.models``, whose fit directory is cleared of
+        figures.
+
+    Returns
+    -------
+    list of pathlib.Path
+        The figures removed.
+    """
+    from matplotlib.backend_bases import FigureCanvasBase
+
+    paths = pipeline_paths(config)["fits"][model_name]
+    extensions = sorted(FigureCanvasBase.get_supported_filetypes())
+    removed = []
+
+    for key in DIAGNOSTIC_FIGURE_KEYS:
+        for extension in extensions:
+            figure = paths[key].with_suffix(f".{extension}")
+
+            if figure.is_file():
+                figure.unlink()
+                removed.append(figure)
+
+    return removed
+
+
 def pipeline_paths(config: dict[str, Any]) -> dict[str, Any]:
     """Build the standard output-path dictionary for a pipeline run.
 

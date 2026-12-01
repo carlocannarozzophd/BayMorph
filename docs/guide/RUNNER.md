@@ -98,7 +98,11 @@ A fit of one observation stopped before its sampling starts, by its priors,
 its inputs or its checkpoint, leaves the earlier products of the model as
 they were: the completion marker `COMPLETE.json` and the
 `config_resolved.yaml` of the model are replaced only once every check has
-passed.
+passed. At that point the diagnostic figures of the earlier fit of the model,
+`corner`, `data_model_residual` and `radial_profile` in any format, are
+removed too, since they were drawn from the posterior that the new fit
+replaces; `diagnostics=True`, `runner.diagnostics()` or `baymorph run` draws
+those of the new fit.
 
 !!! note "Changing the configuration"
 

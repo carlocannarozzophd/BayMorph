@@ -64,6 +64,14 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* When a model is fitted again, for example under `outputs.overwrite: true`,
+  the corner plot, the residual maps and the radial profile of its earlier
+  fit are now removed, in any figure format, together with its completion
+  marker, once every check of the new fit has passed. They used to stay
+  beside the new posterior and its completion marker whenever the
+  diagnostics were not drawn again, as with `runner.run()`, `baymorph run
+  --no-diagnostics`, a disabled figure or a changed `diagnostics.format`. A
+  fit refused by its checks keeps them as they were.
 * `baymorph config` no longer replaces an existing YAML file: the file is
   meant to be edited by hand, for example to declare the effective gain, and
   repeating the command used to overwrite those edits silently. It now stops
