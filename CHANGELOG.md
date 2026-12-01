@@ -74,6 +74,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The target selector now tells a user without Plotly, ipywidgets or
+  anywidget to install baymorph[interactive]; it named baymorph[notebooks],
+  an extra that does not exist, so following the advice installed nothing.
 * The corner plot of a simulated fit marks the true position angle on the
   period of its declared prior, where the posterior of a correct recovery
   lies, for every parameter the model declares periodic. A truth recorded

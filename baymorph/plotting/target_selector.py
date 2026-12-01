@@ -186,8 +186,8 @@ class TargetSelector:
         except ImportError as error:
             raise ImportError(
                 "Interactive target selection requires the BayMorph "
-                "notebook dependencies. Install them with "
-                "`pip install 'baymorph[notebooks]'`."
+                "interactive dependencies. Install them with "
+                "`pip install 'baymorph[interactive]'`."
             ) from error
 
         display, raw, x_values, y_values = self._preview()
@@ -227,8 +227,8 @@ class TargetSelector:
         except Exception as error:
             raise RuntimeError(
                 "Plotly FigureWidget could not be initialized. Install "
-                "the complete notebook environment with "
-                "`pip install 'baymorph[notebooks]'`."
+                "the complete interactive environment with "
+                "`pip install 'baymorph[interactive]'`."
             ) from error
 
         height, width = self.image.shape
