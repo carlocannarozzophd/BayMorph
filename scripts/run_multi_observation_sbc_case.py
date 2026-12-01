@@ -121,6 +121,8 @@ def main() -> None:
     result_path = campaign._result_path(args.index)
 
     if result_path.exists():
+        # Raises when the saved result is not this case of this campaign.
+        campaign.load_case(args.index)
         print(
             f"{campaign._case_id(args.index)} already completed: "
             f"{result_path}"

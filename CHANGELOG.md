@@ -64,6 +64,18 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A multi-observation validation campaign resumed in the same root took
+  any saved result as a completed case, whatever campaign, truth, noise,
+  sampler or code had made it, and an empty or truncated result stopped
+  the whole run. Each case result now records the identity of its case:
+  its truth with the observation setup and noise seeds, the sampler
+  settings, and the BayMorph source and library versions. Only the same
+  case of the same campaign reuses it; any other result is refused, with a
+  new root as the remedy, and one that cannot be read counts as a failed
+  case. The driver of the simulation-based calibration checks the same.
+* InferenceResult.save writes the archive to a temporary file and renames
+  it, so an interrupted save leaves the earlier file or none, never a
+  truncated archive.
 * The observation advisor proposed the gain of the detector as the
   effective gain of images that combine several exposures: a stack whose
   `NCOMBINE` is above 1, an HST image drizzled to counts, and any image in

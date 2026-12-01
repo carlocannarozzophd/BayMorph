@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -369,6 +370,12 @@ class InferenceResult:
             The path of the archive written: ``path`` itself when its name
             ends in ``.npz``, otherwise ``path`` with ``.npz`` appended, the
             name NumPy gives the file.
+
+        Notes
+        -----
+        The archive is written to a temporary file in the same directory
+        and then renamed, so an interrupted save leaves either the earlier
+        file or none, never a truncated archive.
         """
         output_path = Path(path)
 
@@ -483,10 +490,25 @@ class InferenceResult:
                     self.evidence.uncertainty_kind
                 )
 
-        np.savez_compressed(
-            output_path,
-            **arrays,
+        # The archive is written beside its destination and moved into place
+        # in one step, so an interrupted save never leaves a truncated file
+        # under the final name.
+        temporary = output_path.with_name(
+            f".{output_path.name}.{os.getpid()}.tmp"
         )
+
+        try:
+            with temporary.open("wb") as stream:
+                np.savez_compressed(
+                    stream,
+                    **arrays,
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+
+            os.replace(temporary, output_path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
         return output_path
 

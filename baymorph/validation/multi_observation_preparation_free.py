@@ -281,7 +281,7 @@ class PreparationFreeMultiObservationNoiseCampaign(MultiObservationNoiseCampaign
             raise
 
         runtime_seconds = perf_counter() - start
-        inference_result.save(self._result_path(index))
+        self._save_result(index, inference_result)
 
         failure_path = self._failure_path(index)
         if failure_path.exists():

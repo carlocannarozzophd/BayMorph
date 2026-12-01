@@ -277,6 +277,7 @@ def test_preparation_free_campaign_uses_direct_problem_and_pocomc(
 
     class FakeInferenceResult:
         diagnostics = {}
+        provenance = {}
 
         def save(self, path):
             output = Path(path)

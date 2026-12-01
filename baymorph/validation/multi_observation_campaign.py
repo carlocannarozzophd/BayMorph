@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
+from typing import Any
 
 import yaml
 
+from baymorph.pipeline.checkpoint_signing import (
+    baymorph_source_signature,
+    canonical_json_sha256,
+    checkpoint_runtime_versions,
+    checkpoint_signature_value,
+    qualified_class_name,
+)
 from baymorph.pipeline.image_preparation import (
     prepare_real_image_from_config,
 )
@@ -26,6 +35,25 @@ from baymorph.validation.multi_observation_workspace import (
     MultiObservationValidationWorkspace,
 )
 from baymorph.validation.recovery import RecoveryResult
+
+
+CASE_IDENTITY_KEY = "validation_campaign_case"
+"""Provenance entry of a saved case result that records its campaign case."""
+
+
+class CampaignCaseMismatchError(ValueError):
+    """A saved case result belongs to another campaign or code version."""
+
+
+def _plain(value: Any) -> Any:
+    """Return a value with every mapping turned into a plain dictionary."""
+    if isinstance(value, Mapping):
+        return {str(key): _plain(item) for key, item in value.items()}
+
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+
+    return value
 
 
 @dataclass(frozen=True)
@@ -68,14 +96,24 @@ class MultiObservationNoiseCampaign:
         ----------
         resume : bool, default=True
             Load existing inference results instead of rerunning completed
-            cases.
+            cases. A result is reused only when it records the identity of
+            the same case of this campaign: its truth, observation setup,
+            sampler settings and the BayMorph source and library versions.
         continue_on_failure : bool, default=True
-            Record failed cases and continue with the remaining campaign.
+            Record failed cases and continue with the remaining campaign. A
+            saved result that cannot be read counts as a failed case.
 
         Returns
         -------
         list of RecoveryResult
             Successfully completed recovery results.
+
+        Raises
+        ------
+        CampaignCaseMismatchError
+            If a saved result belongs to another campaign, another case or
+            another code version, whatever ``continue_on_failure`` says: the
+            campaign root must then be a new one.
         """
         results = []
 
@@ -88,15 +126,34 @@ class MultiObservationNoiseCampaign:
                     index
                 ).exists()
             ):
+                try:
+                    reused = self.load_case(
+                        index
+                    )
+                except CampaignCaseMismatchError:
+                    raise
+                except Exception as exc:
+                    if not continue_on_failure:
+                        raise
+
+                    self._write_failure(
+                        index=index,
+                        stage="resume",
+                        exc=exc,
+                    )
+                    print(
+                        f"Recorded failure for "
+                        f"{self._case_id(index)}"
+                    )
+                    continue
+
                 print(
                     f"Reusing completed "
                     f"{self._case_id(index)}"
                 )
 
                 results.append(
-                    self.load_case(
-                        index
-                    )
+                    reused
                 )
                 continue
 
@@ -184,10 +241,9 @@ class MultiObservationNoiseCampaign:
             - start
         )
 
-        inference_result.save(
-            self._result_path(
-                index
-            )
+        self._save_result(
+            index,
+            inference_result,
         )
 
         failure_path = self._failure_path(
@@ -207,7 +263,15 @@ class MultiObservationNoiseCampaign:
         self,
         index: int,
     ) -> RecoveryResult:
-        """Load one previously completed campaign case."""
+        """Load one previously completed case of this campaign.
+
+        Raises
+        ------
+        FileNotFoundError
+            If the case has no saved result.
+        CampaignCaseMismatchError
+            If the saved result does not record the identity of this case.
+        """
         self._validate_index(
             index
         )
@@ -228,11 +292,135 @@ class MultiObservationNoiseCampaign:
             )
         )
 
+        self._require_case_identity(
+            index,
+            inference_result,
+        )
+
         return self._recovery_result(
             index=index,
             inference_result=inference_result,
             runtime_seconds=None,
         )
+
+    def case_identity(
+        self,
+        index: int,
+    ) -> dict[str, Any]:
+        """Return what a saved result must record to stand for one case.
+
+        The identity holds the campaign class, the case, its truth with the
+        observation setup and noise seeds, the sampler settings, and the
+        BayMorph source and library versions, the same pins that a sampler
+        checkpoint carries.
+        """
+        truth = self._truth_for_case(
+            index
+        )
+
+        return {
+            "schema": "baymorph_validation_campaign_case_v1",
+            "campaign": qualified_class_name(
+                self
+            ),
+            "case_id": self._case_id(
+                index
+            ),
+            "truth": checkpoint_signature_value(
+                _plain(
+                    {
+                        "model_name": truth.model_name,
+                        "parameters": truth.parameters,
+                        "observations": {
+                            name: {
+                                "image_shape": observation.image_shape,
+                                "pixel_scale": observation.pixel_scale,
+                                "psf_metadata": observation.psf_metadata,
+                                "noise_metadata": observation.noise_metadata,
+                                "metadata": observation.metadata,
+                            }
+                            for name, observation in truth.observations.items()
+                        },
+                        "random_seed": truth.random_seed,
+                        "metadata": truth.metadata,
+                    }
+                )
+            ),
+            "sampler": checkpoint_signature_value(
+                _plain(
+                    self.sampler
+                )
+            ),
+            "baymorph_source": baymorph_source_signature(),
+            "runtime_versions": checkpoint_runtime_versions(),
+        }
+
+    def _save_result(
+        self,
+        index: int,
+        inference_result: InferenceResult,
+    ) -> Path:
+        """Save the result of one case with the identity of the case."""
+        identity = self.case_identity(
+            index
+        )
+
+        inference_result.provenance = {
+            **inference_result.provenance,
+            CASE_IDENTITY_KEY: {
+                "sha256": canonical_json_sha256(
+                    identity
+                ),
+                "case_id": identity[
+                    "case_id"
+                ],
+                "campaign": identity[
+                    "campaign"
+                ],
+            },
+        }
+
+        return inference_result.save(
+            self._result_path(
+                index
+            )
+        )
+
+    def _require_case_identity(
+        self,
+        index: int,
+        inference_result: InferenceResult,
+    ) -> None:
+        """Refuse a saved result that does not stand for this case."""
+        recorded = inference_result.provenance.get(
+            CASE_IDENTITY_KEY
+        )
+        expected = canonical_json_sha256(
+            self.case_identity(
+                index
+            )
+        )
+        result_path = self._result_path(
+            index
+        )
+        remedy = (
+            "A campaign reuses only results of its own cases, made with the "
+            "same truth, observation setup, sampler settings and code; run "
+            "this campaign under a new root, or move the earlier results away."
+        )
+
+        if not isinstance(recorded, Mapping) or "sha256" not in recorded:
+            raise CampaignCaseMismatchError(
+                f"The saved result {result_path} records no campaign case, so "
+                f"it cannot stand for {self._case_id(index)}. {remedy}"
+            )
+
+        if recorded["sha256"] != expected:
+            raise CampaignCaseMismatchError(
+                f"The saved result {result_path} was made for another "
+                f"campaign, case or code version than "
+                f"{self._case_id(index)} of this campaign. {remedy}"
+            )
 
     def _recovery_result(
         self,
