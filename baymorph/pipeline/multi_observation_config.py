@@ -474,7 +474,10 @@ def validate_multi_observation_psf_domains(
     states it in one observation, and must keep the bounds of that
     observation's PSF.
 
-    A hierarchical or wavelength-coupled parameter is not checked here.
+    A hierarchical or wavelength-coupled parameter takes in every observation
+    a value drawn from its physical prior through a Gaussian copula, so each
+    value has the support of that prior, which must keep the bounds of the
+    PSF of every observation, as a shared prior does.
 
     Parameters
     ----------
@@ -489,8 +492,8 @@ def validate_multi_observation_psf_domains(
     Raises
     ------
     ValueError
-        If a shared or independent prior leaves such a bound. The message
-        names the prior, the observation, the bound and the PSF type.
+        If a prior leaves such a bound. The message names the prior, the
+        observation, the bound and the PSF type.
     """
     psf_types = {
         observation: str(
@@ -523,6 +526,17 @@ def validate_multi_observation_psf_domains(
             checks = [
                 (observation, parameter.prior, f"{prefix}.{name}.priors.{observation}")
                 for observation, parameter in specification.by_observation.items()
+            ]
+        elif specification.coupling in ("hierarchical", "wavelength"):
+            assert specification.physical_prior is not None
+            checks = [
+                (
+                    observation,
+                    specification.physical_prior,
+                    f"{prefix}.{name}.prior, the prior of its value in "
+                    f"observation {observation!r},",
+                )
+                for observation in layout.observations
             ]
         else:
             continue

@@ -337,8 +337,10 @@ grid. The bound is provisional: a bench will set its final value. Under
 `psf.type: gaussian` the pixels are integrated adaptively and there is no
 such bound. A joint fit applies it to the shared and independent priors of
 an axis ratio: a shared prior keeps it when any image has an empirical PSF,
-and an independent prior keeps it for each such image. The prior of a
-hierarchical or wavelength-coupled axis ratio is not checked. Within the domain, the
+and an independent prior keeps it for each such image. A hierarchical or
+wavelength-coupled axis ratio takes in every image a value with the support
+of its prior, so that prior keeps the bound when any image has an empirical
+PSF, as a shared prior does. Within the domain, the
 rendering of a bright bar, or of a compact bright bulge, can still reach the
 noise of a very deep image; the page of each model states where.
 

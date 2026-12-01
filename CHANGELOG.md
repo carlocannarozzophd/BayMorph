@@ -125,9 +125,10 @@ from 0.6.0" below.
   effective-PSF rendering, aliases on the pixel grid. The bound is
   provisional, until a bench sets its final value; a Gaussian PSF, whose
   pixels are integrated adaptively, has none. A joint fit applies it to
-  shared priors, when any image has an empirical PSF, and to the
-  independent prior of each such image; hierarchical and
-  wavelength-coupled priors are not checked. A beta prior on 0 to 1 for q
+  shared priors, when any image has an empirical PSF, to the
+  independent prior of each such image, and to the prior of a hierarchical
+  or wavelength-coupled axis ratio, whose value in every image has the
+  support of that prior. A beta prior on 0 to 1 for q
   is therefore refused under an empirical PSF; declare lower: 0.2.
 * The observation advisor lowers the upper bound it proposes for the
   break radius of core_sersic, when needed, to the largest value that
