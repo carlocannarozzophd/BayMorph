@@ -113,6 +113,13 @@ _ADU_UNITS = frozenset({"adu", "count", "counts", "dn"})
 _ADU_RATE_UNITS = frozenset(
     {"adu/s", "adu/sec", "adu/second", "count/s", "counts/s", "counts/sec", "dn/s"}
 )
+_COADD_GAIN_CONVENTIONS = frozenset({"swarp"})
+"""Header conventions whose gain keyword is the equivalent gain of the coadd.
+
+SWarp computes that gain from the coadded flux and its variance, after the
+flux scaling of the inputs (SWarp user's guide 2.16.4, sections 5.9.2 and
+5.9.4), so it is in electrons per unit of the coadd, also when the coadd is
+in ADU per second, and is not multiplied by the exposure time."""
 
 
 @dataclass(frozen=True)
@@ -886,6 +893,18 @@ def _gain_keyword_in_image_units(reading: HeaderReading) -> tuple[float | None, 
         return gain, f"{label} = {gain:.6g} e-/ADU, image in ADU"
 
     if unit in _ADU_RATE_UNITS:
+        if (
+            quantity.status != "declared"
+            and quantity.convention in _COADD_GAIN_CONVENTIONS
+        ):
+            return gain, (
+                f"{label} = {gain:.6g} electrons per unit of the image, the "
+                f"equivalent gain of the coadd in the {quantity.convention} "
+                "convention, which accounts for the flux scaling and the "
+                "stacking of the inputs and is not multiplied by the exposure "
+                "time, image in ADU/s"
+            )
+
         seconds, reason = _exposure_seconds(reading)
 
         if seconds is None:
@@ -1030,7 +1049,9 @@ def propose_effective_gain(
     variance factor is declared, the gain then divided by that factor. The
     gain of the detector is the gain keyword converted to the units of an
     image in ADU, or, for an image in electrons, 1, and for an image in
-    electrons per second, the exposure time. An image in counts per second,
+    electrons per second, the exposure time. The equivalent gain that SWarp
+    writes for a coadd is already in the units of the coadd and is not
+    converted. An image in counts per second,
     ADU or electrons, counts as resampled, since its header need not record
     the combination it almost always is; so does an image whose number of
     combined exposures is ambiguous or conflicting. When two sources exist,

@@ -209,7 +209,10 @@ header records, the sky measured in the image, or the gain of the detector,
 in that order, and it compares them when it finds more than one. The gain of
 the detector is the gain keyword for an image in ADU, 1 for an image in
 electrons, the gain keyword times the exposure time for an image in ADU per
-second, and the exposure time for an image in electrons per second. For a
+second, and the exposure time for an image in electrons per second. The
+equivalent gain that SWarp writes for a coadd already accounts for the flux
+scaling and the stacking of its inputs, so it is not multiplied by the
+exposure time. For a
 resampled or combined image, such as a drizzled one or a stack whose
 `NCOMBINE` is above 1, and for any image in counts per second, it is
 proposed only when you declare the resampling variance factor, 1 for a

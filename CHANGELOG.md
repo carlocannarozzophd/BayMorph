@@ -87,6 +87,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The observation advisor no longer multiplies by the exposure time the
+  equivalent gain that SWarp writes for a coadd in ADU per second. SWarp
+  computes that gain after scaling and stacking the inputs, so it is
+  already in electrons per unit of the coadd; with a summed EXPTIME of
+  3600 s and GAIN 7200, the proposed gain was 3600 times too large and
+  the source variance as many times too small.
 * In the preparation-free SBC of two observations, a drawn centre now
   moves the source on the detector. The world coordinates of every image
   used to follow the drawn ra and dec, so the source sat on the same pixel
