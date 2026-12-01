@@ -14,6 +14,7 @@ from baymorph.rendering.effective_psf import (
     fine_box_origin,
     local_images,
 )
+from baymorph.simulation.psf import validate_odd_kernel_shape
 
 
 class ConvolvedModel:
@@ -99,8 +100,17 @@ class ConvolvedModel:
         int,
         int,
     ]:
-        """Return the PSF-extended shape, origin, and crop widths."""
+        """Return the PSF-extended shape, origin, and crop widths.
+
+        The padding is half the kernel side, ``K // 2``, which matches the
+        centre used by the convolution only for odd sides: an even-sized
+        kernel is refused before anything is rendered.
+        """
         kernel = self.psf_effect.normalized_kernel()
+        validate_odd_kernel_shape(
+            kernel,
+            label="PSF",
+        )
 
         pad_y = kernel.shape[0] // 2
         pad_x = kernel.shape[1] // 2

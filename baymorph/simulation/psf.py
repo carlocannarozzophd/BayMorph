@@ -71,6 +71,39 @@ def validate_finite_nonnegative_kernel(
     return array
 
 
+def validate_odd_kernel_shape(
+    kernel: np.ndarray,
+    *,
+    label: str,
+) -> None:
+    """Refuse a PSF kernel that has no central pixel.
+
+    The convolution centres a kernel on its pixel ``(K - 1) // 2`` along each
+    axis, while the extended domain of a convolved model and the placement of
+    a point source use ``K // 2``. The two agree, on the central pixel, only
+    when every side is odd; an even side would shift the convolved image by
+    one pixel with respect to the point sources drawn with the same kernel.
+
+    Parameters
+    ----------
+    kernel : ndarray
+        Two-dimensional PSF kernel.
+    label : str
+        Human-readable kernel identity used in raised error messages.
+
+    Raises
+    ------
+    ValueError
+        If a side of the kernel is even.
+    """
+    if any(int(side) % 2 == 0 for side in kernel.shape):
+        raise ValueError(
+            f"{label} kernel has shape {tuple(kernel.shape)}: every side must "
+            "be odd, so that the kernel has a central pixel. An even-sized "
+            "kernel would shift the convolved image by one pixel."
+        )
+
+
 @dataclass
 class GaussianPSF:
     """Circular Gaussian point-spread function.
@@ -583,8 +616,8 @@ def convolve_with_psf(
     ------
     ValueError
         If the image or PSF kernel is not two-dimensional, contains
-        non-finite or negative values, or if the kernel has non-positive
-        total flux.
+        non-finite or negative values, if a side of the kernel is even (it
+        has no central pixel), or if the kernel has non-positive total flux.
     """
     image_array = np.asarray(
         image,
@@ -608,6 +641,10 @@ def convolve_with_psf(
 
     kernel_array = validate_finite_nonnegative_kernel(
         kernel,
+        label="PSF",
+    )
+    validate_odd_kernel_shape(
+        kernel_array,
         label="PSF",
     )
 

@@ -64,6 +64,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* convolve_with_psf (and so PSFEffect.apply) and ConvolvedModel now refuse a
+  PSF kernel with an even side, which has no central pixel. The convolution
+  centred such a kernel on pixel (K - 1) // 2 while the extended domain and
+  the point-source placement used K // 2, so an even kernel passed through a
+  custom PSF object or an EmpiricalPSF without sub-pixel kernels shifted the
+  extended components by one pixel in x and y, silently. Kernels from a
+  configuration were already odd.
 * mahalanobis_distance_squared (and InferenceResult.mahalanobis_distance)
   now tests singularity on the posterior correlation matrix and solves in
   standardized coordinates, so the result and the test no longer depend on
