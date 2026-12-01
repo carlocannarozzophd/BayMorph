@@ -87,3 +87,39 @@ def test_a_wall_beyond_the_mode_is_not_flagged():
 
     assert FLAG_HESSIAN_SUPPORT not in diagnostics["flags"]
     assert not any(mode["hessian_outside_support"] for mode in diagnostics["modes"])
+
+
+def test_a_dropped_mode_with_a_fallback_covariance_still_flags_the_fit(monkeypatch):
+    """A fallback covariance of unknown quality can drop its mode by mass."""
+    import baymorph.fitting.fast as fast
+
+    real_geometry = fast._geometry
+    calls = []
+
+    def geometry(evaluate, search):
+        covariance, positive_definite, change, outside = real_geometry(evaluate, search)
+        calls.append(search)
+
+        if len(calls) == 1:
+            # The first mode found gets a tiny fallback covariance, so its
+            # Laplace mass falls far below the other mode's.
+            return covariance * 1.0e-30, positive_definite, None, True
+
+        return covariance, positive_definite, change, outside
+
+    monkeypatch.setattr(fast, "_geometry", geometry)
+
+    def two_modes(theta):
+        return (
+            np.logaddexp(
+                -0.5 * ((theta[0] - 0.25) / 0.03) ** 2,
+                -0.5 * ((theta[0] - 0.75) / 0.03) ** 2,
+            )
+            - 0.5 * ((theta[1] - 0.5) / 0.1) ** 2
+        )
+
+    diagnostics = _fit(BoxProblem(2, two_modes)).diagnostics
+
+    assert len(calls) >= 2
+    assert FLAG_HESSIAN_SUPPORT in diagnostics["flags"]
+    assert diagnostics["reliable"] is False

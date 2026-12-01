@@ -99,6 +99,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A fast fit now flags `hessian_outside_support`, and so is unreliable,
+  when any mode it found has a fallback covariance, also a mode then
+  dropped for its small Laplace mass. That mass comes from the fallback
+  covariance, of unknown quality, so a mode could be dropped without the
+  flag and the fit reported reliable.
 * The recovery diagnostics of baymorph.validation compare the truth of a
   periodic parameter on the branch of its estimate, at the representative
   nearest to it: the bias lies within half a period and the coverage is

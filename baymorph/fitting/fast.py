@@ -1040,6 +1040,11 @@ def run_fast_inference(
         if not modes:
             raise RuntimeError("The fast backend found no finite posterior mode.")
 
+        # A fallback covariance is of unknown quality, and so is the Laplace
+        # mass computed from it: the flag is taken over every mode found,
+        # before a mode can be dropped for its mass.
+        outside_support = any(mode.hessian_outside_support for mode in modes)
+
         # A mode whose Laplace mass is negligible beside the best is dropped.
         best_log_mass = max(mode.log_mass for mode in modes)
         modes = sorted(
@@ -1100,7 +1105,7 @@ def run_fast_inference(
     if not all(mode.converged for mode in modes):
         flags.append(FLAG_OPTIMIZER)
 
-    if any(mode.hessian_outside_support for mode in modes):
+    if outside_support:
         flags.append(FLAG_HESSIAN_SUPPORT)
 
     reliable = not any(flag in UNRELIABLE_FLAGS for flag in flags)
