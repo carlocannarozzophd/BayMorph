@@ -82,6 +82,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* After a request to a calibration service fails, the outcome now says
+  what asks again: a new ObservationAdvisor, or the command run again,
+  since an advisor asks once for an image and its calibration. It used to
+  say "propose again online", which the same advisor never does: proposing
+  again returned the stored failure without sending a request. When the
+  service is asked is unchanged.
 * The header reader of the observation advisor, open_observation and
   ObservationMetadata now reads a keyword that the header writes more than
   once with different values as conflicting, as the reader of the new

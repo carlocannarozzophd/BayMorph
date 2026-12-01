@@ -532,7 +532,7 @@ def test_failures_state_a_stable_reason_after_one_request(
     assert outcome.status == "failed"
     assert outcome.values == {}
     assert reason in outcome.detail
-    assert "propose again online" in outcome.detail
+    assert "create the advisor again, or run the command again" in outcome.detail
     assert outcome.run["asked_at"] == acs_calculator.asked_at
     assert len(acs_calculator.calls) == 1
 

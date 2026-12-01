@@ -490,11 +490,14 @@ def _consult(
             **planned,
         )
     except (BridgeTransportError, BridgeAnswerError) as error:
+        # An advisor keeps this outcome and does not ask again for the same
+        # image and calibration, so the remedy names what does ask again.
         return BridgeOutcome(
             status="failed",
             detail=f"{state}. Asked for {query.subject}, {bridge.service} "
-            f"{error.reason}. {_capital(bridge.fallback)}; propose again "
-            f"online, or {declare}.",
+            f"{error.reason}. {_capital(bridge.fallback)}. An advisor asks once "
+            "for an image and its calibration: create the advisor again, or run "
+            f"the command again, to ask once more, or {declare}.",
             run={"asked_at": asked_at, "error": error.detail},
             **received(),
             **common,
