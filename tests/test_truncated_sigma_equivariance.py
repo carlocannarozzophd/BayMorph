@@ -21,7 +21,7 @@ def test_the_scale_is_equivariant_over_twenty_decades():
         values, threshold = _clipped(scale)
 
         assert truncated_gaussian_sigma(values, threshold) == pytest.approx(
-            reference * scale, rel=1e-9
+            reference * scale, rel=1e-9, abs=0.0
         )
 
 
