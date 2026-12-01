@@ -17,6 +17,7 @@ from baymorph.pipeline.config import (
     resolve_config,
 )
 
+from baymorph.pipeline.likelihood_state import RealFitLikelihoodState
 from baymorph.pipeline.real_fit import (
     RealFitProducts,
     _build_parameter_set,
@@ -672,10 +673,10 @@ def _run_two_model_fit_for_comparison_test(
                 "double_sersic",
             ],
             "priors": {},
-            # A complete likelihood without a calibration keeps the test on
-            # the comparison; the noise model of AD-047 has its own tests.
+            # The likelihood state is stubbed below as complete, so the test
+            # stays on the comparison; the noise model has its own tests.
             "likelihood": {
-                "type": "poisson_gaussian",
+                "type": "correlated_gaussian",
             },
             "sampler": {},
             "comparison": {
@@ -764,6 +765,14 @@ def _run_two_model_fit_for_comparison_test(
     monkeypatch.setattr(
         "baymorph.pipeline.real_fit._load_psf_from_config",
         lambda config: object(),
+    )
+    monkeypatch.setattr(
+        "baymorph.pipeline.real_fit.prepare_real_fit_likelihood_state",
+        lambda config, products: RealFitLikelihoodState(
+            likelihood_type="correlated_gaussian",
+            noise=np.ones((2, 2)),
+            metadata={"normalization_complete": True},
+        ),
     )
     monkeypatch.setattr(
         "baymorph.pipeline.real_fit._execute_single_model_fit",

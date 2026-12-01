@@ -175,6 +175,18 @@ def prepare_real_fit_likelihood_state(
             "Gaussian likelihood of AD-047."
         )
 
+    if likelihood_type in {"cash", "poisson_gaussian"}:
+        name = "Cash" if likelihood_type == "cash" else "Poisson-Gaussian"
+
+        raise ValueError(
+            f"The {name} likelihood is rejected for every fit run from a "
+            "configuration, because it models an image in detector counts, "
+            "while the prepared image is the science cutout minus a constant "
+            "background and reaches the likelihood with no conversion to "
+            "counts. Use type 'correlated_gaussian' with factorization.type "
+            "'nearest_neighbor' and a declared effective_gain."
+        )
+
     if (
         likelihood_type
         != "correlated_gaussian"
@@ -597,12 +609,22 @@ def _normalization_metadata(
             else "independent Gaussian normalization is disabled"
         )
     elif likelihood_type == "cash":
-        complete = bool(options.get("include_data_term", False))
-        reason = (
-            "complete Poisson data normalization"
-            if complete
-            else "Poisson data factorial term is omitted"
-        )
+        # The Poisson probability is normalized over integer counts only: on
+        # non-integer data its continuous extension does not integrate to one,
+        # by an amount that depends on the model.
+        include_data_term = bool(options.get("include_data_term", False))
+        integer_data = bool(options.get("require_integer_data", True))
+        complete = include_data_term and integer_data
+
+        if not include_data_term:
+            reason = "Poisson data factorial term is omitted"
+        elif not integer_data:
+            reason = (
+                "the Poisson likelihood of non-integer data is not a "
+                "normalized density"
+            )
+        else:
+            reason = "complete Poisson data normalization"
     elif likelihood_type == "poisson_gaussian":
         complete = True
         reason = "complete marginalized Poisson-Gaussian normalization"

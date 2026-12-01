@@ -15,6 +15,7 @@ from baymorph.fitting.multi_observation_problem import (
 )
 from baymorph.fitting.parameters import Parameter
 from baymorph.pipeline import multi_observation_fit
+from baymorph.pipeline.likelihood_state import RealFitLikelihoodState
 
 
 def _layout():
@@ -91,6 +92,19 @@ def test_build_multi_observation_problem_does_not_run_sampler(
             },
         },
     }
+
+    # Refused in configuration fits: a complete likelihood state stubbed
+    # without a calibration keeps the test on the construction of the joint
+    # problem, built through the Python API; the noise model has its own tests.
+    monkeypatch.setattr(
+        multi_observation_fit,
+        "prepare_real_fit_likelihood_state",
+        lambda config, image_products: RealFitLikelihoodState(
+            likelihood_type="poisson_gaussian",
+            noise=np.ones(np.asarray(image_products.prepared_data).shape),
+            metadata={"normalization_complete": True},
+        ),
+    )
 
     observation_configs = {
         "g": {},

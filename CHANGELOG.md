@@ -38,6 +38,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Changed
 
+* The Cash and Poisson-Gaussian likelihoods are rejected for every fit
+  run from a configuration, as the independent Gaussian already was. Both
+  model an image in detector counts, while the prepared image is the
+  science cutout minus a constant background, with no conversion to
+  counts. They remain available through the Python API.
 * The help and the error of `baymorph init` now say that `--force`
   replaces the packaged example configurations and tutorial notebooks
   already in the directory, edits included, and keeps every other file.
@@ -82,6 +87,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A Cash likelihood on non-integer data was recorded as completely
+  normalized, although its continuous extension is not a normalized
+  density; it is now recorded as incomplete.
 * After a request to a calibration service fails, the outcome now says
   what asks again: a new ObservationAdvisor, or the command run again,
   since an advisor asks once for an image and its calibration. It used to

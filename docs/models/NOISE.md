@@ -167,11 +167,12 @@ normalization are the defaults and the only values a fit accepts.
 | Type | Describes | Status |
 | --- | --- | --- |
 | `gaussian` | independent pixels with the sky noise alone | refused for every fit run from a configuration, because its intervals are too narrow on real images; available through the Python API for simulations and tests |
-| `cash` | the Poisson likelihood of an image in counts ([Cash 1979][cash1979]) | experimental: written for images in counts, not validated on the prepared images of a fit |
-| `poisson_gaussian` | Poisson counts with Gaussian read noise, marginalized over the counts | experimental, as `cash` |
+| `cash` | the Poisson likelihood of an image in counts ([Cash 1979][cash1979]) | refused for every fit run from a configuration, because the prepared image is the science cutout minus a constant background, with no conversion to counts; available through the Python API for images in counts |
+| `poisson_gaussian` | Poisson counts with Gaussian read noise, marginalized over the counts | refused for every fit run from a configuration, as `cash`; available through the Python API for images in counts |
 
 Every fit requires a completely normalized likelihood, so the evidence is
-always absolute: `cash` must keep its data term.
+always absolute. Through the Python API, `cash` is completely normalized only
+with its data term and on integer counts.
 
 ## References
 

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from baymorph.pipeline.likelihood_state import (
+    _normalization_metadata,
     prepare_real_fit_likelihood_state,
     require_complete_likelihood_normalization,
 )
@@ -348,24 +349,20 @@ def test_normalization_metadata_matches_likelihood_options(
     complete,
 ):
     """Evidence status must reflect the effective normalization options."""
-    state = prepare_real_fit_likelihood_state(
-        {"fit": {"likelihood": likelihood}},
-        _image_products(),
-    )
+    # Fits run from a configuration refuse both likelihoods before their
+    # state is built, so the status is read from the helper directly.
+    metadata = _normalization_metadata(likelihood["type"], likelihood)
 
-    assert state.metadata["normalization_complete"] is complete
+    assert metadata["normalization_complete"] is complete
 
 
-def test_evidence_gate_rejects_incomplete_observation():
+def test_evidence_gate_rejects_incomplete_observation(
+    monkeypatch,
+):
     """An incomplete likelihood must block absolute evidence."""
+    _install_calibration(monkeypatch, _calibration())
     state = prepare_real_fit_likelihood_state(
-        {
-            "fit": {
-                "likelihood": {
-                    "type": "cash",
-                },
-            },
-        },
+        _correlated_config(include_normalization=False),
         _image_products(),
     )
 
@@ -377,7 +374,10 @@ def test_evidence_gate_rejects_incomplete_observation():
 
 
 _UNNORMALIZED_LIKELIHOOD = {
-    "type": "cash",
+    "type": "correlated_gaussian",
+    "include_normalization": False,
+    "factorization": {"type": "nearest_neighbor", "max_neighbors": 24},
+    "effective_gain": {"source": "absent"},
 }
 
 _REGISTERED_BACKENDS = (
@@ -398,6 +398,7 @@ def test_real_fit_rejects_incomplete_normalization_before_outputs(
     """No backend may fit a likelihood without complete normalization."""
     from baymorph.pipeline import real_fit
 
+    _install_calibration(monkeypatch, _calibration())
     resolved = {
         "data": {
             "image_path": "missing.fits",
@@ -480,6 +481,7 @@ def test_joint_inference_rejects_incomplete_normalization_before_sampling(
 
     from baymorph.pipeline import multi_observation_fit
 
+    _install_calibration(monkeypatch, _calibration())
     raw_config = {
         "fit": {
             "models": [

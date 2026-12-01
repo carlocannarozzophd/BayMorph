@@ -152,8 +152,8 @@ subsections are rejected.
 | --- | --- | --- |
 | `correlated_gaussian` | `include_normalization` (default `true`), `factorization` (`type: nearest_neighbor`, `max_neighbors: 24`, the defaults), `effective_gain` (required) | The noise model of BayMorph and the default: the variance of each pixel is the prepared sky scale squared plus the source part of the model over the effective gain, and the stationary sky correlation, estimated on the whole sky region with one plane removed, no taper and lags up to 8, enters through a nearest-neighbour factorization with 24 neighbours. The estimators are fixed, `preparation.noise.sky_correlation` declares which one applies, and a `calibration` block is rejected. |
 | `gaussian` | `include_normalization` | Independent pixels with the prepared noise scale. Rejected for every fit run from a configuration; it remains for simulations and tests through the Python API. |
-| `cash` | `include_data_term`, `require_integer_data`, `integer_tolerance` | Poisson likelihood of images in counts. |
-| `poisson_gaussian` | `read_noise`, `tail_probability`, `minimum_terms`, `maximum_terms` | Marginalized Poisson-Gaussian likelihood of images in counts. |
+| `cash` | `include_data_term`, `require_integer_data`, `integer_tolerance` | Poisson likelihood of images in counts. Rejected for every fit run from a configuration, since the prepared image is the science cutout minus a constant background, with no conversion to counts; it remains for the Python API. |
+| `poisson_gaussian` | `read_noise`, `tail_probability`, `minimum_terms`, `maximum_terms` | Marginalized Poisson-Gaussian likelihood of images in counts. Rejected for every fit run from a configuration, as `cash`; it remains for the Python API. |
 
 `effective_gain` declares where the effective gain of the source Poisson
 variance comes from, in the units of the image; it has no default and is
@@ -172,8 +172,7 @@ subtracted, and the gain must then be declared. In a joint fit each
 observation declares its own gain in its own `fit.likelihood`.
 
 Every fit requires a completely normalized likelihood and is rejected before
-any product is written otherwise: `include_normalization: false` or a Cash
-likelihood without its data term is refused.
+any product is written otherwise: `include_normalization: false` is refused.
 
 ### Sampler
 

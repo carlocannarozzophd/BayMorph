@@ -13,6 +13,7 @@ from baymorph.fitting.multi_observation import (
 )
 from baymorph.fitting.parameters import Parameter
 from baymorph.pipeline import multi_observation_fit
+from baymorph.pipeline.likelihood_state import RealFitLikelihoodState
 
 
 class DummyBackend:
@@ -163,8 +164,10 @@ def _config():
             "models": [
                 "single_sersic",
             ],
-            # A complete likelihood without a calibration keeps these tests on
-            # the joint mechanics; the noise model of AD-047 has its own tests.
+            # Refused in configuration fits; the tests that run the joint
+            # context stub its likelihood state as complete, so the joint
+            # likelihood is built through the Python API and the tests stay
+            # on the joint mechanics. The noise model has its own tests.
             "likelihood": {
                 "type": "poisson_gaussian",
             },
@@ -182,9 +185,24 @@ def _config():
     }
 
 
+def _stub_complete_likelihood_state(monkeypatch):
+    """Give every image a complete likelihood state without a calibration."""
+    monkeypatch.setattr(
+        multi_observation_fit,
+        "prepare_real_fit_likelihood_state",
+        lambda config, image_products: RealFitLikelihoodState(
+            likelihood_type="poisson_gaussian",
+            noise=np.ones(np.asarray(image_products.prepared_data).shape),
+            metadata={"normalization_complete": True},
+        ),
+    )
+
+
 def test_run_multi_observation_inference_builds_problem_and_returns_result(
     monkeypatch,
 ):
+    _stub_complete_likelihood_state(monkeypatch)
+
     expected_result = SimpleNamespace(diagnostics={})
     backend = DummyBackend(
         expected_result
@@ -270,6 +288,8 @@ def test_run_multi_observation_inference_builds_problem_and_returns_result(
 def test_run_multi_observation_inference_supports_different_observation_shapes(
     monkeypatch,
 ):
+    _stub_complete_likelihood_state(monkeypatch)
+
     observation_configs = {
         "g": {},
         "r": {},
@@ -587,6 +607,8 @@ def test_multi_observation_fit_builds_joint_and_observation_products(
     monkeypatch,
 ):
     """Production joint fitting should preserve one posterior and many grids."""
+    _stub_complete_likelihood_state(monkeypatch)
+
     from baymorph.results import (
         InferenceResult,
         MultiObservationFitProducts,
