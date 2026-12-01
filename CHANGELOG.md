@@ -82,6 +82,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* `with_validation_seed` now seeds the fast backend through its own
+  `seed` entry, refuses a seed already in its configuration, and adds
+  no `init` section, which the fast backend refuses.
 * The model screening no longer measures its background, noise and
   features on pixels without data: areas of exact zeros of a
   floating-point image, such as the empty corners of a drizzled or

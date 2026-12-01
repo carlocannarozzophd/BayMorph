@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from baymorph.fitting.backend import InferenceBackend
+from baymorph.fitting.fast import FAST_BACKEND_NAME
 from baymorph.results import InferenceResult
 from baymorph.validation.reference import ReferenceValidationCase
 
@@ -238,8 +239,11 @@ def with_validation_seed(
     ``seed`` entry of the sampler configuration, which the backend records
     in its result. The campaign owns it: a configuration that already
     declares ``seed``, or a native seed option under ``init``, is refused.
-    This helper exists only in the research validation harness and does
-    not alter BayMorph's production inference API.
+    The fast backend reads its seed from the same ``seed`` entry, that of
+    ``fit.fast``, under the same rule, and takes no ``init`` section, so
+    none is added to its configuration. This helper exists only in the
+    research validation harness and does not alter BayMorph's production
+    inference API.
     """
     name = str(
         backend_name
@@ -272,6 +276,17 @@ def with_validation_seed(
     resolved[
         "name"
     ] = name
+
+    if name == FAST_BACKEND_NAME:
+        if "seed" in resolved:
+            raise ValueError(
+                f"{name} seed configuration is owned by the validation campaign."
+            )
+
+        if seed is not None:
+            resolved["seed"] = int(seed)
+
+        return resolved
 
     init = dict(
         resolved.get(
