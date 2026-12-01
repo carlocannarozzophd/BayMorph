@@ -215,6 +215,10 @@ from 0.6.0" below.
 
 ### Fixed
 
+* The radial-profile diagnostics no longer print the NumPy warning
+  "All-NaN slice encountered" after a fit, also when an accepted fit is
+  reused: an annulus that holds no measured value, for instance no unmasked
+  pixel, gets NaN in its posterior bands, as before, without the warning.
 * Figures typeset with LaTeX lost the minus sign of negative numbers, such
   as the tick labels of a logarithmic axis, when Matplotlib 3.11.0 was
   installed: that release maps the minus of the TeX symbol font to nothing

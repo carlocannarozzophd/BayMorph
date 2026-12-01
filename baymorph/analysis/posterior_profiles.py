@@ -143,16 +143,37 @@ def _select_sample_indices(
 def _profile_band(
     profile_stack: np.ndarray,
 ) -> ProfileBand:
-    """Return 16th, 50th, and 84th percentile profile bands."""
-    p16, p50, p84 = np.nanpercentile(
+    """Return 16th, 50th, and 84th percentile profile bands.
+
+    An annulus whose value is NaN in every sample, for instance one that holds
+    no unmasked pixel, gets NaN in every band; the percentiles of the other
+    annuli are those of :func:`numpy.nanpercentile`.
+    """
+    stack = np.asarray(
         profile_stack,
-        [
-            16.0,
-            50.0,
-            84.0,
-        ],
+        dtype=float,
+    )
+    measured = ~np.all(
+        np.isnan(stack),
         axis=0,
     )
+    bands = np.full(
+        (3, *stack.shape[1:]),
+        np.nan,
+    )
+
+    if np.any(measured):
+        bands[:, measured] = np.nanpercentile(
+            stack[:, measured],
+            [
+                16.0,
+                50.0,
+                84.0,
+            ],
+            axis=0,
+        )
+
+    p16, p50, p84 = bands
 
     return ProfileBand(
         p16=p16,
