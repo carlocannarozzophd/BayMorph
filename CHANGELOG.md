@@ -82,6 +82,17 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The semi-analytic integral of a Sersic profile over a pixel, which the
+  hybrid renderer uses for the pixels about the centre, now resolves the
+  narrow layer of its angular integrand when the centre lies within 1e-3
+  pixel of the line of a pixel edge without lying on it. The quadrature
+  used to leave that layer unresolved, often without a warning: the pixels
+  on either side of the edge were off by up to about 1e-5 of their value,
+  in opposite directions, as when a fit with an empirical PSF put the
+  centre less than 1e-5 of a fine cell away from one of its edges. The
+  angular intervals of those pixels are now split at points graded toward
+  their ends, at three to five times the former cost of such a render;
+  every other pixel is computed exactly as before.
 * ObservationAdvisor.propose_config now checks the priors of x0 and y0 in
   pixels of the cutout, the frame in which the fit reads them, as the fit
   does before it writes anything. A window declared without relative_to

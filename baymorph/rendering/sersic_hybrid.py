@@ -31,6 +31,21 @@ DEFAULT_EPSABS = 1.0e-13
 DEFAULT_EPSREL = 1.0e-12
 DEFAULT_CUSP_HALF_WIDTH = 22
 
+_EDGE_LINE_LAYER_DISTANCE = 1.0e-3
+"""Distance, in pixels, from the Sérsic centre to the line of a pixel edge
+below which the semi-analytic integral of that pixel grades its angular
+intervals. Off the line but closer to it than a few 1e-5 pixel, the angular
+integrand has a layer about as narrow as that distance beside the directions
+of the vertices on the line, which the quadrature alone leaves unresolved,
+often without any warning."""
+
+_LAYER_GRADING_START = 1.0e-12
+"""Smallest angular offset, in radians, of the graded points; the light
+within it is at most about 2e-13 of the flux."""
+
+_LAYER_GRADING_RATIO = 8.0
+"""Ratio of two successive angular offsets of the graded points."""
+
 
 @lru_cache(maxsize=None)
 def _legendre_rule(
@@ -383,6 +398,48 @@ def _ray_pixel_interval(
     )
 
 
+def _centre_near_edge_line(
+    model: SersicModel,
+    *,
+    pixel_x: float,
+    pixel_y: float,
+) -> bool:
+    """Return whether the centre lies close to, but off, a pixel edge line."""
+    distances = (
+        abs(pixel_x - 0.5 - model.x0),
+        abs(pixel_x + 0.5 - model.x0),
+        abs(pixel_y - 0.5 - model.y0),
+        abs(pixel_y + 0.5 - model.y0),
+    )
+
+    return any(
+        0.0 < distance < _EDGE_LINE_LAYER_DISTANCE
+        for distance in distances
+    )
+
+
+def _graded_points(
+    lower: float,
+    upper: float,
+) -> tuple[float, ...]:
+    """Return points of an interval graded geometrically toward both ends."""
+    half = 0.5 * (upper - lower)
+    offsets: list[float] = []
+    offset = _LAYER_GRADING_START
+
+    while offset < half:
+        offsets.append(offset)
+        offset *= _LAYER_GRADING_RATIO
+
+    return (
+        lower,
+        *(lower + value for value in offsets),
+        lower + half,
+        *(upper - value for value in reversed(offsets)),
+        upper,
+    )
+
+
 def _semianalytic_pixel_integral(
     model: SersicModel,
     *,
@@ -398,6 +455,13 @@ def _semianalytic_pixel_integral(
     the detector pixel intersects the ray over a radial interval
     ``[R_in(phi), R_out(phi)]``. The radial Sérsic integral is evaluated
     analytically with the regularized lower incomplete gamma function.
+
+    When the centre lies off the line of a pixel edge but within
+    ``_EDGE_LINE_LAYER_DISTANCE`` of it, each angular interval is split at
+    points graded geometrically toward both of its ends, so that the
+    quadrature resolves the narrow layer of the integrand beside the
+    directions of the vertices; any other pixel is integrated over each
+    interval at once.
     """
     if (
         not np.isfinite(epsabs)
@@ -485,6 +549,12 @@ def _semianalytic_pixel_integral(
         set(boundaries)
     )
 
+    graded = _centre_near_edge_line(
+        model,
+        pixel_x=pixel_x,
+        pixel_y=pixel_y,
+    )
+
     angular_integral = 0.0
 
     for lower, upper in zip(
@@ -504,16 +574,27 @@ def _semianalytic_pixel_integral(
         ) is None:
             continue
 
-        value, _ = quad(
-            angular_integrand,
-            lower,
-            upper,
-            epsabs=epsabs,
-            epsrel=epsrel,
-            limit=100,
+        pieces = (
+            _graded_points(lower, upper)
+            if graded
+            else (lower, upper)
         )
 
-        angular_integral += value
+        for start, stop in zip(
+            pieces[:-1],
+            pieces[1:],
+            strict=True,
+        ):
+            value, _ = quad(
+                angular_integrand,
+                start,
+                stop,
+                epsabs=epsabs,
+                epsrel=epsrel,
+                limit=100,
+            )
+
+            angular_integral += value
 
     return float(
         model.flux
