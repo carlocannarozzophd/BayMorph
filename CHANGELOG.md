@@ -265,9 +265,11 @@ and the project follows Semantic Versioning in spirit.
   model, so the models after it were never fitted, although the tutorial
   and the runner guide say that an interrupted analysis continues. `fit()`
   now reloads the finished fit of a model whose `COMPLETE.json` records the
-  same configuration, says so, and goes on with the models not yet fitted;
-  a rerun of a finished analysis reloads its results. A finished fit made
-  with another configuration is still refused.
+  same configuration and the same BayMorph source and library versions,
+  says so, and goes on with the models not yet fitted; a rerun of a
+  finished analysis reloads its results. A finished fit made with another
+  configuration or code, or recorded by an earlier BayMorph, is still
+  refused.
 * A multi-observation validation campaign resumed in the same root took
   any saved result as a completed case, whatever campaign, truth, noise,
   sampler or code had made it, and an empty or truncated result stopped

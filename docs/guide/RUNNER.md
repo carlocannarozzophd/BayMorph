@@ -76,11 +76,13 @@ interrupted analysis therefore continues by running it again.
 
 A finished fit is never overwritten by accident. With
 `outputs.overwrite: false`, the default, `fit()` reloads the finished fit of
-a model made with the same configuration, which its `COMPLETE.json`
-records, instead of fitting it again, says so, and goes on with the models
-not yet fitted: an interrupted run of several models continues where it
-stopped. It raises `FileExistsError` when the finished fit was made with
-another configuration. To fit again, set `outputs.overwrite: true`, or,
+a model made with the same configuration and the same BayMorph code and
+libraries, which its `COMPLETE.json` records, instead of fitting it again,
+says so, and goes on with the models not yet fitted: an interrupted run of
+several models continues where it stopped. It raises `FileExistsError`
+when the finished fit was made with another configuration, or with
+another version of BayMorph or of its numerical libraries. To fit again,
+set `outputs.overwrite: true`, or,
 better, give the analysis a new `object.name`, so that the earlier results
 stay as they are.
 

@@ -138,6 +138,40 @@ def test_a_finished_fit_of_another_configuration_is_refused(tmp_path, stages):
     assert stages["fitted"] == list(MODELS)
 
 
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (
+            {"baymorph_source": {"algorithm": "sha256", "digest": "0" * 64}},
+            "another BayMorph source",
+        ),
+        ({"runtime_versions": {"numpy": "0.0"}}, "another BayMorph source"),
+        ({"baymorph_source": None, "runtime_versions": None}, "records no BayMorph"),
+    ],
+)
+def test_a_finished_fit_of_other_code_is_refused(tmp_path, stages, change, message):
+    config = _config(tmp_path)
+    real_fit.run_real_fit_from_config(config)
+    marker = pipeline_paths(config)["fits"]["single_sersic"]["complete"]
+    payload = json.loads(marker.read_text())
+
+    assert payload["schema_version"] == 2
+    assert {"baymorph_source", "runtime_versions"} <= set(payload)
+
+    for key, value in change.items():
+        if value is None:
+            payload.pop(key)
+        else:
+            payload[key] = value
+
+    marker.write_text(json.dumps(payload))
+
+    with pytest.raises(FileExistsError, match=message):
+        real_fit.run_real_fit_from_config(config)
+
+    assert stages["reloaded"] == []
+
 def test_overwrite_fits_a_finished_model_again(tmp_path, stages):
     real_fit.run_real_fit_from_config(_config(tmp_path))
     real_fit.run_real_fit_from_config(_config(tmp_path, overwrite=True))

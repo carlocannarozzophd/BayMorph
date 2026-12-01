@@ -222,11 +222,12 @@ def _load_completed_model_fit(
 ) -> RealFitProducts:
     """Reload the finished fit of one model made with this configuration.
 
-    The completion marker must record the digest of this model configuration,
-    the one it was written with; a fit made with another configuration, or
-    whose marker cannot be read, is refused, as is a reloaded fit whose
-    products cannot be read. A fast fit marked unreliable is reloaded as the
-    run that made it returned it.
+    The completion marker must record the digest of this model configuration
+    and the same BayMorph source and library versions, the pins of a sampler
+    checkpoint; a fit made with another configuration or code, or whose
+    marker records no such pins or cannot be read, is refused, as is a
+    reloaded fit whose products cannot be read. A fast fit marked unreliable
+    is reloaded as the run that made it returned it.
     """
     advice = "Use a new output namespace, or set outputs.overwrite=true explicitly."
     exists = (
@@ -248,6 +249,21 @@ def _load_completed_model_fit(
         raise FileExistsError(
             f"{exists} It was made with another configuration, so it is not "
             f"reused. {advice}"
+        )
+
+    if "baymorph_source" not in marker or "runtime_versions" not in marker:
+        raise FileExistsError(
+            f"{exists} Its completion marker records no BayMorph source and "
+            f"library versions, as an earlier BayMorph wrote it, so it is not "
+            f"reused. {advice}"
+        )
+
+    if marker["baymorph_source"] != _baymorph_source_signature() or (
+        marker["runtime_versions"] != _checkpoint_runtime_versions()
+    ):
+        raise FileExistsError(
+            f"{exists} It was made with another BayMorph source or other "
+            f"library versions, so it is not reused. {advice}"
         )
 
     try:
@@ -380,9 +396,13 @@ def _write_fit_completion_marker(
     posterior = products.posterior
     evidence = None if posterior is None else posterior.evidence
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "model": model_name,
         "config_sha256": _canonical_json_sha256(_checkpoint_signature_value(config)),
+        # The source and library pins of a sampler checkpoint: a finished fit
+        # is reloaded only by the same BayMorph code and libraries.
+        "baymorph_source": _baymorph_source_signature(),
+        "runtime_versions": _checkpoint_runtime_versions(),
         "logz": (None if posterior is None else posterior.logz),
         "logz_error": (None if posterior is None else posterior.logz_error),
         "evidence_method": (None if evidence is None else evidence.method),
