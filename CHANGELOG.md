@@ -38,6 +38,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Changed
 
+* The guide and the configuration reference now say that a seed repeats
+  a Nautilus or Dynesty fit only with the same number of processes, which
+  `processes: auto` takes from the machine, and that the number used is
+  written beside the seed, under `sampler.execution.processes`. pocoMC
+  repeats a seeded fit with any number of processes.
 * `fit.fast.draws` must now be at least 400. A fast fit whose effective
   sample size is below 400 is flagged unreliable, and the effective
   sample size cannot exceed the number of draws, so fewer draws were
