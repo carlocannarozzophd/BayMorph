@@ -69,6 +69,16 @@ from 0.6.0" below.
 
 ### Changed
 
+* The flux review of the observation advisor no longer blocks a flux
+  prior you declare, through `flux_prior`, `model_priors` or the
+  `--uniform-prior` option of `baymorph config --advise`. When the flux
+  measured on the target lies outside that prior, or within the first or
+  last 5 percent of its prior probability, the proposal warns, says where
+  the measured flux falls in the prior, and keeps the prior as declared;
+  `proposal.write(accept=True)` writes it, and the new
+  `declared_flux_prior_reported` attribute of the proposal records the
+  warning. A flux prior the advisor proposes still blocks the write until
+  it is reviewed.
 * Dynesty's `fit.sampler.init.rstate` is no longer accepted: declare
   `fit.sampler.seed` instead. Nautilus's `init.seed` and pocoMC's
   `init.random_state` still work when `fit.sampler.seed` is absent;

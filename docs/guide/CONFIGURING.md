@@ -279,7 +279,9 @@ image, are there to check that a prior is sensible, never to set its bounds.
 When the flux measured on the target lies outside the total-flux prior of
 the proposal, or within the first or last 5 percent of its prior
 probability, the summary says that the flux prior needs review and `write`
-refuses the proposal; a declared flux prior is checked in the same way.
+refuses the proposal. A declared flux prior is reported in the same way,
+without blocking the write: the warnings say where the measured flux falls
+in it, and the prior is kept as declared.
 
 ## What you have to decide
 

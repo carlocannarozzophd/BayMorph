@@ -373,6 +373,45 @@ def _flux_prior_requires_review(
     return bool(position <= edge_fraction or position >= (1.0 - edge_fraction))
 
 
+def _declared_flux_prior_warning(
+    prior: Mapping[str, Any],
+    flux_text: str,
+    position: float,
+    *,
+    owner: str = "",
+) -> str:
+    """Say where the measured target flux falls in a declared flux prior.
+
+    ``position`` is the value of :func:`_prior_volume_position`, the prior
+    probability below the measured flux; ``owner`` names the model when the
+    proposal holds several. The measured flux is a diagnostic of the fitted
+    image: it is compared with the prior, never used to change it.
+    """
+    declared = f"the flux prior declared{owner}, {_format_prior(prior)}"
+
+    if position < 0.0:
+        where = f"below the lower bound of {declared}"
+    elif position > 1.0:
+        where = f"above the upper bound of {declared}"
+    elif position <= 0.5:
+        where = (
+            f"near the lower edge of {declared}: the prior puts "
+            f"{100.0 * position:.3g} percent of its probability below it"
+        )
+    else:
+        where = (
+            f"near the upper edge of {declared}: the prior puts "
+            f"{100.0 * (1.0 - position):.3g} percent of its probability above it"
+        )
+
+    return (
+        f"The observed target flux diagnostic, {flux_text}, lies {where}. "
+        "The prior was kept as declared, and writing is not blocked; review "
+        "the posterior boundary diagnostics before interpreting the posterior "
+        "or any evidence comparison."
+    )
+
+
 _OBSERVED_SCALE_NOTES = {
     "flux": (
         "The positive flux of the segmented target is a diagnostic scale, "
@@ -710,6 +749,13 @@ class ObservationConfigProposal:
     ``starting_model`` is the first of the chosen models, and ``models``
     holds all of them in the order of ``fit.models``; it is empty for a
     proposal built by hand, which then has the starting model only.
+
+    ``requires_flux_review`` blocks :meth:`write`: the flux measured on the
+    target lies outside, or within the first or last 5 percent of the prior
+    probability of, a flux prior the advisor proposed.
+    ``declared_flux_prior_reported`` says that the same comparison fired for
+    a flux prior the user declared: the warnings say where the measured flux
+    falls in it, the prior is kept as declared, and the write is not blocked.
     """
 
     config: dict[str, Any]
@@ -721,6 +767,7 @@ class ObservationConfigProposal:
     warnings: tuple[str, ...] = ()
     provenance: dict[str, Any] | None = None
     models: tuple[str, ...] = ()
+    declared_flux_prior_reported: bool = False
 
     @property
     def chosen_models(self) -> tuple[str, ...]:
@@ -775,15 +822,14 @@ class ObservationConfigProposal:
         if self.flux_prior is not None:
             lines.append("Flux prior: " + _format_prior(self.flux_prior))
 
-        lines.extend(
-            [
-                (
-                    "Flux coverage review: "
-                    + ("REQUIRED" if self.requires_flux_review else "clear")
-                ),
-                sampler_scope,
-            ]
-        )
+        if self.requires_flux_review:
+            review = "REQUIRED"
+        elif self.declared_flux_prior_reported:
+            review = "reported for a declared prior, kept as declared (see WARNINGS)"
+        else:
+            review = "clear"
+
+        lines.extend(["Flux coverage review: " + review, sampler_scope])
 
         if self.provenance is not None:
             lines.extend(_provenance_summary(self.provenance))
@@ -2067,6 +2113,13 @@ class ObservationAdvisor:
         caller supplies is kept as declared. The chosen models remain an
         explicit user decision, not a pre-fit evidence preference.
 
+        The flux measured on the target is compared with the prior of the
+        total flux ``flux``. When it lies outside the prior, or within the
+        first or last 5 percent of its prior probability, a prior the advisor
+        proposed blocks :meth:`ObservationConfigProposal.write`; a prior the
+        user declared is reported among the warnings, with where the measured
+        flux falls in it, and does not block the write.
+
         Parameters
         ----------
         output_path : str or pathlib.Path
@@ -2375,14 +2428,36 @@ class ObservationAdvisor:
             )
 
         inspection = self._current_inspection()
-        flux_review_models = [
-            name
-            for name in chosen
-            if "flux" in proposals[name]
-            and _flux_prior_requires_review(
-                proposals[name]["flux"].prior, inspection.target_flux_scale
+        measured_flux = inspection.target_flux_scale
+        flux_review_models = []
+        declared_flux_reported = False
+
+        # A flux prior the advisor proposed blocks the write when the flux
+        # measured on the target lies outside it or near an edge of its
+        # measure. A prior the user declared is the user's assumption: the
+        # same comparison is reported, and the prior is kept as declared.
+        for name in chosen:
+            entry = proposals[name].get("flux")
+
+            if entry is None or not _flux_prior_requires_review(
+                entry.prior, measured_flux
+            ):
+                continue
+
+            if entry.source != "user":
+                flux_review_models.append(name)
+                continue
+
+            declared_flux_reported = True
+            warnings.append(
+                _declared_flux_prior_warning(
+                    entry.prior,
+                    _format_optional(measured_flux, inspection.bunit or "image units"),
+                    _prior_volume_position(entry.prior, measured_flux),
+                    owner=f" for {name!r}" if several else "",
+                )
             )
-        ]
+
         requires_flux_review = bool(flux_review_models)
 
         if requires_flux_review:
@@ -2580,6 +2655,7 @@ class ObservationAdvisor:
             warnings=tuple(warnings),
             provenance=provenance,
             models=tuple(chosen),
+            declared_flux_prior_reported=declared_flux_reported,
         )
 
     def _open(self) -> Observation:
