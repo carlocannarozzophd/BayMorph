@@ -99,6 +99,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The multi-observation validation workspace, which writes the images of
+  the real preparation, now honours a `crval` in the metadata of an
+  observation, the sky position of its reference pixel, as the
+  preparation-free builder does; it used to take the ra and dec of the
+  truth whatever the metadata said.
 * A native sampler option that BayMorph owns, such as Nautilus's `pool`,
   which `execution.processes` sets, or Dynesty's `print_progress`, is now
   refused when the configuration is validated and when the backend is

@@ -138,12 +138,25 @@ class MultiObservationValidationWorkspace:
                     0.5 * (ny + 1),
                 )
 
+            # The sky position of the reference pixel, as in the
+            # preparation-free builder: the metadata crval when given,
+            # otherwise the ra, dec of the truth.
+            crval = metadata.get(
+                "crval"
+            )
+
+            if crval is None:
+                crval = (
+                    truth.parameter("ra"),
+                    truth.parameter("dec"),
+                )
+
             wcs = self._make_wcs(
-                ra=truth.parameter(
-                    "ra"
+                ra=float(
+                    crval[0]
                 ),
-                dec=truth.parameter(
-                    "dec"
+                dec=float(
+                    crval[1]
                 ),
                 pixel_scale_arcsec=(
                     observation_truth.pixel_scale
