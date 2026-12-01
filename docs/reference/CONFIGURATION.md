@@ -292,10 +292,10 @@ single-observation fits within a rendering domain:
 | --- | --- |
 | `boxy_sersic` | `c0` −1–1, `n` up to 6, `re` at least 1 |
 | `core_sersic` | `n` up to 6, `re` at least 1, `rb` at least 0.5, `gamma` 0–0.9, `alpha` 0.5–2 |
-| `bulge_broken_disk` | `wb_disk` at least 0.5 |
-| `bulge_disk_bar` | `a_bar` at least 5, `alpha_bar` at least 2, `c0_bar` 0–3.5, `q_bar` at least 0.2 |
-| `bulge_disk_ring` | `sigma_ring` at least 2, `q_ring` at least 0.5 |
-| `bulge_disk_spiral` | `winding_spiral` −6–6, `re_disk` at least 10, `q_disk` at least 0.4, `r_in_spiral` at least 1 |
+| `bulge_broken_disk` | `re_bulge` at least 1, `n_bulge` up to 6, `wb_disk` at least 0.5 |
+| `bulge_disk_bar` | `re_bulge` at least 1, `n_bulge` up to 6, `re_disk` at least 1, `a_bar` at least 5, `alpha_bar` at least 2, `c0_bar` 0–3.5, `q_bar` at least 0.2 |
+| `bulge_disk_ring` | `re_bulge` at least 1, `n_bulge` up to 6, `re_disk` at least 1, `sigma_ring` at least 2, `q_ring` at least 0.5 |
+| `bulge_disk_spiral` | `re_bulge` at least 1, `n_bulge` up to 6, `winding_spiral` −6–6, `re_disk` at least 10, `q_disk` at least 0.4, `r_in_spiral` at least 1 |
 
 A prior whose support leaves the domain is rejected, and so is a joint
 multi-observation fit with any of these models. Within the domain, the

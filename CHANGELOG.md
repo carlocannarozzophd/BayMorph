@@ -323,7 +323,8 @@ and the project follows Semantic Versioning in spirit.
   and ring families, of their exponential disc (re_disk at least 1 px), so
   configuration validation refuses priors outside it, as it already did for
   boxy_sersic and core_sersic. The default priors and the packaged
-  configuration still validate.
+  configuration still validate. The table of validated domains in the
+  configuration reference lists them too.
 * The truth of a synthetic observation (make_observation,
   make_observation_from_config, and so truth.json and the corner plot of a
   simulation) now records theta reduced onto [-pi/2, pi/2), the period of
