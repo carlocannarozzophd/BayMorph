@@ -27,6 +27,17 @@ from 0.6.0" below.
 
 ### Added
 
+* The prior-boundary diagnostics of a fit now test every normal prior for
+  a conflict with the data: the posterior weight more than 7 standard
+  deviations below its mean and the weight more than 7 above it are
+  recorded under `prior_data_conflict` in
+  `fit.summary()["prior_boundary_diagnostics"]` and in `fit_summary.json`,
+  with their own status and flagged parameters, and the fit warns when
+  either reaches 1 %. The boundary tests are unchanged. The documentation
+  of the normal prior now states the reach of its unit-cube transform in
+  double precision, from -38.47 to +8.21 standard deviations about the
+  mean for Nautilus, Dynesty and the fast mode; pocoMC samples the normal
+  distribution itself.
 * A fast inference mode. With `fit.mode: fast`, or `baymorph run --mode
   fast`, BayMorph approximates the posterior in minutes instead of running a
   nested sampler. It finds the posterior modes from several starting points,

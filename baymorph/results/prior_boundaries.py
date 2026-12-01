@@ -11,6 +11,7 @@ import numpy as np
 from baymorph.fitting.parameters import Parameter
 from baymorph.fitting.priors import (
     LogUniformPrior,
+    NormalPrior,
     Prior,
     UniformPrior,
 )
@@ -22,6 +23,57 @@ from baymorph.stats.weighted import weighted_quantile
 # comparison is not made: such a posterior is a point at the precision of the
 # prior measure, and only the edge-mass test applies.
 _MINIMUM_MEASURE_WIDTH = 1.0e-12
+
+NORMAL_PRIOR_CONFLICT_SIGMA = 7.0
+"""Distance from the mean of a normal prior, in units of its standard
+deviation, beyond which posterior weight signals a prior-data conflict.
+
+The unit-cube transform of :class:`~baymorph.fitting.priors.NormalPrior`,
+which Nautilus, Dynesty and the fast mode use, reaches only 8.21 standard
+deviations above the mean, and above about 8 it attains only a few, coarsely
+spaced values. Seven standard deviations lie below that reach, so the flag
+fires before the tail where the transform is quantized. Under the prior
+itself, the weight beyond 7 standard deviations is 1.3e-12 on each side."""
+
+
+def _normal_prior_conflict(
+    values: np.ndarray,
+    weights: np.ndarray,
+    prior: NormalPrior,
+    *,
+    mass_threshold: float,
+) -> dict[str, Any] | None:
+    """Measure the posterior weight in the far tails of a normal prior.
+
+    Returns the weighted posterior mass below ``mean - k * sigma`` and above
+    ``mean + k * sigma``, ``k`` being :data:`NORMAL_PRIOR_CONFLICT_SIGMA`, and
+    whether either reaches ``mass_threshold``, or None when no sample has a
+    valid value and a positive weight. Samples and weights are kept as in the
+    boundary tests.
+    """
+    samples = np.asarray(values, dtype=float)
+    valid = ~np.isnan(samples) & np.isfinite(weights) & (weights >= 0.0)
+    valid_weight = float(np.sum(weights[valid]))
+
+    if valid_weight <= 0.0:
+        return None
+
+    normalized = weights[valid] / valid_weight
+    kept = samples[valid]
+    reach = NORMAL_PRIOR_CONFLICT_SIGMA * prior.sigma
+    lower_mass = float(np.sum(normalized[kept < prior.mean - reach]))
+    upper_mass = float(np.sum(normalized[kept > prior.mean + reach]))
+
+    return {
+        "prior_type": "normal",
+        "mean": prior.mean,
+        "sigma": prior.sigma,
+        "lower_tail_mass": lower_mass,
+        "upper_tail_mass": upper_mass,
+        "prior_data_conflict": bool(
+            lower_mass >= mass_threshold or upper_mass >= mass_threshold
+        ),
+    }
 
 
 def _parsed_prior(
@@ -294,7 +346,8 @@ def audit_posterior_prior_boundaries(
     edge_fraction : float, default=1e-3
         Width of each inspected edge in prior-measure coordinates.
     mass_threshold : float, default=1e-2
-        Posterior-mass threshold of the edge-mass test.
+        Posterior-mass threshold of the edge-mass test, and of each tail of
+        the prior-data-conflict test of a normal prior.
     density_ratio_threshold : float, default=exp(-2)
         Threshold of the edge-density test, on the ratio of the posterior
         density at a bound to its peak density.
@@ -337,6 +390,22 @@ def audit_posterior_prior_boundaries(
     A boundary-contact status does not make the numerical evidence undefined.
     It indicates that posterior summaries and evidence interpretation may be
     sensitive to the declared prior support.
+
+    A normal prior has no bound, so it stays under
+    ``not_evaluated_parameters`` for the boundary tests; it gets instead a
+    symmetric prior-data-conflict test, reported apart under
+    ``prior_data_conflict`` with its own status (``"not_evaluated"`` when no
+    normal prior could be tested, ``"clear"``, or ``"prior_data_conflict"``)
+    and its own flagged list; a normal prior without a sample of valid value
+    and positive weight is listed under its ``not_evaluated_parameters``.
+    The weighted posterior mass below
+    ``mean - 7 sigma`` and the mass above ``mean + 7 sigma``
+    (:data:`NORMAL_PRIOR_CONFLICT_SIGMA`) are recorded, and the parameter is
+    flagged when either reaches ``mass_threshold``, the per-side rule of the
+    edge-mass test. The test fires before the posterior reaches the end of
+    the unit-cube transform of the normal prior, +8.21 standard deviations
+    (see :class:`~baymorph.fitting.priors.NormalPrior`), where that transform
+    is quantized.
     """
     if not isinstance(
         posterior,
@@ -384,6 +453,9 @@ def audit_posterior_prior_boundaries(
     parameter_diagnostics: dict[str, dict[str, Any]] = {}
     flagged_parameters: list[str] = []
     not_evaluated: dict[str, str] = {}
+    conflict_parameters: dict[str, dict[str, Any]] = {}
+    conflict_flagged: list[str] = []
+    conflict_not_evaluated: dict[str, str] = {}
 
     for column, parameter_name in enumerate(
         posterior.parameter_names
@@ -452,6 +524,27 @@ def audit_posterior_prior_boundaries(
         )
 
         if positions is None:
+            if isinstance(parsed_prior, NormalPrior):
+                conflict = _normal_prior_conflict(
+                    posterior.samples[:, column],
+                    posterior.weights,
+                    parsed_prior,
+                    mass_threshold=mass_threshold,
+                )
+
+                if conflict is None:
+                    conflict_not_evaluated[parameter_name] = (
+                        "no sample has a valid value and a positive weight"
+                    )
+                else:
+                    conflict_parameters[parameter_name] = {
+                        "prior_name": prior_name,
+                        **conflict,
+                    }
+
+                    if conflict["prior_data_conflict"]:
+                        conflict_flagged.append(parameter_name)
+
             not_evaluated[
                 parameter_name
             ] = (
@@ -591,6 +684,13 @@ def audit_posterior_prior_boundaries(
     else:
         status = "clear"
 
+    if not conflict_parameters:
+        conflict_status = "not_evaluated"
+    elif conflict_flagged:
+        conflict_status = "prior_data_conflict"
+    else:
+        conflict_status = "clear"
+
     return {
         "status": status,
         "edge_fraction": float(
@@ -608,4 +708,12 @@ def audit_posterior_prior_boundaries(
         ),
         "parameters": parameter_diagnostics,
         "not_evaluated_parameters": not_evaluated,
+        "prior_data_conflict": {
+            "status": conflict_status,
+            "sigma_multiple": float(NORMAL_PRIOR_CONFLICT_SIGMA),
+            "mass_threshold": float(mass_threshold),
+            "flagged_parameters": conflict_flagged,
+            "parameters": conflict_parameters,
+            "not_evaluated_parameters": conflict_not_evaluated,
+        },
     }

@@ -160,7 +160,28 @@ class LogUniformPrior(Prior):
 
 @dataclass(frozen=True)
 class NormalPrior(Prior):
-    """Unbounded normal prior."""
+    """Unbounded normal prior.
+
+    The density is the normal density of mean ``mean`` and standard deviation
+    ``sigma`` over the whole real line.
+
+    Notes
+    -----
+    :meth:`transform` maps a unit-cube coordinate through the normal quantile
+    function, keeping the coordinate inside the open interval (0, 1). In
+    double precision that interval ends at ``nextafter(0, 1)`` = 5e-324 and at
+    ``nextafter(1, 0)`` = 1 - 2**-53, because a double resolves ``1 - u`` only
+    down to 2**-53. The backends that map the unit cube (Nautilus, Dynesty and
+    the fast mode) therefore reach from about -38.47 to +8.21 standard
+    deviations about the mean: ``norm.ppf(nextafter(0, 1))`` = -38.4674 and
+    ``norm.ppf(nextafter(1, 0))`` = 8.20954, beyond which the upper tail holds
+    ``norm.sf(8.20954)`` = 1.1e-16 of the prior. Above about +8 standard
+    deviations the transform attains only a few, coarsely spaced values.
+    pocoMC samples the normal distribution itself and has no such limit.
+    Posterior weight that far from the mean signals a conflict between the
+    prior and the data, which the prior-boundary audit flags from 7 standard
+    deviations on.
+    """
 
     mean: float
     sigma: float

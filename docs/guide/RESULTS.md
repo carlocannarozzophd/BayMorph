@@ -113,10 +113,22 @@ is: a Gaussian posterior is flagged when its peak lies within about 2.3
 standard deviations of a bound. Positions are measured in the coordinates of
 the prior, linear for a uniform prior and logarithmic for a log-uniform one,
 and the bounds are read as the fit reads them, so `5e3` written in YAML is
-the number 5000. A parameter that cannot be checked, for instance one with a
-normal prior, is listed under `not_evaluated_parameters` with the reason; so
-is a periodic position angle whose prior covers its whole period, whose
-bounds are not boundaries.
+the number 5000. A parameter that cannot be checked against a bound, for
+instance one with a normal prior, is listed under `not_evaluated_parameters`
+with the reason; so is a periodic position angle whose prior covers its
+whole period, whose bounds are not boundaries.
+
+A normal prior has no bound, but a posterior far in one of its tails means
+that the data contradict it. For every normal prior BayMorph records the
+posterior weight more than 7 standard deviations below its mean and the
+weight more than 7 standard deviations above it, under `prior_data_conflict`
+in the same diagnostics, with its own status and its own flagged
+parameters, and warns when either weight reaches 1 %. The threshold lies
+below the reach of the samplers that map the unit cube, Nautilus, Dynesty
+and the fast mode: a double resolves 1 − u only down to 2⁻⁵³, so they reach
+from −38.47 to +8.21 standard deviations about the mean, and above about +8
+the values they can draw are few and coarsely spaced. pocoMC samples the
+normal distribution itself and has no such limit.
 
 ## Images
 
