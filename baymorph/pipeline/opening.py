@@ -121,6 +121,28 @@ def validate_region(value: Any) -> str | dict[str, float] | None:
     )
 
 
+_WCS_WITHOUT_SCALE = (
+    "declares a celestial WCS without its pixel scale, with neither CDi_j nor "
+    "both CDELT1 and CDELT2"
+)
+
+
+def _wcs_without_scale(metadata: ObservationMetadata) -> bool:
+    """Return whether the header declares a celestial WCS without its scale.
+
+    The header reader does not build such a WCS, since the WCS standard would
+    take one degree per pixel, and records its pixel scale as ambiguous.
+    """
+    reading = metadata.header_reading
+
+    if reading is None or "pixel_scale" not in reading.quantities:
+        return False
+
+    quantity = reading["pixel_scale"]
+
+    return quantity.status == "ambiguous" and quantity.keyword == "WCS"
+
+
 @dataclass(frozen=True)
 class SkyPosition:
     """A target given by its right ascension and declination (ICRS).
@@ -191,10 +213,18 @@ class SkyPosition:
         Raises
         ------
         ValueError
-            If the header has no celestial WCS, or the target falls outside
-            the image.
+            If the header has no celestial WCS, or declares one without its
+            pixel scale, or the target falls outside the image.
         """
         if metadata.wcs is None:
+            if _wcs_without_scale(metadata):
+                raise ValueError(
+                    f"The header of the image {_WCS_WITHOUT_SCALE}, so BayMorph "
+                    "does not use it, and a target given in RA and Dec cannot be "
+                    "placed on the image: give the target in pixels, and declare "
+                    "data.pixel_scale for the scale of the image."
+                )
+
             raise ValueError(
                 "The header of the image has no celestial WCS, so a target "
                 "given in RA and Dec cannot be placed on it: give the target "
@@ -378,10 +408,15 @@ class RegionRequest:
         )
 
         if scale is None or not math.isfinite(scale) or scale <= 0.0:
+            reason = (
+                f"its header {_WCS_WITHOUT_SCALE}"
+                if _wcs_without_scale(metadata)
+                else "its header has no celestial WCS"
+            )
+
             raise ValueError(
                 "data.region gives its side in arcsec, which needs the pixel "
-                "scale of the image: its header has no celestial WCS, so "
-                "declare data.pixel_scale."
+                f"scale of the image: {reason}, so declare data.pixel_scale."
             )
 
         return float(scale)

@@ -90,6 +90,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A target in RA and Dec, or a working region in arcsec, on an image
+  whose header declares a celestial WCS without its scale, with neither
+  CDi_j nor both CDELT1 and CDELT2, is now refused with a message that
+  says so and names data.pixel_scale, instead of one saying that the
+  header has no celestial WCS.
 * A joint fit run again, for example under `outputs.overwrite: true`, now
   removes the corner plot and the residual maps and radial profiles of
   each image of its earlier fit, in any figure format, together with its
