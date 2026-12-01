@@ -14,11 +14,15 @@ The top-level sections are `object`, `data`, `outputs`, `preparation`, `psf`,
 with the accepted sections. The same holds for an unknown entry of `object`,
 `data`, `data.cutout`, `outputs`, `preparation` and each of its subsections,
 `psf`, `psf.gaussian`, `psf.empirical` and its two subsections, `fit`,
-`fit.comparison` and `fit.background`: a misspelt key would otherwise leave
-its default in force. The rule does not cover the other sections, such as
-`diagnostics` and `simulation`, nor the native sampler options of
-`fit.sampler.init` and `fit.sampler.run`, which BayMorph passes unchanged to
-the sampler.
+`fit.comparison`, `fit.background`, `fit.fast`, `fit.sampler.execution` and
+`fit.fast.execution`: a misspelt key would otherwise leave its default in
+force. An unknown entry of `fit.sampler` outside `init` and `run` is refused
+later, when a fit of the evidence mode builds its sampler, after the
+preparation and before any product of the fit changes; a fit of the fast
+mode does not read `fit.sampler`. The rule does not cover the other
+sections, such as `fit.likelihood`, `diagnostics` and `simulation`, nor the
+native sampler options of `fit.sampler.init` and `fit.sampler.run`, which
+BayMorph passes unchanged to the sampler.
 
 The completion marker of a fit records a digest of the whole configuration,
 so every key must be a string and every number finite, anywhere in the file:
@@ -34,8 +38,16 @@ accepted.
 | --- | --- | --- |
 | `object.name`, `data.*` except `data.calibration`, `preparation.*` | the identity of the prepared products | the products of the namespace no longer match and are rejected; use a new namespace or `outputs.overwrite` |
 | `psf.empirical.*` | the identity of the empirical PSF | as above, for the PSF product |
-| `fit.*` | the signature of the fit checkpoint | a checkpoint made with other settings is not resumed |
-| `diagnostics.*` | nothing scientific | only how completed products are displayed |
+| `fit.*` | the signature of the fit checkpoint and the digest of a completed fit | a checkpoint made with other settings is not resumed, and a completed fit is not reloaded |
+| `diagnostics.*` | nothing scientific, only the digest of a completed fit | how the products are displayed; a completed fit made before the change is not reloaded |
+
+With `outputs.overwrite: false`, a completed fit is reloaded only when its
+`COMPLETE.json` records the same BayMorph source and library versions and
+the same configuration, all of it except `fit.models` and `fit.comparison`:
+`diagnostics`, `outputs.overwrite` and the priors of the other models count
+too. After any other change the run stops with `FileExistsError` when it
+reaches that fit. With `outputs.overwrite: true` every model is fitted
+again.
 
 ## `object`
 
@@ -172,7 +184,8 @@ subtracted, and the gain must then be declared. In a joint fit each
 observation declares its own gain in its own `fit.likelihood`.
 
 Every fit requires a completely normalized likelihood and is rejected before
-any product is written otherwise: `include_normalization: false` is refused.
+any product of the fit is written otherwise: `include_normalization: false`
+is refused.
 
 ### Sampler
 
@@ -180,6 +193,7 @@ any product is written otherwise: `include_normalization: false` is refused.
 fit:
   sampler:
     name: nautilus          # nautilus, dynesty or pocomc
+    seed: 42                # optional: without it, a seed is drawn for each fit
     mode: static            # dynesty only: static or dynamic
     execution:
       processes: auto       # auto or a positive integer
@@ -190,7 +204,7 @@ fit:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `fit.sampler.seed` | drawn for each fit | Integer from 0 to `2**32 - 1` that seeds Nautilus, Dynesty or pocoMC. The seed used and its source (configured or drawn) are written in `fit_summary.json` and `posterior.npz`. With Nautilus and Dynesty a seed repeats a fit only with the same number of processes, which `processes: auto` takes from the machine; the number used is written beside the seed, under `sampler.execution.processes`. pocoMC repeats a seeded fit with any number of processes. A declared seed is part of the checkpoint signature. It replaces Nautilus `init.seed` and pocoMC `init.random_state`, which are still read when it is absent (declaring both is an error); Dynesty `init.rstate` is refused. |
+| `fit.sampler.seed` | drawn for each fit | Integer from 0 to `2**32 - 1` that seeds Nautilus, Dynesty or pocoMC. The seed used, its source (configured or drawn) and whether the fit resumed a checkpoint are written in `fit_summary.json` and `posterior.npz`. With Nautilus and Dynesty a seed repeats a fit only with the same number of processes, which `processes: auto` takes from the machine; the number used is written beside the seed, under `sampler.execution.processes`. pocoMC repeats a seeded fit with any number of processes. A declared seed is part of the checkpoint signature. It replaces Nautilus `init.seed` and pocoMC `init.random_state`, which are still read when it is absent (declaring both is an error); Dynesty `init.rstate` is refused. |
 | `fit.sampler.mode` | `static` | Dynesty only: `static` uses `dynesty.NestedSampler`, `dynamic` uses `dynesty.DynamicNestedSampler`. |
 | `fit.sampler.execution.processes` | `auto` | Worker processes; `auto` uses the available CPUs minus two, at most ten. |
 | `fit.sampler.execution.progress` | `true` | Show the sampler's progress. |
@@ -324,12 +338,13 @@ The background priors are declared under `fit.background.priors`:
 | `fit.background.priors.background_gradient_y` | uniform −0.1 to 0.1 per pixel, used by `plane` |
 
 A `sky` prior under `fit.priors.<model>` is rejected: the residual background
-belongs to `fit.background`. `fit.background` accepts only `model` and
-`priors`, both as mappings. A prior under `fit.background.priors` that the
-background model does not read, such as a misspelt `background_level`, is
-rejected with the parameters of the model, and so is a gradient prior with
-`constant` that differs from the default: every resolved configuration
-carries the default gradient priors, which `constant` does not use.
+belongs to `fit.background`. `fit.background` is a mapping that accepts only
+`model` and `priors`, and `priors` is a mapping too. A prior under
+`fit.background.priors` that the background model does not read, such as a
+misspelt `background_level`, is rejected with the parameters of the model,
+and so is a gradient prior with `constant` that differs from the default:
+every resolved configuration carries the default gradient priors, which
+`constant` does not use.
 
 ## `diagnostics`
 

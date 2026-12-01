@@ -1,9 +1,10 @@
 # Output Files
 
 Every product of an analysis is written under `outputs.root/object.name/`,
-the run directory. Each product is written once and then reused: the
-preparation and the PSF by later runs of the same configuration, and a
-finished fit is never overwritten unless `outputs.overwrite` is true.
+the run directory. Each product is written once and then reused by later
+runs of the same configuration: the preparation and the PSF, and a finished
+fit when it was also made by the same BayMorph source and library versions.
+A finished fit is never overwritten unless `outputs.overwrite` is true.
 
 ```text
 runs/galaxy/
@@ -13,6 +14,7 @@ runs/galaxy/
 ├── psf/                        the empirical PSF
 ├── fits/
 │   └── single_sersic/          one directory per fitted model
+│       └── fast/               the fit of the fast mode, when one was run
 └── model_comparison/           the Bayes factor, when enabled
 ```
 
@@ -59,9 +61,10 @@ The directory also holds intermediate arrays used by the diagnostics.
 
 | File | Content |
 | --- | --- |
-| `posterior.npz` | the weighted posterior samples: the result of the fit; load it with `InferenceResult.load` |
+| `posterior.npz` | the weighted posterior samples: the result of the fit; load it with `InferenceResult.load`. Beside the samples it holds their log-likelihood, the evidence when the fit computed one, the diagnostics of the fit and its provenance. The diagnostics include the prior-boundary diagnostics and the range and period of each periodic position angle (see [Results](../guide/RESULTS.md#parameter-estimates)). The provenance holds the sampler settings and, in the evidence mode, the seed used, its source and whether the fit resumed a checkpoint |
 | `best_parameters.json` | the parameters of the sample of highest likelihood |
-| `fit_summary.json`, `fit_summary.txt` | the evidence, the goodness of fit, the sampler and the noise model used |
+| `fit_summary.json` | the observation, the goodness of fit, the evidence and how it was estimated, the noise model used (`likelihood`) and the prior-boundary diagnostics. `sampler` holds the sampler settings and, in the evidence mode, the seed used (`seed`), whether it was configured or drawn (`seed_source`), whether the fit resumed a checkpoint (`resumed_from_checkpoint`) and the number of processes (`execution.processes`). `inference` holds the inference mode and, for a fast fit, whether its approximation is reliable and its flags |
+| `fit_summary.txt` | the same in short, as text: the inference mode and, for a fast fit, whether it is reliable, the likelihood, the goodness of fit, the evidence and the best parameters |
 | `best_model_image.npy` | the model image at the best sample |
 | `residual.npy` | data minus model |
 | `norm_residual.npy` | the residual divided by the marginal standard deviation of each pixel under the noise model, `NaN` on masked pixels |
@@ -69,7 +72,23 @@ The directory also holds intermediate arrays used by the diagnostics.
 | `config_resolved.yaml` | the configuration of this fit |
 | `corner.pdf`, `data_model_residual.pdf`, `radial_profile.pdf` | the diagnostic figures, in the format of `diagnostics.format`; absent when they were not drawn: `baymorph run --no-diagnostics`, `BayMorphRunner.run()` without `diagnostics=True`, or a figure turned off in `diagnostics` |
 | `nautilus_checkpoint.hdf5`, `pocomc_state.h5` | the checkpoint, when `auto` was requested, with its signature in a `.target.json` file |
-| `COMPLETE.json` | written when the other products of the fit are saved, before the figures |
+| `COMPLETE.json` | written when the other products of the fit are saved, before the figures. It records the model, the inference mode, the status of the fit (`complete`, or `unreliable` for a fast fit that failed its checks), the evidence, a digest of the configuration of the model, a hash of the BayMorph source, and the versions of Python, BayMorph, NumPy, SciPy, Astropy and Photutils |
+
+A later run reloads a finished fit, instead of fitting the model again, only
+when its `COMPLETE.json` records the same digest, source and versions; any
+other finished fit stops the run with `FileExistsError` unless
+`outputs.overwrite` is true. When a model is fitted again, its
+`COMPLETE.json` and its figures, in every format, are removed and its
+`config_resolved.yaml` is replaced once every check of the new fit has
+passed, just before the sampling; a fit refused by its checks leaves the
+earlier products as they were.
+
+A fit of the fast mode is written to `fits/<model>/fast/`, so it never
+replaces the fit of the evidence mode of the same model. It writes the same
+files, except the sampler checkpoint: the fast mode keeps none and starts
+again from the beginning. It has no evidence. A fast fit that failed its
+checks is still written, with the status `unreliable` in its
+`COMPLETE.json`; see [Fitting](../guide/FITTING.md#the-inference-mode).
 
 With `fit.comparison.enabled`, `model_comparison/bayes_factor.json` holds the
 Bayes factor of `double_sersic` over `single_sersic`.
@@ -101,4 +120,8 @@ runs/galaxy_joint/
 ```
 
 The posterior, the evidence and the corner plot belong to the joint fit and
-exist once; the images and residuals belong to each observation.
+exist once; the images and residuals belong to each observation. When the
+joint fit is run again, for example under `outputs.overwrite: true`, its
+`COMPLETE.json`, its corner plot and the figures of each image, in every
+format, are removed once every check of the new fit has passed; a joint fit
+refused by its checks leaves them as they were.

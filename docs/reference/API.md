@@ -16,7 +16,8 @@ path or a configuration dictionary. See [The Runner](../guide/RUNNER.md).
 | `simulate()` | Make the synthetic image of a `simulation` section. |
 | `prepare_image()` | Cut out, mask, subtract the sky, measure the noise. |
 | `select_psf_candidates()`, `build_psf()` | Select the PSF stars and build the kernel. |
-| `fit()` | Sample the posterior; a dictionary by model name for several models. |
+| `fit()` | Fit every model of `fit.models`; unless `outputs.overwrite` is true, a finished fit made with the same configuration, BayMorph source and library versions is reloaded instead. A dictionary by model name for several models. |
+| `set_inference_mode(mode)` | Select the inference mode of the next fit, `"evidence"` or `"fast"`, in place of `fit.mode`; `"fast"` is refused for a joint analysis and with an enabled model comparison. `baymorph run --mode` calls it. |
 | `diagnostics()`, `corner()`, `residual_maps()`, `radial_profile()` | Write the diagnostic figures. |
 | `image`, `psf_candidates`, `psf`, `results`, `simulation` | The products of the stages already run. |
 | `run_dir` | The run directory, `outputs.root/object.name`. |
@@ -90,12 +91,13 @@ the sampler.
 | `parameter_names` | The parameters, in sampling order. |
 | `samples`, `weights` | The weighted samples and their normalized weights. |
 | `equal_weight_samples` | Equal-weight samples derived from them, for plots. |
-| `summary(name)` | Weighted median and 16th and 84th percentiles of one parameter. |
-| `median_parameters`, `best_parameters` | Posterior medians, and the sample of highest likelihood. |
+| `summary(name)` | Weighted median and 16th and 84th percentiles of one parameter. A position angle whose range the fit recorded with the result, because its model declares its period and its prior is uniform over that period, is summarized on the branch of its posterior, with its period and resultant length. |
+| `median_parameters`, `best_parameters` | Posterior medians, periodic angles on their branch, and the sample of highest likelihood. |
 | `effective_sample_size` | The effective number of independent samples. |
 | `logz`, `logz_error`, `evidence_method` | The natural log of the evidence, its uncertainty and how it was computed. |
 | `mahalanobis_distance(reference)` | The distance of a reference point, such as a simulation truth, from the posterior, accounting for correlations. |
-| `save(path)`, `InferenceResult.load(path)` | Write and read a posterior file, such as `posterior.npz`. |
+| `diagnostics`, `provenance` | Mappings of what the fit measured about itself, such as whether a fast fit is reliable and its flags, and of how it was made, such as the sampler settings and the seed. |
+| `save(path)`, `InferenceResult.load(path)` | Write and read a posterior file, such as `posterior.npz`. `save` returns the path of the file written, which ends in `.npz`: the name is kept when it ends so, and `.npz` is appended otherwise. |
 
 `PosteriorSamples` and `EvidenceEstimate` are the two parts of an
 `InferenceResult`, available as its `posterior` and `evidence` attributes.

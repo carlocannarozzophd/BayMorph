@@ -51,7 +51,7 @@ the galaxy is required: either `--target-center`, or `--target-x` and
 | `--hdu` | Index or `EXTNAME` of the HDU that holds the image, written to `data.hdu`. | selected by BayMorph |
 | `--region-size` | Side, in arcsec, of the square about the target within which the image is read, written to `data.region`. | the whole image up to 4096 pixels on a side, otherwise a square of 4096 pixels about the target |
 | `--whole-image` | Read the whole image, whatever its size: `data.region: whole`. Cannot be combined with `--region-size`. | |
-| `--output` | Path of the YAML file to write. An existing file is never replaced, since it may hold your edits: the command stops with status 1 and leaves it as it is; remove it, or choose another path. `--overwrite` does not change this. | `<FITS stem>.yaml` in the current directory |
+| `--output` | Path of the YAML file to write. An existing file is never replaced, since it may hold your edits: the command stops with status 1 and leaves it as it is; remove it, or choose another path. `--overwrite` does not change this. With `--advise --accept`, an existing file identical to the proposal is kept as it is and not refused. | `<FITS stem>.yaml` in the current directory |
 | `--object-name` | Name of the analysis object, which names its output directory: one directory name, without `/` or `\`, and neither `.` nor `..`. | FITS file name without extension |
 | `--model` | Registered morphology model, one of the ten of the [Models](../models/index.md) section, such as `single_sersic`, `bulge_disk` or `core_sersic`. Repeat it with `--advise` for a configuration of several models. | `single_sersic` |
 | `--sampler` | Inference backend: `nautilus`, `dynesty` or `pocomc`. | `nautilus` |
@@ -70,13 +70,13 @@ the galaxy is required: either `--target-center`, or `--target-x` and
 | `--gain` | Gain of the detector in electrons per ADU, the meaning of the `GAIN` keyword, declared in `data.calibration`; not the effective gain of the noise model. | read from the header |
 | `--saturation` | Saturation level in the units of the image, declared in `data.calibration`. | read from the header |
 | `--sky-correlation` | Estimator of the sky correlation of the noise model: `autocovariance`, or `field_separated` for a sky that holds a large-scale field; see [Noise Models](../models/NOISE.md). | `autocovariance` |
-| `--outputs-root` | Root directory of the run products. | `runs` |
+| `--outputs-root` | Root directory of the run products. A leading `~` is written as the home directory. | `runs` |
 | `--overwrite` | Write `outputs.overwrite: true`, which allows products of existing runs to be replaced. | off |
 | `--advise` | Let the observation advisor propose the configuration, as described below. | off |
 | `--accept` | With `--advise`, write the reviewed proposal. | off |
 | `--offline` | With `--advise`, ask no calibration service online. Without it, the advisor asks the ACS Zeropoint Calculator of STScI for the zeropoint of a drizzled ACS image whose header gives no usable one, unless two readings of it disagree, and for which none is declared. | online |
 | `--background-model` | With `--advise`, the residual background model whose priors are proposed: `constant` or `plane`. | `constant` |
-| `--resampling-variance-factor` | With `--advise`, the ratio of the variance of a pixel to the variance that the gain of the detector gives at the same signal: 1 for one exposure that was not resampled or for a sum of exposures, 1/N for the mean of N exposures, about π/(2N) for their median, times the variance factor of any resampling. It lets the gain of the detector of a resampled or combined image, its gain keyword or its exposure time, be proposed as the effective gain. | |
+| `--resampling-variance-factor` | With `--advise`, the ratio of the variance of a pixel to the variance that the gain of the detector gives at the same signal: 1 for one exposure that was not resampled or for a sum of exposures, 1/N for the mean of N exposures, about π/(2N) for their median when N is large, times the variance factor of any resampling. It lets the gain of the detector of a resampled or combined image, its gain keyword or its exposure time, be proposed as the effective gain. | |
 
 The generated file is a starting point to review, not a finished analysis:
 [Writing a Configuration](../guide/CONFIGURING.md) lists the choices that are
@@ -128,7 +128,7 @@ report of the advisor from Python, as
 ## `baymorph run`
 
 ```bash
-baymorph run [--no-diagnostics] config_path
+baymorph run [--mode {evidence,fast}] [--no-diagnostics] config_path
 ```
 
 Executes the configured workflow, as
@@ -141,6 +141,7 @@ for the noise model, fitting and diagnostics. See
 | Option | Meaning |
 | --- | --- |
 | `config_path` | YAML configuration to execute. |
+| `--mode` | Inference mode, `evidence` or `fast`, in place of the `fit.mode` of the configuration, as `BayMorphRunner.set_inference_mode` sets it; see [Fitting](../guide/FITTING.md#the-inference-mode). `fast` is refused for a joint configuration and when `fit.comparison.enabled` is true. Without the option, `fit.mode` applies. |
 | `--no-diagnostics` | Fit without generating the configured diagnostics. |
 
 The figures are typeset with LaTeX, which needs `latex` and `dvipng` on the
@@ -157,3 +158,4 @@ PSF it builds.
 | `0` | The command succeeded. |
 | `1` | The command failed while it ran, for example because a file is missing or is not a FITS file, a configuration is invalid, or a request to a calibration service that a proposal to write needed failed. The error is printed on one line, `baymorph: error: …`; when the screen of the PSF stars stops, an account of the candidates follows it: their verdicts counted by reason, the smallest groups of sizes, and the group taken for the stars. |
 | `2` | The options are invalid or do not go together, for example `--target-center` with `--target-x`. The error is printed after the usage of the command. |
+| `3` | `baymorph run` completed, but the fast fit of at least one model is unreliable: its posterior approximation failed its checks. Its products are written and marked unreliable, and the message names the models and asks for the evidence mode, `--mode evidence`, for this target. |

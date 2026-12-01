@@ -12,7 +12,7 @@ what BayMorph has read, and how to declare the rest.
 
 | Quantity | Used for | Without a usable value |
 | --- | --- | --- |
-| Pixel scale, from the celestial WCS | the lengths that the advisor proposes, 0.1 to 120 arcsec; a working region in arcsec; a target in RA and Dec | the proposed lengths keep their default ranges in pixels; declare `data.pixel_scale` for a region in arcsec |
+| Pixel scale, from the celestial WCS | the lengths that the advisor proposes, 0.1 to 120 arcsec; a working region in arcsec; a target in RA and Dec | the proposed lengths keep their default ranges in pixels; declare `data.pixel_scale` for a region in arcsec, and give the target in pixels |
 | Zeropoint | the flux priors that the advisor proposes, magnitudes 8 to 30 | the flux priors that need no zeropoint, from the sky and the PSF |
 | Image unit | whether a zeropoint can be derived; a declared unit that differs from the one in the header sets aside the values that the header gives in the units of the image, such as the saturation level | the zeropoints that need it are not used |
 | Saturation level, in the units of the image | half of it is the brightest star the advisor accepts for the PSF | the default ceiling, 80000, unless you set `--psf-max-peak` |
@@ -23,9 +23,11 @@ what BayMorph has read, and how to declare the rest.
 The exposure time, and whether the image was combined or resampled, also
 enter the effective gain that the advisor proposes from the gain of the
 detector: it is proposed without a declared resampling variance factor only
-for an image in counts or electrons whose header records neither a
-resampling kernel nor more than one combined exposure. Every quantity is
-recorded in the reports.
+for an image in counts or electrons, not per second, whose header records
+neither a resampling kernel nor more than one combined exposure, and whose
+number of combined exposures, if recorded, is neither `ambiguous` nor
+`conflicting`. [Sky and Noise](../guide/SKY_AND_NOISE.md#the-effective-gain)
+defines the factor. Every quantity is recorded in the reports.
 
 ## Every image
 
@@ -39,14 +41,22 @@ and the conventions below take precedence where they read the same quantity.
 | Exposure time | `EXPTIME` | seconds |
 | Total exposure time | `TEXPTIME` | seconds, when the comment of the card says so |
 | Gain | `GAIN` | electrons per ADU |
-| Number of combined exposures | `NCOMBINE` | a number; above 1 the image is a combination, and the gain of the detector is proposed only with a declared resampling variance factor |
+| Number of combined exposures | `NCOMBINE` | a number; above 1 the image is a combination, and the gain of the detector is proposed only with a declared resampling variance factor, as it is when the number is `ambiguous` or `conflicting` |
 | Saturation level | `SATURATE`, or its synonym `SATLEVEL` | the units of the image when the image is in counts (ADU, DN, counts or electrons); `ambiguous` for an image in counts per second or in a calibrated unit, as a coadd normalized to one second often is, and when the image unit is not known |
 | FWHM of the PSF | `FWHM` | arcsec or pixels, as `FWHMUNIT`, `SEEUNIT` or the comment of the card states |
 | Zeropoint | `PHOTZP` | `ambiguous`: outside the conventions that define it, its meaning is not established |
 | Background level | `BKGMED` | `ambiguous`: it has no generally documented meaning |
 
 The pixel scale comes from the celestial WCS, as the mean of its projected
-scales along the two axes.
+scales along the two axes, in arcsec per pixel. BayMorph takes it only from
+a WCS that gives its scale: a complete, non-singular CD matrix, with both of
+its diagonal terms; both `CDELT1` and `CDELT2`; or a PC matrix whose two
+diagonal terms are given and leave neither axis at one degree per pixel. A
+header that declares a celestial WCS without its scale would otherwise give
+one degree per pixel, as the WCS standard prescribes: BayMorph does not use
+that WCS, and reads its pixel scale as `ambiguous`. A target cannot then be
+given in RA and Dec, and `data.pixel_scale` declares the scale, in arcsec
+per pixel, for a working region in arcsec.
 
 ## Product families
 
@@ -60,7 +70,7 @@ family recognizes is read through the keywords of every image.
 | ESO science data products (Phase 3) | `PRODCATG` | the zeropoint `PHOTZP`, with mag = −2.5 log10(data) + `PHOTZP`, its error `PHOTZPER` and its system `PHOTSYS`; `EXPTIME`, the total integration time per pixel; `TEXPTIME`; `NCOMBINE`; `ABMAGLIM`; the FWHM `PSF_FWHM` in arcsec | |
 | ESO raw frames | a keyword that starts with `ESO DET` | the read noise of the first output, in electrons, and the filter | the gain, when you need it: the ESO detector manual warns that its two keywords have been confused, so the direction of the conversion is not established |
 | Coadds of the VST-Tube pipeline | `PROCSOFT` starting with `VST-tube` | the zeropoint `PHOTZP`, with mag = −2.5 log10(ADU) + `PHOTZP` as its comment defines it, its error and its system; `NCOMBINE`; `TEXPTIME`; the subtracted sky level `BKGMED`, in the units of the coadd; the astrometric error | the saturation level, when you need it: its comment gives ADU, while a coadd may be in ADU per second; the FWHM, whose unit no document of the pipeline states |
-| Coadds written by SWarp | `SOFTNAME = 'SWarp'` | the equivalent gain of the coadd, `GAIN`, and its saturation level, `SATURATE` | |
+| Coadds written by SWarp | `SOFTNAME = 'SWarp'` | the equivalent gain of the coadd, `GAIN`, which accounts for the flux scaling and the stacking of the inputs: it is in electrons per unit of the coadd, also for a coadd in ADU per second, and is not multiplied by the exposure time; the resampling kernel `RESAMPT1`, which shows that the coadd was resampled; its saturation level, `SATURATE` | the resampling variance factor of the resampling alone, for the advisor to propose the gain |
 | SDSS corrected frames | `NMGY` | a zeropoint of 22.5 for pixels in nanomaggies, on the AB system, with the percent-level offsets of the SDSS calibration | the gain, when you need it: SDSS tabulates it by camera column and filter instead of writing it in the header |
 | Coadds of the Legacy Surveys | `LEGPIPEV` | a zeropoint of 22.5 for pixels in nanomaggies, without a photometric system: the optical bands are AB and the WISE bands Vega | |
 | DECam images of the NOIRLab Community Pipeline | `INSTRUME = 'DECam'` | the zeropoint `MAGZERO` for pixel values in ADU | the detector, with `data.hdu`, in a file with one extension per detector; the zeropoint of an image in ADU per second, for which the pipeline writes `MAGZPT`; the saturation level, when you need it: `SATURATA` and `SATURATB` give the two amplifiers in ADU before the calibration of the image |
@@ -95,8 +105,11 @@ When two conventions read the same quantity, the more specific one decides,
 a product before its instrument and an instrument before the FITS standard,
 and BayMorph compares its value with the others. Two values that disagree
 make the quantity `conflicting` until you declare it; two zeropoints agree
-when they differ by at most 0.001 mag. A convention whose documentation
-corrects another overrides it instead, and the header report records the
+when they differ by at most 0.001 mag. A keyword that the header writes more
+than once with different values makes its quantity `conflicting` too, and
+the note lists the values; a keyword repeated with the same value, and the
+`HISTORY` and `COMMENT` cards, are read as usual. A convention whose
+documentation corrects another overrides it instead, and the header report records the
 value it overrode: the drizzle rule overrides `BUNIT`, the zeropoints of the
 XDF and of the Coma survey override the one derived from `PHOTFLAM`, and
 astrocut overrides the encoding of the Pan-STARRS stack it linearized.
