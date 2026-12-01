@@ -2096,9 +2096,13 @@ class ObservationAdvisor:
             default the BayMorph default model. Not allowed together with
             ``background``.
         resampling_variance_factor : float, optional
-            Factor by which a resampling of the image multiplied the variance
-            of its noise, which lets the gain of the detector of a resampled
-            image, its gain keyword or its exposure time, be proposed.
+            Ratio of the variance of a pixel to the variance that the gain of
+            the detector gives at the same signal: 1 for one exposure that
+            was not resampled or for a sum of exposures, 1/N for the mean of
+            N exposures, about pi/(2N) for their median, times the variance
+            factor of any resampling. It lets the gain of the detector of a
+            resampled or combined image, its gain keyword or its exposure
+            time, be proposed.
         **config_options
             Options forwarded to the canonical configuration maker.
 

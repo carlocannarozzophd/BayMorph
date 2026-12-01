@@ -215,8 +215,13 @@ scaling and the stacking of its inputs, so it is not multiplied by the
 exposure time. For a
 resampled or combined image, such as a drizzled one or a stack whose
 `NCOMBINE` is above 1, and for any image in counts per second, it is
-proposed only when you declare the resampling variance factor, 1 for a
-single exposure that was not resampled, and is divided by it. When
+proposed only when you declare the resampling variance factor, and is
+divided by it. The factor is the ratio of the variance of a pixel to the
+variance that the proposed gain gives at the same signal: 1 for one
+exposure that was not resampled or for a sum of exposures, 1/N for the
+mean of N exposures, about π/(2N) for their median, times the variance
+factor of any resampling; for the equivalent gain of SWarp, which already
+counts the stacking, the factor of the resampling alone. When
 the header gives the saturation level in the units of the image, half of
 it becomes the brightest star allowed for the PSF. The faintest star
 allowed for the PSF is 30 times the noise sigma of the image, the peak

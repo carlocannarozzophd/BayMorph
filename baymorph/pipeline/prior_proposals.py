@@ -110,6 +110,13 @@ the fixed inputs of the observation model, the reference priors of BayMorph,
 the calibration of detectability and saturation, or the user."""
 
 _ADU_UNITS = frozenset({"adu", "count", "counts", "dn"})
+
+_FACTOR_MEANING = (
+    "the ratio of the variance of a pixel to the variance that this gain "
+    "gives at the same signal: 1 for one exposure that was not resampled or "
+    "for a sum of exposures, 1/N for the mean of N exposures, about "
+    "pi/(2N) for their median, times the variance factor of any resampling"
+)
 _ADU_RATE_UNITS = frozenset(
     {"adu/s", "adu/sec", "adu/second", "count/s", "counts/s", "counts/sec", "dn/s"}
 )
@@ -933,8 +940,9 @@ def _gain_of_image_unit(reading: HeaderReading) -> tuple[float | None, str | Non
     An image in electrons per second is almost always a combination of
     exposures, often resampled, whose header need not record it, and whose
     exposure time may be a total or a placeholder; its gain is therefore
-    proposed only with a declared resampling variance factor, 1 for a single
-    exposure that was not resampled.
+    proposed only with a declared resampling variance factor: the ratio of
+    the variance of a pixel to the variance that this gain gives at the
+    same signal, 1 for one exposure that was not resampled.
     """
     unit = reading.value("image_unit")
 
@@ -1068,8 +1076,14 @@ def propose_effective_gain(
     measured_sky_level : float, optional
         Background level measured by the preparation.
     resampling_variance_factor : float, optional
-        Factor by which a resampling of the image multiplied the variance of
-        its noise, declared by the user.
+        Declared by the user: the ratio of the variance of a pixel to the
+        Poisson variance that the gain of the detector, as proposed, gives at
+        the same signal. It is 1 for one exposure that was not resampled or
+        for a sum of exposures, 1/N for the mean of N exposures, about
+        pi/(2N) for their median, and a resampling multiplies it by its own
+        variance factor. For the equivalent gain of a SWarp coadd, which
+        already counts the stacking, it is the factor of the resampling
+        alone.
     tolerance : float, default=0.15
         Relative departure that triggers a warning.
 
@@ -1178,14 +1192,15 @@ def propose_effective_gain(
             notes.append(
                 f"{note}; the header records a resampling or a combination of "
                 f"exposures ({_combination_record(reading)}) and no resampling "
-                f"variance factor is declared, so {name} is not proposed"
+                f"variance factor is declared, so {name} is not proposed; the "
+                f"factor is {_FACTOR_MEANING}"
             )
         else:
             notes.append(
                 f"{note}; an image in counts per second, in ADU or electrons, "
                 "combines exposures that its header need not record, so "
                 f"{name} is proposed only with a declared resampling variance "
-                "factor, 1 for a single exposure that was not resampled"
+                f"factor, {_FACTOR_MEANING}"
             )
 
     ratio = None

@@ -777,10 +777,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--resampling-variance-factor",
         type=float,
         help=(
-            "With --advise, the factor by which a resampling of the image "
-            "multiplied the variance of its noise, which lets the gain of "
-            "the detector of a resampled image, its gain keyword or its "
-            "exposure time, be proposed."
+            "With --advise, the ratio of the variance of a pixel to the "
+            "variance that the gain of the detector gives at the same "
+            "signal (1 for one exposure that was not resampled or a sum, "
+            "1/N for the mean of N exposures, times the factor of any "
+            "resampling), which lets the gain of the detector of a "
+            "resampled or combined image, its gain keyword or its exposure "
+            "time, be proposed."
         ),
     )
 

@@ -38,6 +38,15 @@ and the project follows Semantic Versioning in spirit.
 
 ### Changed
 
+* The resampling variance factor that the observation advisor takes, and
+  `baymorph config --resampling-variance-factor`, is now described for
+  every combined image: the ratio of the variance of a pixel to the
+  variance that the gain of the detector gives at the same signal, 1 for
+  one exposure that was not resampled or for a sum of exposures, 1/N for
+  the mean of N exposures and about pi/(2N) for their median, times the
+  factor of any resampling. Read as a factor of the resampling alone, it
+  led to declaring 1 for an averaged stack, whose effective gain is then N
+  times too small.
 * The runner guide now says that a joint fit refused by its checkpoint is
   fitted anew under a new `outputs.analysis_name`, not a new
   `object.name`.
