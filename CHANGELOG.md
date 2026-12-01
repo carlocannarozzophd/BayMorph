@@ -38,6 +38,11 @@ and the project follows Semantic Versioning in spirit.
 
 ### Changed
 
+* `fit.fast.draws` must now be at least 400. A fast fit whose effective
+  sample size is below 400 is flagged unreliable, and the effective
+  sample size cannot exceed the number of draws, so fewer draws were
+  accepted although their fit could never be reliable; the configuration
+  is now refused before the fit runs.
 * When the sky correlation of an image is rejected because its kernel is
   not positive definite, the message now says where the spectrum reaches
   its minimum and how strong the correlation beyond the kernel is, and

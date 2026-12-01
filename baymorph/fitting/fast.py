@@ -72,7 +72,9 @@ DEFENSIVE_FRACTION = 0.02
 PARETO_K_ADAPT = 0.5
 PARETO_K_UNRELIABLE = 0.7
 MINIMUM_EFFECTIVE_SAMPLE_SIZE = 400.0
-MINIMUM_DRAWS = 100
+# The effective sample size of weighted draws cannot exceed their number, so
+# fewer draws than the floor of the effective sample size are never reliable.
+MINIMUM_DRAWS = int(np.ceil(MINIMUM_EFFECTIVE_SAMPLE_SIZE))
 MODE_MAHALANOBIS_DISTANCE = 3.0
 MODE_LOG_MASS_WINDOW = 20.0
 GRADIENT_STEP = 1e-2
@@ -133,12 +135,12 @@ class FastSettings:
         }
 
 
-def _positive_integer(value: Any, name: str, minimum: int = 1) -> int:
+def _positive_integer(value: Any, name: str, minimum: int = 1, reason: str = "") -> int:
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
         raise TypeError(f"fit.fast.{name} must be an integer.")
 
     if int(value) < minimum:
-        raise ValueError(f"fit.fast.{name} must be at least {minimum}.")
+        raise ValueError(f"fit.fast.{name} must be at least {minimum}{reason}.")
 
     return int(value)
 
@@ -188,7 +190,16 @@ def resolve_fast_settings(config: Mapping[str, Any] | None = None) -> FastSettin
     seed = _positive_integer(merged["seed"], "seed", minimum=0)
     starts = _positive_integer(merged["starts"], "starts")
     scan = _positive_integer(merged["scan"], "scan")
-    draws = _positive_integer(merged["draws"], "draws", minimum=MINIMUM_DRAWS)
+    draws = _positive_integer(
+        merged["draws"],
+        "draws",
+        minimum=MINIMUM_DRAWS,
+        reason=(
+            ": a fast fit whose effective sample size is below "
+            f"{MINIMUM_EFFECTIVE_SAMPLE_SIZE:g} is unreliable, and the effective "
+            "sample size of the weighted draws cannot exceed their number"
+        ),
+    )
     max_iterations = _positive_integer(merged["max_iterations"], "max_iterations")
 
     if scan < starts:

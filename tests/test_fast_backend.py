@@ -10,6 +10,7 @@ from baymorph.fitting import make_sampler
 from baymorph.fitting.fast import (
     FAST_BACKEND_NAME,
     FLAG_SEVERAL_MODES,
+    MINIMUM_DRAWS,
     FastBackend,
     resolve_fast_settings,
 )
@@ -203,9 +204,9 @@ def test_same_seed_gives_identical_results():
         [10.0, 10.0],
         lambda theta: -0.5 * np.sum(((theta - 4.0) / 0.3) ** 2),
     )
-    first = _fit(problem, seed=7, draws=300, scan=64)
-    second = _fit(problem, seed=7, draws=300, scan=64)
-    other = _fit(problem, seed=8, draws=300, scan=64)
+    first = _fit(problem, seed=7, draws=MINIMUM_DRAWS, scan=64)
+    second = _fit(problem, seed=7, draws=MINIMUM_DRAWS, scan=64)
+    other = _fit(problem, seed=8, draws=MINIMUM_DRAWS, scan=64)
 
     assert np.array_equal(first.samples, second.samples)
     assert np.array_equal(first.weights, second.weights)
@@ -218,12 +219,12 @@ def test_parallel_evaluation_matches_serial():
         [10.0, 10.0],
         lambda theta: -0.5 * np.sum(((theta - 4.0) / 0.3) ** 2),
     )
-    serial = _fit(problem, seed=3, draws=200, scan=32)
+    serial = _fit(problem, seed=3, draws=MINIMUM_DRAWS, scan=32)
     parallel = make_sampler(
         {
             "name": FAST_BACKEND_NAME,
             "seed": 3,
-            "draws": 200,
+            "draws": MINIMUM_DRAWS,
             "scan": 32,
             "execution": {"processes": 2, "progress": False},
         },
@@ -280,7 +281,7 @@ def test_nan_log_likelihood_stops_the_fit():
     problem = BoxProblem([0.0], [1.0], lambda theta: np.nan)
 
     with pytest.raises(RuntimeError, match="NaN"):
-        _fit(problem, draws=100, scan=8)
+        _fit(problem, draws=MINIMUM_DRAWS, scan=8)
 
 
 def _wrap_problem():
