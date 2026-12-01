@@ -27,10 +27,12 @@ def make_constant_noise_map(
     Raises
     ------
     ValueError
-        If ``sigma`` is not strictly positive.
+        If ``sigma`` is not finite and strictly positive.
     """
-    if sigma <= 0:
-        raise ValueError("sigma must be positive.")
+    if not np.isfinite(sigma) or sigma <= 0:
+        raise ValueError(
+            f"sigma must be finite and strictly positive; got {sigma}."
+        )
 
     return np.full(
         shape,

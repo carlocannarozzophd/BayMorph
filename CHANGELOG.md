@@ -64,6 +64,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* make_constant_noise_map now raises ValueError for a NaN or infinite sigma,
+  as its docstring requires a finite, strictly positive scale; it used to
+  return a map of NaN or inf.
 * connected_source_mask and star_halo_mask now raise ValueError when the
   seed is not finite or its nearest pixel lies outside the image. A seed
   left of or below the image used to read the segmentation label through a
