@@ -117,12 +117,14 @@ class ProfileComponent:
         y: FloatArray,
         half: float,
     ) -> BoolArray | None:
-        """Return the cells of half-width ``half`` that an edge may cross.
+        """Return the cells of half-width ``half`` that must be split.
 
         A profile that ends at the edge of a finite support returns the
         cells, centred at ``(x, y)``, that the edge may cross, until they are
-        small enough; adaptive integration splits them whatever its test of
-        agreement says. A profile without such an edge returns ``None``.
+        small enough; a profile with a feature narrower than a cell, such as
+        the spike of a core-Sersic profile, returns the cells about it.
+        Adaptive integration splits them whatever its test of agreement
+        says. A profile without such an edge or feature returns ``None``.
         """
         return None
 
