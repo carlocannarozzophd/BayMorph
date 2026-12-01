@@ -14,23 +14,40 @@ from baymorph.validation.metrics import (
 
 @dataclass(frozen=True)
 class ParameterRecovery:
-    """Recovery diagnostics for one fitted parameter."""
+    """Recovery diagnostics for one fitted parameter.
+
+    For a periodic parameter, ``period`` is its period: the truth is then
+    compared on the branch of the estimate, at the representative nearest to
+    it, so the bias lies in ``[-period / 2, period / 2)`` and the coverage is
+    tested where the interval of the summary lies.
+    """
 
     parameter: str
     truth: float
     estimate: float
     lower: float | None = None
     upper: float | None = None
+    period: float | None = None
+
+    @property
+    def truth_on_branch(self) -> float:
+        """float : The truth, moved by whole periods next to the estimate."""
+        if self.period is None:
+            return self.truth
+
+        offset = (self.truth - self.estimate + 0.5 * self.period) % self.period
+
+        return float(self.estimate + offset - 0.5 * self.period)
 
     @property
     def bias(self) -> float:
         """float : Signed difference between estimate and truth."""
-        return parameter_bias(self.estimate, self.truth)
+        return parameter_bias(self.estimate, self.truth_on_branch)
 
     @property
     def fractional_error(self) -> float:
         """float : Signed recovery error divided by truth."""
-        return fractional_error(self.estimate, self.truth)
+        return fractional_error(self.estimate, self.truth_on_branch)
 
     @property
     def covered(self) -> bool | None:
@@ -39,7 +56,7 @@ class ParameterRecovery:
             return None
         if self.lower is None or self.upper is None:
             raise ValueError("Both interval bounds are required for coverage.")
-        return interval_contains_truth(self.lower, self.upper, self.truth)
+        return interval_contains_truth(self.lower, self.upper, self.truth_on_branch)
 
 
 @dataclass(frozen=True)
@@ -63,7 +80,9 @@ class RecoveryResult:
     likelihood_evaluations : int, optional
         Number of likelihood evaluations used by the fit.
     metadata : dict, optional
-        Additional immutable-by-convention experiment metadata.
+        Additional immutable-by-convention experiment metadata. Its entry
+        ``periods``, a mapping from parameter name to period, marks the
+        periodic parameters, compared on the branch of their estimate.
     """
 
     case_id: str
@@ -101,10 +120,13 @@ class RecoveryResult:
         if self.intervals is not None and name in self.intervals:
             lower, upper = self.intervals[name]
 
+        period = ((self.metadata or {}).get("periods") or {}).get(name)
+
         return ParameterRecovery(
             parameter=name,
             truth=float(self.truth[name]),
             estimate=float(self.estimates[name]),
             lower=lower,
             upper=upper,
+            period=None if period is None else float(period),
         )

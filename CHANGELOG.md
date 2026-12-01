@@ -99,6 +99,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The recovery diagnostics of baymorph.validation compare the truth of a
+  periodic parameter on the branch of its estimate, at the representative
+  nearest to it: the bias lies within half a period and the coverage is
+  tested where the interval lies. The adapter of an InferenceResult passes
+  the periods the fit recorded. A true angle near one end of the range,
+  recovered at the other, used to count as a bias of about pi and as not
+  covered.
 * The posterior summary of a periodic position angle, one whose prior is
   uniform over its period, such as theta of single_sersic, is now taken on
   the branch of its posterior. A posterior near +/- pi/2 lies on both ends

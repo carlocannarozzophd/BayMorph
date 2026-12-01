@@ -81,6 +81,17 @@ def recovery_fit_from_inference_result(
     if backend is not None:
         fit_metadata["backend"] = backend
 
+    # Periodic parameters are summarized on the branch of their posterior;
+    # their recovery is compared there too.
+    periodic = result.diagnostics.get(
+        "periodic_parameters"
+    )
+    if periodic:
+        fit_metadata["periods"] = {
+            name: float(entry["period"])
+            for name, entry in periodic.items()
+        }
+
     if metadata is not None:
         fit_metadata.update(
             metadata
