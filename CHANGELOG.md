@@ -74,6 +74,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A truth value outside the posterior samples no longer widens the
+  two-dimensional panels of corner_plot: every panel keeps the limits set
+  by the samples, as the diagonal panels already did and as documented, so
+  each marginal lines up with the contours below it.
 * When Nautilus or pocoMC cannot be imported, the error now names the
   package to install, `nautilus-sampler` or `pocomc`, both dependencies
   of BayMorph. It named `baymorph[nautilus]` and `baymorph[pocomc]`,

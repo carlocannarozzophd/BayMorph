@@ -552,20 +552,37 @@ def corner_plot(
                             zorder=5,
                         )
 
-                if truth_values[j] is not None:
-                    axis.axvline(
-                        truth_values[j],
-                        color=truth_color,
-                        lw=truth_linewidth,
-                        zorder=6,
-                    )
+                if (
+                    truth_values[j] is not None
+                    or truth_values[i] is not None
+                ):
+                    # The limits stay those set by the posterior samples: a
+                    # truth line outside them would otherwise widen this panel
+                    # but not the diagonal panel of the same column.
+                    sample_xlim = axis.get_xlim()
+                    sample_ylim = axis.get_ylim()
 
-                if truth_values[i] is not None:
-                    axis.axhline(
-                        truth_values[i],
-                        color=truth_color,
-                        lw=truth_linewidth,
-                        zorder=6,
+                    if truth_values[j] is not None:
+                        axis.axvline(
+                            truth_values[j],
+                            color=truth_color,
+                            lw=truth_linewidth,
+                            zorder=6,
+                        )
+
+                    if truth_values[i] is not None:
+                        axis.axhline(
+                            truth_values[i],
+                            color=truth_color,
+                            lw=truth_linewidth,
+                            zorder=6,
+                        )
+
+                    axis.set_xlim(
+                        sample_xlim
+                    )
+                    axis.set_ylim(
+                        sample_ylim
                     )
 
                 if j == 0:
