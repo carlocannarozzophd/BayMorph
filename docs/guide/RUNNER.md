@@ -60,10 +60,10 @@ the analysis, `outputs.root/object.name/`.
 
 Every product of an analysis is written under `outputs.root/object.name/`.
 When the configuration file lives in a directory called `configs/`, as in a
-project created by `baymorph init`, the relative paths `data.image_path` and
-`outputs.root` are read relative to the project directory, the parent of
-`configs/`, so the same configuration works from a notebook in
-`notebooks/` and from a terminal in the project. The files themselves are
+project created by `baymorph init`, the relative paths `data.image_path`,
+`data.mask_path` and `outputs.root` are read relative to the project
+directory, the parent of `configs/`, so the same configuration works from a
+notebook in `notebooks/` and from a terminal in the project. The files themselves are
 listed in [Output Files](../reference/OUTPUT_FILES.md).
 
 ## Running again

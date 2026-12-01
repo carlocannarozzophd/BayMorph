@@ -220,11 +220,20 @@ class BayMorphRunner:
         return cls(config, verbose=verbose)
 
     def _anchor_project_paths(self) -> None:
-        """Anchor primary relative paths to the discovered project root."""
+        """Anchor primary relative paths to the discovered project root.
+
+        The output root, the image and the curated mask, which defines the
+        likelihood support, are read from the project directory, so that the
+        same configuration works from any folder of the project.
+        """
         if self.project_root is None:
             return
 
-        for section_name, key in (("outputs", "root"), ("data", "image_path")):
+        for section_name, key in (
+            ("outputs", "root"),
+            ("data", "image_path"),
+            ("data", "mask_path"),
+        ):
             section = self.config.get(section_name)
 
             if not isinstance(section, dict):

@@ -64,6 +64,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* When the configuration lives in a `configs/` folder, a relative
+  `data.mask_path` is now read from the project directory, like
+  `data.image_path` and `outputs.root`. It used to be read from the working
+  directory, so a run from `notebooks/` found the image but not the curated
+  mask that defines the likelihood support, or took another file of the same
+  name.
 * A leading `~` of `outputs.root` and of `data.mask_path` is now the home
   directory wherever the configuration comes from. Only a configuration kept
   in a `configs/` folder used to expand it: from any other file, or from a
