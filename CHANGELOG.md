@@ -64,6 +64,14 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* truncated_gaussian_sigma (the corrected_std scale of
+  estimate_background_constant) now raises ValueError, as documented, when
+  its fixed-point iteration does not converge, and when the clipped sample
+  is too wide for any truncated Gaussian (standard deviation at or above
+  threshold / sqrt(3)); it used to return the last unconverged iterate, 4 to
+  70 per cent too small for clips of 1.5 sigma or less. The iteration budget
+  grows from 100 to 1000 steps, so truncations down to about 0.45 sigma now
+  converge; every case that converged before returns the same value.
 * make_constant_noise_map now raises ValueError for a NaN or infinite sigma,
   as its docstring requires a finite, strictly positive scale; it used to
   return a map of NaN or inf.

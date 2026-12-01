@@ -121,8 +121,10 @@ def truncated_gaussian_sigma(
     Raises
     ------
     ValueError
-        If ``threshold`` is not positive, or if the correction fails to
-        converge to a positive finite scale.
+        If ``threshold`` is not positive, if the sample is too wide to come
+        from any Gaussian truncated at ``threshold`` (standard deviation at or
+        above ``threshold / sqrt(3)``), or if the correction fails to converge
+        to a positive finite scale within 1000 iterations.
 
     Notes
     -----
@@ -165,6 +167,17 @@ def truncated_gaussian_sigma(
             "threshold must be positive."
         )
 
+    # A Gaussian of any scale truncated at +/- threshold has a standard
+    # deviation below threshold / sqrt(3), the uniform limit, so a wider
+    # sample has no Gaussian parent and the relation cannot be inverted.
+    if observed >= threshold / np.sqrt(3.0):
+        raise ValueError(
+            f"The clipped sample has standard deviation {observed:.6g}, at or "
+            f"above threshold / sqrt(3) = {threshold / np.sqrt(3.0):.6g}: no "
+            "Gaussian truncated at the threshold is that wide, so the "
+            "truncation correction has no solution."
+        )
+
     if center is None:
         center = float(
             np.median(values)
@@ -175,7 +188,9 @@ def truncated_gaussian_sigma(
     # at the thresholds used for clipping.
     sigma = observed
 
-    for _ in range(100):
+    # The contraction slows as the truncation tightens: a cut at 3 sigma
+    # converges in about 12 steps, one at 0.5 sigma in about 700.
+    for _ in range(1000):
         ratio = truncated_variance_ratio(
             threshold / sigma
         )
@@ -197,6 +212,13 @@ def truncated_gaussian_sigma(
             break
 
         sigma = updated
+    else:
+        raise ValueError(
+            "Truncation correction did not converge in 1000 iterations: the "
+            f"truncation at {threshold:.6g} is too tight for the clipped "
+            f"sample of standard deviation {observed:.6g}; the last iterate, "
+            f"{sigma:.6g}, is not a corrected scale."
+        )
 
     if not np.isfinite(sigma) or sigma <= 0.0:
         raise ValueError(
