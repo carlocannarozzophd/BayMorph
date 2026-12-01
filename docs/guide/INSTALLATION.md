@@ -19,6 +19,12 @@ Computer Modern fonts instead:
 export BAYMORPH_USETEX=0
 ```
 
+Matplotlib 3.11.0 drops the minus sign from text typeset with LaTeX in PDF
+figures, so a negative tick label would read as positive. BayMorph requires
+another release, and refuses to typeset with LaTeX under 3.11.0; in an
+environment that holds it, upgrade Matplotlib
+(`python -m pip install --upgrade matplotlib`) or set `BAYMORPH_USETEX=0`.
+
 `baymorph run` draws the diagnostics of the fit, as in the packaged
 example, unless given `--no-diagnostics`, and the figures of every
 empirical PSF it builds; `baymorph config --advise` draws those of the

@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import warnings
 
+import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from matplotlib.font_manager import FontProperties
 from baymorph.plotting import corner_plot
 from baymorph.plotting.images import plot_log_image
 from baymorph.plotting.style import (
+    LATEX_MINUS_SIGN_BROKEN_MATPLOTLIB,
     computer_modern_text,
     make_plot,
     set_plot_style,
@@ -46,6 +48,12 @@ def test_latex_is_the_default_typesetting(
     )
     _latex_on_path(
         monkeypatch
+    )
+    # The choice of typesetting, not the Matplotlib release, is tested here.
+    monkeypatch.setattr(
+        matplotlib,
+        "__version__",
+        "3.11.2",
     )
 
     with plt.rc_context():
@@ -92,6 +100,10 @@ def test_latex_special_characters_are_adapted_only_with_latex(
 @pytest.mark.skipif(
     shutil.which("latex") is None or shutil.which("dvipng") is None,
     reason="LaTeX is not installed.",
+)
+@pytest.mark.skipif(
+    matplotlib.__version__ in LATEX_MINUS_SIGN_BROKEN_MATPLOTLIB,
+    reason="this Matplotlib drops the minus sign of LaTeX text",
 )
 def test_figure_text_renders_with_latex(
     monkeypatch,

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 
+import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import AutoMinorLocator
@@ -23,6 +24,10 @@ LATEX_EXECUTABLES = (
     "latex",
     "dvipng",
 )
+LATEX_MINUS_SIGN_BROKEN_MATPLOTLIB = ("3.11.0",)
+"""Matplotlib releases whose PDF output of text typeset with LaTeX loses the
+minus sign: their subset of the TeX symbol font maps its first character, the
+minus, to nothing, so a negative tick label reads as positive."""
 
 
 def latex_enabled(
@@ -54,7 +59,8 @@ def require_latex() -> None:
     Raises
     ------
     RuntimeError
-        If ``latex`` or ``dvipng`` is not on the ``PATH``.
+        If ``latex`` or ``dvipng`` is not on the ``PATH``, or if the installed
+        Matplotlib drops the minus sign from text typeset with LaTeX.
     """
     missing = [
         name
@@ -74,6 +80,16 @@ def require_latex() -> None:
             + " is not on the PATH. Install a TeX distribution, or set "
             "the environment variable BAYMORPH_USETEX=0 to draw the "
             "figures with Matplotlib's Computer Modern mathtext instead."
+        )
+
+    if matplotlib.__version__ in LATEX_MINUS_SIGN_BROKEN_MATPLOTLIB:
+        raise RuntimeError(
+            f"Matplotlib {matplotlib.__version__} drops the minus sign from "
+            "text typeset with LaTeX in PDF figures, so a negative number "
+            "would read as positive. Install another version of Matplotlib "
+            "(python -m pip install --upgrade matplotlib), or set the "
+            "environment variable BAYMORPH_USETEX=0 to draw the figures with "
+            "Matplotlib's Computer Modern mathtext instead."
         )
 
 

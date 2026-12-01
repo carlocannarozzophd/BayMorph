@@ -215,6 +215,13 @@ from 0.6.0" below.
 
 ### Fixed
 
+* Figures typeset with LaTeX lost the minus sign of negative numbers, such
+  as the tick labels of a logarithmic axis, when Matplotlib 3.11.0 was
+  installed: that release maps the minus of the TeX symbol font to nothing
+  in the fonts it embeds in a PDF, so "-1" read as "1". BayMorph now
+  requires a Matplotlib other than 3.11.0 and refuses to typeset a figure
+  with LaTeX under it, naming the remedy: upgrade Matplotlib, or set
+  `BAYMORPH_USETEX=0`.
 * With outputs.overwrite: false, a simulation now also stops before writing
   anything when the figure of its PSF,
   psf/diagnostics/empirical_psf_diagnostic.pdf, exists already. The figure
