@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -50,6 +50,57 @@ CASE_IDENTITY_KEY = "validation_campaign_case"
 
 class CampaignCaseMismatchError(ValueError):
     """A saved case result belongs to another campaign or code version."""
+
+
+_IDENTITY_COMPONENTS = {
+    "case": ("schema", "campaign", "case_id"),
+    "truth": ("truth",),
+    "sampler": ("sampler",),
+    "source": ("baymorph_source",),
+    "runtime": ("runtime_versions",),
+}
+"""Components of a case identity, each with the identity entries it covers."""
+
+_READ_ONLY_COMPONENTS = ("source", "runtime")
+"""Components whose difference a read-only consultation accepts and records."""
+
+
+def _identity_component_digests(
+    identity: Mapping[str, Any],
+) -> dict[str, str]:
+    """Return the SHA-256 digest of each component of a case identity."""
+    return {
+        component: canonical_json_sha256(
+            {key: identity[key] for key in keys}
+        )
+        for component, keys in _IDENTITY_COMPONENTS.items()
+    }
+
+
+@dataclass(frozen=True)
+class SavedCampaignResults:
+    """Saved results of a campaign, read without running or writing anything.
+
+    Attributes
+    ----------
+    results : tuple of RecoveryResult
+        Recovery results of the readable cases, in case order. The entry
+        ``identity_check`` of the metadata of each records how its saved
+        identity compares with the current identity of its case:
+        ``matches`` (bool), ``differing_components`` (the components known
+        to differ, only ``source`` or ``runtime``) and
+        ``unverified_components`` (those that cannot be compared, for a
+        result saved before per-component digests were recorded).
+    missing : tuple of str
+        Identifiers of the cases without a saved result.
+    unreadable : dict of str to str
+        Identifiers of the cases whose saved result could not be read, each
+        with the type and message of the error.
+    """
+
+    results: tuple[RecoveryResult, ...]
+    missing: tuple[str, ...]
+    unreadable: dict[str, str]
 
 
 def _plain(value: Any) -> Any:
@@ -121,7 +172,9 @@ class MultiObservationNoiseCampaign:
         CampaignCaseMismatchError
             If a saved result belongs to another campaign, another case or
             another code version, whatever ``continue_on_failure`` says: the
-            campaign root must then be a new one.
+            campaign root must then be a new one. :meth:`read_results`
+            still reads the results of a finished campaign after a code
+            change, without running anything.
         RuntimeError
             If no case completed, whatever ``continue_on_failure`` says. The
             first failure is its cause.
@@ -322,7 +375,10 @@ class MultiObservationNoiseCampaign:
         FileNotFoundError
             If the case has no saved result.
         CampaignCaseMismatchError
-            If the saved result does not record the identity of this case.
+            If the saved result does not record the identity of this case,
+            BayMorph source and library versions included. After a code
+            change, :meth:`read_results` reads it with the difference
+            recorded.
         """
         self._validate_index(
             index
@@ -355,6 +411,91 @@ class MultiObservationNoiseCampaign:
             runtime_seconds=None,
         )
 
+    def read_results(self) -> SavedCampaignResults:
+        """Read every saved case result without running or writing anything.
+
+        A read-only consultation of a finished campaign. :meth:`load_case`
+        and :meth:`run` reuse a result only when its whole identity matches
+        the current one; this method also reads a result made by another
+        BayMorph source or other library versions, and records the
+        difference in the result. It never runs, prepares or writes
+        anything.
+
+        The saved identity is compared component by component: the case
+        (schema, campaign and case identifier), the truth with the
+        observation setup and noise seeds, the sampler settings, the
+        BayMorph source and the library versions. A result saved before the
+        components were recorded holds only the overall digest: when that
+        digest differs, the truth, sampler, source and runtime components
+        are recorded as unverified, and the campaign and case are checked
+        in clear text.
+
+        Returns
+        -------
+        SavedCampaignResults
+            The recovery results of the readable cases, each with the
+            entry ``identity_check`` in its metadata, and the identifiers of
+            the missing and of the unreadable cases.
+
+        Raises
+        ------
+        CampaignCaseMismatchError
+            If a saved result records no campaign case, another campaign or
+            another case, or another truth or sampler settings: such a
+            result does not stand for its case even read-only.
+        """
+        results = []
+        missing = []
+        unreadable = {}
+
+        for index in range(self.n_cases):
+            case_id = self._case_id(index)
+            result_path = self._result_path(index)
+
+            if not result_path.exists():
+                missing.append(case_id)
+                continue
+
+            # Computed before reading, so a campaign whose identity cannot be
+            # computed raises instead of listing every case as unreadable.
+            identity = self.case_identity(index)
+
+            # As in run, a result that cannot be read or converted is listed,
+            # and a result of another campaign or case is refused.
+            try:
+                inference_result = InferenceResult.load(result_path)
+                identity_check = self._saved_identity_check(
+                    index,
+                    inference_result,
+                    identity,
+                )
+                result = self._recovery_result(
+                    index=index,
+                    inference_result=inference_result,
+                    runtime_seconds=None,
+                )
+            except CampaignCaseMismatchError:
+                raise
+            except Exception as exc:
+                unreadable[case_id] = f"{type(exc).__name__}: {exc}"
+                continue
+
+            results.append(
+                replace(
+                    result,
+                    metadata={
+                        **(result.metadata or {}),
+                        "identity_check": identity_check,
+                    },
+                )
+            )
+
+        return SavedCampaignResults(
+            results=tuple(results),
+            missing=tuple(missing),
+            unreadable=unreadable,
+        )
+
     def case_identity(
         self,
         index: int,
@@ -364,7 +505,10 @@ class MultiObservationNoiseCampaign:
         The identity holds the campaign class, the case, its truth with the
         observation setup and noise seeds, the sampler settings, and the
         BayMorph source and library versions, the same pins that a sampler
-        checkpoint carries.
+        checkpoint carries. A saved result records its digest, and the
+        digest of each of its components: the case (schema, campaign and
+        case identifier), the truth, the sampler, the source and the
+        runtime versions.
         """
         truth = self._truth_for_case(
             index
@@ -416,7 +560,10 @@ class MultiObservationNoiseCampaign:
         """Save the result of one case with the identity of the case.
 
         ``identity`` is the one :meth:`case_identity` returned before the fit
-        ran; it is computed here when not given.
+        ran; it is computed here when not given. The record holds the digest
+        of the whole identity, which :meth:`load_case` and :meth:`run`
+        compare, and the digest of each component, which
+        :meth:`read_results` compares.
         """
         if identity is None:
             identity = self.case_identity(
@@ -435,6 +582,9 @@ class MultiObservationNoiseCampaign:
                 "campaign": identity[
                     "campaign"
                 ],
+                "components": _identity_component_digests(
+                    identity
+                ),
             },
         }
 
@@ -479,6 +629,106 @@ class MultiObservationNoiseCampaign:
                 f"campaign, case or code version than "
                 f"{self._case_id(index)} of this campaign. {remedy}"
             )
+
+    def _saved_identity_check(
+        self,
+        index: int,
+        inference_result: InferenceResult,
+        identity: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Compare a saved identity with this case for a read-only use.
+
+        ``identity`` is the current :meth:`case_identity` of the case. Only a
+        difference of BayMorph source or library versions is accepted; it is
+        returned in the record of the comparison.
+
+        Raises
+        ------
+        CampaignCaseMismatchError
+            If the result records no campaign case, another campaign or case
+            in clear text, another truth or sampler settings, or a record of
+            components that cannot be compared.
+        """
+        recorded = inference_result.provenance.get(CASE_IDENTITY_KEY)
+        case_id = identity["case_id"]
+        result_path = self._result_path(index)
+        refusal = (
+            "Only a result made by another BayMorph source or other library "
+            "versions is read for a case of this campaign."
+        )
+
+        if not isinstance(recorded, Mapping) or "sha256" not in recorded:
+            raise CampaignCaseMismatchError(
+                f"The saved result {result_path} records no campaign case, so "
+                f"it cannot stand for {case_id} even read-only. {refusal}"
+            )
+
+        for key in ("campaign", "case_id"):
+            if recorded.get(key) != identity[key]:
+                raise CampaignCaseMismatchError(
+                    f"The saved result {result_path} records the {key} "
+                    f"{recorded.get(key)!r}, not {identity[key]!r}, so it "
+                    f"cannot stand for {case_id} of this campaign even "
+                    f"read-only. {refusal}"
+                )
+
+        check: dict[str, Any] = {
+            "matches": False,
+            "differing_components": [],
+            "unverified_components": [],
+        }
+
+        if recorded["sha256"] == canonical_json_sha256(identity):
+            check["matches"] = True
+            return check
+
+        components = recorded.get("components")
+
+        if components is None:
+            # Saved before the per-component digests: what differs is unknown,
+            # and only the campaign and case are checked, in clear text above.
+            check["unverified_components"] = [
+                name for name in _IDENTITY_COMPONENTS if name != "case"
+            ]
+            return check
+
+        expected = _identity_component_digests(identity)
+
+        if not isinstance(components, Mapping) or set(components) != set(
+            expected
+        ):
+            raise CampaignCaseMismatchError(
+                f"The saved result {result_path} records identity components "
+                f"that cannot be compared with those of {case_id}, "
+                f"{sorted(expected)}. {refusal}"
+            )
+
+        differing = [
+            name
+            for name, digest in expected.items()
+            if components[name] != digest
+        ]
+        refused = [
+            name for name in differing if name not in _READ_ONLY_COMPONENTS
+        ]
+
+        if refused:
+            raise CampaignCaseMismatchError(
+                f"The saved result {result_path} was made for another "
+                f"{' and '.join(refused)} than {case_id} of this campaign "
+                f"(differing components: {', '.join(differing)}), so it "
+                f"cannot stand for that case even read-only. {refusal}"
+            )
+
+        if not differing:
+            raise CampaignCaseMismatchError(
+                f"The saved result {result_path} records an overall digest "
+                f"that differs from that of {case_id} while every component "
+                f"digest matches: the record is inconsistent. {refusal}"
+            )
+
+        check["differing_components"] = differing
+        return check
 
     def _recovery_result(
         self,

@@ -27,6 +27,18 @@ from 0.6.0" below.
 
 ### Added
 
+* The validation campaigns of several observations have a read-only
+  `read_results()`: it reads every saved case of a finished campaign without
+  running, preparing or writing anything. `run` and `load_case` still reuse a
+  result only when its whole identity matches, so after any change of the
+  BayMorph source a finished campaign could no longer be read; `read_results`
+  also accepts a result made by another BayMorph source or other library
+  versions, and records in the metadata of each recovery result which of them
+  differ. A result of another campaign, case, truth or sampler settings is
+  still refused. Each saved result now records the digest of each part of its
+  identity beside the overall one; for a result saved earlier, which parts
+  differ cannot be told, and they are recorded as unverified. Missing and
+  unreadable results are listed.
 * The summary of a periodic parameter now says whether it locates the
   posterior: `constrained` is false when the resultant length is below
   0.5, a posterior spread over the period whose linear median and
