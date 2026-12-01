@@ -13,6 +13,7 @@ from baymorph.analysis.model_screening_features import (
     ModelScreeningFeatureVector,
     extract_model_screening_features,
 )
+from baymorph.core.mask import no_data_mask
 from baymorph.core.observation import ObservationMetadata
 from baymorph.pipeline.advisor import ObservationAdvisor
 from baymorph.analysis.model_screening_classifier import (
@@ -102,7 +103,9 @@ class SingleObservationModelAdvisor(ObservationAdvisor):
         The image is read within its working region about the target
         (AD-053), whose border then gives the background and the noise when
         they are not supplied. ``target_mask``, when given, covers the whole
-        image.
+        image. Pixels without data, non-finite or in an area of exact zeros of
+        a floating-point image (:func:`baymorph.core.mask.no_data_mask`), enter
+        no feature, as in the preparation.
         """
         if self.target_position is None:
             raise ValueError(
@@ -119,6 +122,14 @@ class SingleObservationModelAdvisor(ObservationAdvisor):
 
         if data.ndim != 2:
             raise ValueError("Model screening requires a two-dimensional FITS image.")
+
+        # The pixels without data, which every other stage excludes, become
+        # non-finite, which the feature extraction ignores.
+        data = np.where(
+            no_data_mask(data, floating_point=observation.image.floating_point),
+            np.nan,
+            data,
+        )
 
         target_x, target_y = self._resolve_target(observation.metadata)
         region = observation.image.region

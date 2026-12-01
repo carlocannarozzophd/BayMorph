@@ -82,6 +82,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The model screening no longer measures its background, noise and
+  features on pixels without data: areas of exact zeros of a
+  floating-point image, such as the empty corners of a drizzled or
+  rotated image, are excluded as in the preparation.
 * `make_config_from_fits` and `baymorph config --target-x --target-y`
   refuse a target position outside the image, with the size of the
   image; such a position was written, and the preparation then took
