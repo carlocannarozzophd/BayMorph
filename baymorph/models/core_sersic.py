@@ -46,6 +46,18 @@ MAX_GAMMA = 2.0
 """Inner slopes of 2 or more hold an infinite flux at the centre."""
 
 _LOWEST_RADIUS_FRACTION = 1.0e-10
+
+POINT_SAMPLE_RADIUS_FLOOR = 1.0e-2
+"""Smallest elliptical radius, in cells, at which the ``point`` renderer
+samples a cusp.
+
+The ``point`` renderer gives the outer image of the effective-PSF rendering,
+whose window holds the light of the cells about the centre and weights the
+outer image there by one minus the window, about 1.3e-12. A cusp diverges at
+its centre, so a sample at a radius ``d`` far below a cell would add a flux of
+about 1.3e-12 times ``I(d)`` that grows without bound as ``d`` goes to zero.
+Sampling the brightness at ``max(R, POINT_SAMPLE_RADIUS_FLOOR)`` bounds it,
+continuously in the centre."""
 """Smallest radius, as a fraction of ``rb``, of the normalization integral."""
 
 SPIKE_CORE_SCALE = 1.0e-3
@@ -238,18 +250,31 @@ class CoreSersicComponent(ProfileComponent):
 
         A cusp, ``gamma > 0``, has no finite brightness at its centre. The
         ``point`` renderer, which gives the outer image of the effective-PSF
-        rendering, returns zero for a cell centred exactly on it instead of
-        the brightness at the smallest radius: the window of that rendering
-        holds the light of the centre, and the brightness there, weighted by
-        one minus the window (1.3e-12), would add a flux that no
-        neighbouring centre has. Every other sample is unchanged.
+        rendering, samples it at an elliptical radius of at least
+        :data:`POINT_SAMPLE_RADIUS_FLOOR` cells: the window of that rendering
+        holds the light of the centre, and the diverging brightness of a
+        sample closer to the centre, weighted by one minus the window
+        (1.3e-12), would add a flux that a slightly shifted centre does not
+        have. Every sample farther from the centre is unchanged.
         """
         image = super().render(shape, renderer=renderer, origin=origin, **kwargs)
 
         if renderer == "point" and self.gamma > 0.0:
             x = np.arange(shape[1], dtype=float) + origin[1]
             y = np.arange(shape[0], dtype=float) + origin[0]
-            image[np.ix_(y == self.y0, x == self.x0)] = 0.0
+            major, minor = major_minor_offsets(
+                x[None, :],
+                y[:, None],
+                x0=self.x0,
+                y0=self.y0,
+                theta=self.theta,
+            )
+            inner = generalized_radius(major, minor, q=self.q) < (
+                POINT_SAMPLE_RADIUS_FLOOR
+            )
+
+            if np.any(inner):
+                image[inner] = self.surface_brightness(POINT_SAMPLE_RADIUS_FLOOR)
 
         return image
 

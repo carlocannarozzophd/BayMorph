@@ -146,9 +146,11 @@ and the project follows Semantic Versioning in spirit.
   fit of one image already did. A joint fit refused by its checks keeps
   them as they were.
 * A core-Sérsic model with an inner cusp, rendered under an empirical PSF
-  with its centre exactly on a pixel centre, no longer gains a spurious
+  with its centre on or next to a pixel centre, no longer gains a spurious
   flux in that pixel, which reached 0.1 percent of the total within the
-  default priors: it now renders as at any neighbouring centre.
+  default priors: the outer samples of the cusp are taken at an elliptical
+  radius of at least 0.01 cell, so the rendering is continuous in the
+  centre and renders as at any neighbouring centre.
 * A core-Sérsic profile whose break radius is far larger than its
   effective radius, with small n and alpha, no longer renders as an empty
   image under an analytic PSF: the cells about its centre are split down
