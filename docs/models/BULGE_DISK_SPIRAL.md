@@ -80,6 +80,13 @@ prior in $w$, half of the prior mass lies at pitch angles below 18.4°.
 which the rendering of a Sérsic component is validated; configuration
 validation enforces it too.
 
+Under an empirical PSF, the default, `q_bulge` must be at least 0.2, a
+provisional bound that a bench will settle: outside the window of the
+effective-PSF rendering the profile of a thinner component is sampled at
+pixel centres and aliases; `q_disk` keeps its own bound of 0.4. Under a
+Gaussian PSF the pixels are integrated adaptively and there is no such
+bound.
+
 ![Images of three discs with two arms: arms that draw a Z, arms that draw an S, and tighter arms, with the crests drawn over them, and a plot of the pitch angle against the winding](figures/spiral_arms-light.png#gh-light-mode-only)
 ![Images of three discs with two arms: arms that draw a Z, arms that draw an S, and tighter arms, with the crests drawn over them, and a plot of the pitch angle against the winding](figures/spiral_arms-dark.png#gh-dark-mode-only)
 

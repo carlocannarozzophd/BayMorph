@@ -15,8 +15,14 @@ from baymorph.fitting.observation_covariates import wavelength_covariate
 from baymorph.fitting.parameters import Parameter
 from baymorph.models import get_model
 from baymorph.models.geometry import sky_parameter_names
+from baymorph.models.validated_domains import psf_validated_domain
 from baymorph.observation.background import background_parameter_names
-from baymorph.pipeline.config import DEFAULT_CONFIG, load_config, resolve_config
+from baymorph.pipeline.config import (
+    DEFAULT_CONFIG,
+    _require_psf_validated_support,
+    load_config,
+    resolve_config,
+)
 from baymorph.pipeline.prior_config import _require_exact_keys, parse_prior_config
 
 
@@ -433,14 +439,102 @@ def build_multi_observation_parameter_layout(
 def resolve_multi_observation_config(
     config: Mapping[str, Any], *, base_dir: str | Path | None = None
 ) -> tuple[dict[str, dict[str, Any]], MultiObservationParameterLayout]:
-    """Resolve observation configurations and parameter coupling."""
+    """Resolve observation configurations and parameter coupling.
+
+    A shared or independent prior that leaves a validated domain of the PSF
+    of an observation is refused (see
+    :func:`validate_multi_observation_psf_domains`).
+    """
     observation_configs = resolve_multi_observation_observation_configs(
         config, base_dir=base_dir
     )
 
     layout = build_multi_observation_parameter_layout(config)
 
+    validate_multi_observation_psf_domains(
+        observation_configs, layout, model_name=config["fit"]["models"][0]
+    )
+
     return (observation_configs, layout)
+
+
+def validate_multi_observation_psf_domains(
+    observation_configs: Mapping[str, Mapping[str, Any]],
+    layout: MultiObservationParameterLayout,
+    *,
+    model_name: str,
+) -> None:
+    """Refuse joint priors that leave a validated domain of an observation's PSF.
+
+    Under an empirical PSF the axis ratio of a Sérsic-type component has a
+    provisional lower bound
+    (:func:`baymorph.models.validated_domains.psf_validated_domain`). A shared
+    prior states the support of a parameter in every observation, so it must
+    keep the bounds of the PSF of each observation; an independent prior
+    states it in one observation, and must keep the bounds of that
+    observation's PSF.
+
+    A hierarchical or wavelength-coupled parameter is not checked here.
+
+    Parameters
+    ----------
+    observation_configs : mapping
+        Resolved configuration of each observation, whose ``psf.type`` gives
+        its PSF.
+    layout : MultiObservationParameterLayout
+        Parameter coupling of the joint configuration.
+    model_name : str
+        The model of the joint fit.
+
+    Raises
+    ------
+    ValueError
+        If a shared or independent prior leaves such a bound. The message
+        names the prior, the observation, the bound and the PSF type.
+    """
+    psf_types = {
+        observation: str(
+            (observation_config.get("psf") or {}).get(
+                "type", DEFAULT_CONFIG["psf"]["type"]
+            )
+        )
+        .strip()
+        .lower()
+        for observation, observation_config in observation_configs.items()
+    }
+    prefix = "fit.multi_observation.parameters"
+
+    for specification in layout.specifications:
+        name = specification.name
+
+        if specification.coupling == "shared":
+            assert specification.shared is not None
+            checks = [
+                (
+                    observation,
+                    specification.shared.prior,
+                    f"{prefix}.{name}.prior, which observation {observation!r} "
+                    "shares,",
+                )
+                for observation in layout.observations
+            ]
+        elif specification.coupling == "independent":
+            assert specification.by_observation is not None
+            checks = [
+                (observation, parameter.prior, f"{prefix}.{name}.priors.{observation}")
+                for observation, parameter in specification.by_observation.items()
+            ]
+        else:
+            continue
+
+        for observation, prior, location in checks:
+            psf_type = psf_types[observation]
+            bounds = psf_validated_domain(model_name, psf_type).get(name)
+
+            if bounds is not None:
+                _require_psf_validated_support(
+                    prior, bounds, location=location, psf_type=psf_type
+                )
 
 
 def multi_observation_parameter_frame(config: Mapping[str, Any]) -> str:
@@ -577,4 +671,5 @@ __all__ = [
     "parse_prior_config",
     "resolve_multi_observation_config",
     "resolve_multi_observation_observation_configs",
+    "validate_multi_observation_psf_domains",
 ]

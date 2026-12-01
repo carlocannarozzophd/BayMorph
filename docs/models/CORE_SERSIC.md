@@ -63,6 +63,11 @@ enforces.
   smallest core scale of the default priors at 0.029 px, at `re` = 1,
   `n` = 1.5, `rb` = 20 and `alpha` = 0.5; from `n` = 0.5 it fell to
   1.6e-5 px.
+- **`q`.** Under an empirical PSF, the default, the prior of `q` must stay
+  at least 0.2, a provisional bound that a bench will settle: outside the
+  window of the effective-PSF rendering the profile of a thinner component
+  is sampled at pixel centres and aliases. Under a Gaussian PSF the pixels
+  are integrated adaptively and there is no such bound.
 
 ![Two log-log plots of the core-Sérsic profile against radius in units of the break radius: inner slopes 0, 0.3 and 0.9, and transitions 0.5, 1 and 2, each with the Sérsic body for comparison](figures/core_sersic_profiles-light.png#gh-light-mode-only)
 ![Two log-log plots of the core-Sérsic profile against radius in units of the break radius: inner slopes 0, 0.3 and 0.9, and transitions 0.5, 1 and 2, each with the Sérsic body for comparison](figures/core_sersic_profiles-dark.png#gh-dark-mode-only)

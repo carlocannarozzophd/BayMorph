@@ -86,6 +86,17 @@ from 0.6.0" below.
 
 ### Changed
 
+* Under an empirical PSF, the default, the prior of the axis ratio of
+  every Sérsic-type component must now stay at or above 0.2, in every
+  model, the four original ones included: q, or q_bulge and q_disk. A
+  thinner component, sampled at pixel centres outside the window of the
+  effective-PSF rendering, aliases on the pixel grid. The bound is
+  provisional, until a bench sets its final value; a Gaussian PSF, whose
+  pixels are integrated adaptively, has none. A joint fit applies it to
+  shared priors, when any image has an empirical PSF, and to the
+  independent prior of each such image; hierarchical and
+  wavelength-coupled priors are not checked. A beta prior on 0 to 1 for q
+  is therefore refused under an empirical PSF; declare lower: 0.2.
 * The observation advisor lowers the upper bound it proposes for the
   break radius of core_sersic, when needed, to the largest value that
   keeps the core scale at least 0.01 px over the proposed priors, and

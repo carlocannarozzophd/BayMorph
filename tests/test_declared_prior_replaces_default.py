@@ -19,6 +19,8 @@ from baymorph.pipeline.real_fit import _build_parameter_set, run_real_fit_from_c
 
 FLUX_PRIOR = {"type": "uniform", "lower": 1.0, "upper": 1.0e5}
 
+GAUSSIAN_PSF = {"type": "gaussian", "gaussian": {"fwhm": 2.5}}
+
 REFERENCES = {"target_x": 4.0, "target_y": 4.0}
 
 
@@ -47,9 +49,12 @@ def _single_sersic(tmp_path: Path, background: dict | None = None, **priors) -> 
 
 
 def test_declared_beta_prior_keeps_its_own_support(tmp_path):
+    """Under a Gaussian PSF, where an axis ratio below 0.2 is accepted."""
     beta = {"type": "beta", "alpha": 2, "beta": 2}
+    config = _single_sersic(tmp_path, q=beta)
+    config["psf"] = dict(GAUSSIAN_PSF)
 
-    resolved = resolve_config(_single_sersic(tmp_path, q=beta))
+    resolved = resolve_config(config)
     validate_fit_priors(resolved)
 
     prior = resolved["fit"]["priors"]["single_sersic"]["q"]
@@ -61,12 +66,13 @@ def test_declared_beta_prior_keeps_its_own_support(tmp_path):
 
 
 def test_declared_shared_beta_prior_of_double_sersic_keeps_its_support(tmp_path):
+    """Under a Gaussian PSF, where an axis ratio below 0.2 is accepted."""
     beta = {"type": "beta", "alpha": 2, "beta": 5}
     priors = {"flux_bulge": dict(FLUX_PRIOR), "flux_disk": dict(FLUX_PRIOR), "q": beta}
+    config = _config(tmp_path, "double_sersic", priors={"double_sersic": priors})
+    config["psf"] = dict(GAUSSIAN_PSF)
 
-    resolved = resolve_config(
-        _config(tmp_path, "double_sersic", priors={"double_sersic": priors})
-    )
+    resolved = resolve_config(config)
     validate_fit_priors(resolved)
 
     assert resolved["fit"]["priors"]["double_sersic"]["q"] == beta

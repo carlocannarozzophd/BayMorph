@@ -38,6 +38,12 @@ A prior declared under `q` or `theta` applies to both components unless a
 component-specific prior is declared; the two components keep separate
 parameters.
 
+Under an empirical PSF, the default, the priors of `q_bulge` and `q_disk`,
+or of `q`, must stay at least 0.2, a provisional bound that a bench will
+settle: outside the window of the effective-PSF rendering the profile of a
+thinner component is sampled at pixel centres and aliases. Under a Gaussian
+PSF the pixels are integrated adaptively and there is no such bound.
+
 ## What it represents
 
 Two general Sérsic components of one galaxy, sharing a centre, fitted at

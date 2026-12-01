@@ -37,6 +37,12 @@ The default priors are in pixels and must be checked against the size of
 the target and the resolution of the image; they are scientific assumptions,
 not sampler settings.
 
+Under an empirical PSF, the default, the prior of `q` must stay at least
+0.2, a provisional bound that a bench will settle: outside the window of the
+effective-PSF rendering the profile of a thinner component is sampled at
+pixel centres and aliases. Under a Gaussian PSF the pixels are integrated
+adaptively and there is no such bound.
+
 ![Grid of sixteen convolved Sérsic images: each row varies one parameter, the index n, the radius Re, the axis ratio q and the position angle theta](figures/single_sersic_parameters-light.png#gh-light-mode-only)
 ![Grid of sixteen convolved Sérsic images: each row varies one parameter, the index n, the radius Re, the axis ratio q and the position angle theta](figures/single_sersic_parameters-dark.png#gh-dark-mode-only)
 

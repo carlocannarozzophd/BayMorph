@@ -271,8 +271,11 @@ the keys of its type:
 A declared prior replaces the default prior of its parameter entirely, under
 `fit.priors.<model>` and under `fit.background.priors`: no key of the default
 is kept. `q: {type: beta, alpha: 2, beta: 2}` is a beta prior on 0–1, not on
-the bounds of the default prior of `q`. A prior of `x0` or `y0` is about the
-target only when it declares `relative_to`. The parameters without a declared
+the bounds of the default prior of `q`; under an empirical PSF, the default,
+it is refused, since `q` must be at least 0.2 there (see below), and
+`q: {type: beta, alpha: 2, beta: 2, lower: 0.2, upper: 1}` keeps that bound.
+A prior of `x0` or `y0` is about the target only when it declares
+`relative_to`. The parameters without a declared
 prior keep their defaults.
 
 pocoMC accepts only `uniform`, `normal` and `beta` priors for the sampled
@@ -321,7 +324,21 @@ lies when `rb` exceeds `re`; its smallest value over the prior box of `re`,
 `n`, `rb` and `alpha` is found on a grid of nine values per parameter, and
 a prior that reaches below 0.01 px is refused with the point where it does.
 The bounds that raise it are the lower bounds of `n`, `alpha` and `re`, and
-the upper bound of `rb`. Within the domain, the
+the upper bound of `rb`.
+
+Under an empirical PSF, `psf.type: empirical`, the default, the axis ratio of
+every Sérsic-type component must be at least 0.2, in every model, the four
+original ones included: `q` of `single_sersic`, `sersic_point_source`,
+`boxy_sersic` and `core_sersic`, and `q_bulge` and `q_disk` of the models
+with a bulge and a disc, where `q_disk` of `bulge_disk_spiral` keeps its own
+bound of 0.4. Outside the window of the effective-PSF rendering the profile
+is sampled at pixel centres, and a thinner component aliases on the pixel
+grid. The bound is provisional: a bench will set its final value. Under
+`psf.type: gaussian` the pixels are integrated adaptively and there is no
+such bound. A joint fit applies it to the shared and independent priors of
+an axis ratio: a shared prior keeps it when any image has an empirical PSF,
+and an independent prior keeps it for each such image. The prior of a
+hierarchical or wavelength-coupled axis ratio is not checked. Within the domain, the
 rendering of a bright bar, or of a compact bright bulge, can still reach the
 noise of a very deep image; the page of each model states where.
 

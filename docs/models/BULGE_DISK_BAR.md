@@ -63,6 +63,12 @@ rendering, is not. `re_bulge` and `re_disk` must be at least 1 px and
 `n_bulge` at most 6, the domain in which the rendering of a Sérsic
 component is validated; configuration validation enforces it too.
 
+Under an empirical PSF, the default, `q_bulge` and `q_disk` must be at least
+0.2, a provisional bound that a bench will settle: outside the window of the
+effective-PSF rendering the profile of a thinner component is sampled at
+pixel centres and aliases. Under a Gaussian PSF the pixels are integrated
+adaptively and there is no such bound.
+
 ![Images of an elliptical and a boxy bar with their isophotes, and a plot of the profile of a Ferrers bar against radius for four sharpnesses of its edge](figures/ferrers_bar_profiles-light.png#gh-light-mode-only)
 ![Images of an elliptical and a boxy bar with their isophotes, and a plot of the profile of a Ferrers bar against radius for four sharpnesses of its edge](figures/ferrers_bar_profiles-dark.png#gh-dark-mode-only)
 

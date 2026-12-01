@@ -38,6 +38,12 @@ shared centre, as the PSF component of GALFIT
 The intrinsic model also gives the total flux and the fraction of it in the
 point source (`total_flux` and `point_source_fraction`).
 
+Under an empirical PSF, the default, the prior of `q` must stay at least
+0.2, a provisional bound that a bench will settle: outside the window of the
+effective-PSF rendering the profile of a thinner component is sampled at
+pixel centres and aliases. Under a Gaussian PSF the pixels are integrated
+adaptively and there is no such bound.
+
 ## What it represents
 
 A galaxy with an unresolved central component, such as a compact nucleus or

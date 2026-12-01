@@ -19,6 +19,13 @@ above ``re``, with a low index and a soft transition, gathers the light into
 a spike far below a pixel. Its core scale must therefore stay at least
 ``MINIMUM_CORE_SCALE`` over the whole prior box of ``re``, ``n``, ``rb`` and
 ``alpha``, which configuration validation checks too.
+
+The bounds that depend on the PSF (``PSF_VALIDATED_DOMAINS``) hold for every
+model, the four original ones included: under an empirical PSF, the axis
+ratio of every Sérsic-type component is at least
+``EMPIRICAL_PSF_MINIMUM_AXIS_RATIO``, a provisional value. Configuration
+validation enforces them for the fit of one observation, and for the shared
+and independent priors of a joint fit.
 """
 
 from __future__ import annotations
@@ -98,12 +105,78 @@ corners of the box. The core scale is not proven monotonic in ``n`` and
 ``alpha``, so the corners alone are not enough."""
 
 
+EMPIRICAL_PSF_MINIMUM_AXIS_RATIO = 0.2
+"""Smallest axis ratio of a Sérsic-type component under an empirical PSF.
+
+Provisional: a bench will set its final value. Outside the window of the
+effective-PSF rendering the profile is sampled at pixel centres, before the
+convolution. A component narrower than about a pixel and parallel to the
+rows then has the same sub-pixel phase along its length, and its flux
+oscillates with the row of its centre. At an axis ratio of 0.2 the error
+stays within the figures validated for the Sérsic profile; below it grows
+fast. An analytic PSF integrates the pixels adaptively and has no such
+limit."""
+
+SERSIC_AXIS_RATIOS: dict[str, tuple[str, ...]] = {
+    "single_sersic": ("q",),
+    "double_sersic": ("q_bulge", "q_disk"),
+    "sersic_point_source": ("q",),
+    "bulge_disk": ("q_bulge", "q_disk"),
+    "boxy_sersic": ("q",),
+    "core_sersic": ("q",),
+    "bulge_broken_disk": ("q_bulge", "q_disk"),
+    "bulge_disk_bar": ("q_bulge", "q_disk"),
+    "bulge_disk_ring": ("q_bulge", "q_disk"),
+    "bulge_disk_spiral": ("q_bulge", "q_disk"),
+}
+"""Axis ratios of the Sérsic-type components of each model: the Sérsic
+profiles, on ellipses or generalized ellipses, the core-Sérsic profile and
+the exponential discs, the broken one included."""
+
+PSF_VALIDATED_DOMAINS: dict[str, dict[str, dict[str, Bounds]]] = {
+    "empirical": {
+        model_name: {
+            name: (EMPIRICAL_PSF_MINIMUM_AXIS_RATIO, None) for name in names
+        }
+        for model_name, names in SERSIC_AXIS_RATIOS.items()
+    },
+}
+"""Validated bounds that depend on the PSF, by ``psf.type`` and model.
+
+They hold for every model, the four original ones included, and add to the
+bounds of ``VALIDATED_DOMAINS``: a parameter in both tables takes the
+narrower bound of each side."""
+
+
 def validated_domain(model_name: str) -> Mapping[str, Bounds]:
     """Return the validated bounds of the parameters of a registered model.
 
-    Each value is ``(lower, upper)``, with ``None`` for an open side.
+    Each value is ``(lower, upper)``, with ``None`` for an open side. The
+    bounds that depend on the PSF are given by :func:`psf_validated_domain`.
     """
     return VALIDATED_DOMAINS.get(model_name, {})
+
+
+def psf_validated_domain(model_name: str, psf_type: str) -> Mapping[str, Bounds]:
+    """Return the validated bounds of a model that hold under one PSF type.
+
+    Parameters
+    ----------
+    model_name : str
+        Name of a registered model.
+    psf_type : str
+        The ``psf.type`` of the observation, such as ``"empirical"`` or
+        ``"gaussian"``; case and surrounding spaces are ignored.
+
+    Returns
+    -------
+    mapping of str to pair
+        ``(lower, upper)`` for each bounded parameter, with ``None`` for an
+        open side; empty when the PSF type adds no bound.
+    """
+    psf = str(psf_type).strip().lower()
+
+    return PSF_VALIDATED_DOMAINS.get(psf, {}).get(model_name, {})
 
 
 def minimum_core_scale(

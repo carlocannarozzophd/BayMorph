@@ -55,6 +55,12 @@ break whose rendering is validated, which configuration validation enforces.
 the rendering of a Sérsic component is validated; configuration validation
 enforces it too.
 
+Under an empirical PSF, the default, `q_bulge` and `q_disk` must be at least
+0.2, a provisional bound that a bench will settle: outside the window of the
+effective-PSF rendering the profile of a thinner component is sampled at
+pixel centres and aliases. Under a Gaussian PSF the pixels are integrated
+adaptively and there is no such bound.
+
 ![Two plots of the logarithm of the disc profile against radius: types I, II and III with the same inner scale length, and a type II disc with three widths of the break](figures/broken_disk_profiles-light.png#gh-light-mode-only)
 ![Two plots of the logarithm of the disc profile against radius: types I, II and III with the same inner scale length, and a type II disc with three widths of the break](figures/broken_disk_profiles-dark.png#gh-dark-mode-only)
 

@@ -48,6 +48,12 @@ the target and the image. `re` must be at least 1 px, `n` at most 6 and
 `c0` between −1 and 1, the domain where the rendering is validated, which
 configuration validation enforces.
 
+Under an empirical PSF, the default, the prior of `q` must stay at least
+0.2, a provisional bound that a bench will settle: outside the window of the
+effective-PSF rendering the profile of a thinner component is sampled at
+pixel centres and aliases. Under a Gaussian PSF the pixels are integrated
+adaptively and there is no such bound.
+
 ![Three images of one Sérsic profile with discy, elliptical and boxy isophotes, with three isophotes drawn on each, and the outer isophote of each drawn together](figures/boxy_sersic_isophotes-light.png#gh-light-mode-only)
 ![Three images of one Sérsic profile with discy, elliptical and boxy isophotes, with three isophotes drawn on each, and the outer isophote of each drawn together](figures/boxy_sersic_isophotes-dark.png#gh-dark-mode-only)
 

@@ -1212,6 +1212,51 @@ def _require_validated_support(
         )
 
 
+def _require_psf_validated_support(
+    prior,
+    bounds: tuple[float | None, float | None],
+    *,
+    location: str,
+    psf_type: str,
+) -> None:
+    """Reject a prior whose support leaves a domain that depends on the PSF.
+
+    Parameters
+    ----------
+    prior : Prior
+        The parsed prior.
+    bounds : pair of float or None
+        Bounds of :func:`baymorph.models.validated_domains.psf_validated_domain`,
+        with ``None`` for an open side.
+    location : str
+        Where the prior is declared, named in the message.
+    psf_type : str
+        The ``psf.type`` under which the bounds hold, named in the message.
+
+    Raises
+    ------
+    ValueError
+        If the support of the prior leaves the bounds. The message names the
+        bounds, which are provisional, and the PSF type.
+    """
+    low, high = _prior_support(prior)
+    lower, upper = bounds
+
+    if (lower is not None and low < lower) or (upper is not None and high > upper):
+        domain = (
+            f"[{'-inf' if lower is None else f'{lower:g}'}, "
+            f"{'inf' if upper is None else f'{upper:g}'}]"
+        )
+
+        raise ValueError(
+            f"The prior of {location} spans [{low:g}, {high:g}], beyond "
+            f"{domain}, the domain in which the rendering of the axis ratio of "
+            "a Sérsic-type component is validated under psf.type "
+            f"{psf_type!r}. The bound is provisional: a bench will set its "
+            "final value."
+        )
+
+
 def _require_core_scale_domain(
     supports: Mapping[str, tuple[float, float]], *, model_name: str
 ) -> None:
@@ -1440,7 +1485,10 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
     ``core_sersic`` the core scale must also stay at least
     ``MINIMUM_CORE_SCALE`` pixels over the whole prior box of ``re``, ``n``,
     ``rb`` and ``alpha`` (see
-    :mod:`baymorph.models.validated_domains`).
+    :mod:`baymorph.models.validated_domains`). For every model, the bounds
+    that depend on ``psf.type`` (``empirical`` by default) hold too: under an
+    empirical PSF, the axis ratio of every Sérsic-type component has a
+    provisional lower bound.
 
     A prior under a name that the model does not read is refused (see
     :func:`validate_prior_names`). A prior under ``q`` or ``theta`` is refused
@@ -1454,11 +1502,15 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
     :func:`validate_background_prior_names`).
     """
     from baymorph.models import get_model
-    from baymorph.models.validated_domains import validated_domain
+    from baymorph.models.validated_domains import (
+        psf_validated_domain,
+        validated_domain,
+    )
     from baymorph.pipeline.prior_config import (
         ineffective_shared_priors,
         parse_prior_config,
         prior_config_for_parameter,
+        shared_prior_names,
     )
 
     fit_config = config.get("fit", {})
@@ -1466,6 +1518,12 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
     configured_priors = fit_config.get("priors", {})
 
     references = {"target_x": 0.0, "target_y": 0.0}
+
+    psf_type = (
+        str((config.get("psf") or {}).get("type", DEFAULT_CONFIG["psf"]["type"]))
+        .strip()
+        .lower()
+    )
 
     for model_name in fit_config.get("models", []):
         if model_name not in configured_priors:
@@ -1507,6 +1565,7 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
             raise ValueError(" ".join(messages))
 
         domain = validated_domain(model_name)
+        psf_domain = psf_validated_domain(model_name, psf_type)
 
         missing = []
         supports = {}
@@ -1530,6 +1589,21 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
                     domain[parameter_name],
                     model_name=model_name,
                     parameter_name=parameter_name,
+                )
+
+            if parameter_name in psf_domain:
+                # A shared prior, q of double_sersic, is named as declared.
+                declared = next(
+                    name
+                    for name in (parameter_name, *shared_prior_names([parameter_name]))
+                    if name in model_priors
+                )
+
+                _require_psf_validated_support(
+                    parsed,
+                    psf_domain[parameter_name],
+                    location=f"fit.priors.{model_name}.{declared}",
+                    psf_type=psf_type,
                 )
 
         if missing:
