@@ -82,6 +82,15 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The header reader of the observation advisor, open_observation and
+  ObservationMetadata no longer builds a celestial WCS that the header
+  declares without its scale, with neither CDi_j nor both CDELT1 and
+  CDELT2, as the reader of the new preparation already does: the pixel
+  scale is ambiguous, with a note asking for data.pixel_scale, and a target
+  cannot be given in RA and Dec. Such a header used to give a derived scale
+  of 3600 arcsec per pixel, the one degree of the WCS standard, which the
+  advisor printed, wrote to data.pixel_scale and used to convert a working
+  region in arcsec.
 * The multi-observation validation workspace and the preparation-free
   builder refuse a truth that lies outside the priors of the recovery
   contract, naming the parameter, its value and the bounds, before any

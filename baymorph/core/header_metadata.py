@@ -1772,9 +1772,31 @@ def _read_pixel_scale_quantity(
 ) -> HeaderQuantity:
     """Derive the mean pixel scale from the celestial WCS.
 
-    The note also says when the header holds SIP terms that its ``CTYPE``
-    does not declare, which BayMorph leaves out.
+    A celestial WCS that the header declares without its scale makes the
+    scale ambiguous: :func:`read_celestial_wcs` does not build it, since the
+    WCS standard would take one degree per pixel. The note also says when the
+    header holds SIP terms that its ``CTYPE`` does not declare, which BayMorph
+    leaves out.
     """
+    if celestial_wcs is None and header is not None:
+        declared = _declared_celestial_axes(header)
+
+        if declared and not _has_declared_scale(header):
+            return HeaderQuantity(
+                name="pixel_scale",
+                status="ambiguous",
+                keyword="WCS",
+                source="image",
+                note=(
+                    "The header declares a celestial WCS ("
+                    + ", ".join(declared)
+                    + ") without its scale: it holds neither CDi_j nor CDELT1 "
+                    "and CDELT2, so the WCS standard would take one degree per "
+                    "pixel. Declare data.pixel_scale, and give a target in "
+                    "pixels."
+                ),
+            )
+
     scale_x, scale_y, scale_mean = read_pixel_scales(celestial_wcs)
 
     if scale_mean is None:
@@ -1836,6 +1858,30 @@ def _without_sip_terms(header: fits.Header) -> fits.Header:
     return header
 
 
+_CELESTIAL_AXIS = re.compile(r"(RA|DEC|GLON|GLAT|ELON|ELAT|SLON|SLAT|HPLN|HPLT)-")
+
+
+def _declared_celestial_axes(header: fits.Header) -> list[str]:
+    """Return the ``CTYPEi`` cards of the first two axes that are celestial."""
+    return [
+        f"CTYPE{axis} = {header[f'CTYPE{axis}']!r}"
+        for axis in (1, 2)
+        if _CELESTIAL_AXIS.match(str(header.get(f"CTYPE{axis}", "")).strip().upper())
+    ]
+
+
+def _has_declared_scale(header: fits.Header) -> bool:
+    """Return whether the header gives the scale of its WCS.
+
+    Without any ``CDi_j``, and without both ``CDELT1`` and ``CDELT2``, the WCS
+    standard and Astropy take one degree per pixel, which no image has.
+    """
+    if any(f"CD{i}_{j}" in header for i in (1, 2) for j in (1, 2)):
+        return True
+
+    return "CDELT1" in header and "CDELT2" in header
+
+
 def read_celestial_wcs(header: fits.Header | None) -> WCS | None:
     """Construct a valid two-dimensional celestial WCS when possible.
 
@@ -1843,7 +1889,11 @@ def read_celestial_wcs(header: fits.Header | None) -> WCS | None:
     them with the ``-SIP`` suffix, as the SIP convention requires. Terms that
     the ``CTYPE`` does not declare, which some drizzled images carry although
     drizzling has already corrected the distortion, are left out; Astropy
-    would apply them.
+    would apply them. A celestial WCS that the header declares without its
+    scale, with neither ``CDi_j`` nor ``CDELT1`` and ``CDELT2``, is not
+    built: the WCS standard would take one degree per pixel, which would
+    give a wrong pixel scale and wrong positions for a target given in RA
+    and Dec.
 
     Parameters
     ----------
@@ -1853,9 +1903,13 @@ def read_celestial_wcs(header: fits.Header | None) -> WCS | None:
     Returns
     -------
     astropy.wcs.WCS or None
-        The celestial WCS, or None when the header holds none.
+        The celestial WCS, or None when the header holds none, or holds one
+        without its scale.
     """
     if header is None:
+        return None
+
+    if _declared_celestial_axes(header) and not _has_declared_scale(header):
         return None
 
     if _sip_without_suffix(header):
