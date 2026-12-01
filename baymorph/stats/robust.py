@@ -204,10 +204,10 @@ def truncated_gaussian_sigma(
             ratio
         )
 
-        if abs(updated - sigma) <= 1e-12 * max(
-            1.0,
-            abs(sigma),
-        ):
+        # A relative tolerance, so the estimate scales with the data: an
+        # absolute floor stopped the iteration after its first step for
+        # images in small units, about 0.17 percent low.
+        if abs(updated - sigma) <= 1e-12 * abs(sigma):
             sigma = updated
             break
 

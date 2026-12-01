@@ -99,6 +99,14 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* The noise scale of a clipped sample, truncated_gaussian_sigma, which
+  the preparation uses for the sky scale of the noise model, now stops on a
+  relative tolerance. Its absolute floor of 1e-12 in data units stopped the
+  correction after its first step for images in small units, such as
+  erg/s/cm2/A, so their sky scale was about 0.17 percent low (from 1e-11
+  data units down; 3e-6 low at 1e-8). Values for a scale of 1 or more are
+  unchanged bit for bit; for a scale between 1e-4 and 1 they change by less
+  than 1e-9 relative.
 * The header reader of the observation advisor, open_observation and
   ObservationMetadata takes the scale of a celestial WCS from a CD matrix
   only when both of its diagonal terms are present and the matrix is not
