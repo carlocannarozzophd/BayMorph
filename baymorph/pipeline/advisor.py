@@ -2153,9 +2153,9 @@ class ObservationAdvisor:
             the detector gives at the same signal: 1 for one exposure that
             was not resampled or for a sum of exposures, 1/N for the mean of
             N exposures, about pi/(2N) for their median when N is large,
-            times the variance factor of any resampling. It lets the gain of the detector of a
-            resampled or combined image, its gain keyword or its exposure
-            time, be proposed.
+            times the variance factor of any resampling. It lets the gain of
+            the detector of a resampled or combined image, its gain keyword
+            or its exposure time, be proposed.
         **config_options
             Options forwarded to the canonical configuration maker.
 
