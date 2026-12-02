@@ -13,17 +13,23 @@ import json
 import math
 import os
 import stat
+import struct
+from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+import yaml
 from astropy.io import fits
 
 import baymorph
 from baymorph.app import engine
 from baymorph.core.image import read_image_header
+from baymorph.fitting import fast
+from baymorph.models import get_model
+from baymorph.models.labels import latex_parameter_label
 from baymorph.pipeline.outputs import pipeline_paths
 from baymorph.results.fit import RealFitProducts
 from baymorph.results.inference import InferenceResult
@@ -38,6 +44,26 @@ XMIN, YMIN = 11, 4
 INVERTED_PRIOR = (
     "ValueError: Uniform prior upper bound must be greater than its lower bound."
 )
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+EXAMPLE_IMAGE = "runs/simulated_galaxy/input/simulated_galaxy.fits"
+SUMMARY_KEYS = [
+    "object_name",
+    "image_path",
+    "hdu",
+    "target_position",
+    "cutout_mode",
+    "psf_type",
+    "models",
+    "mode",
+    "priors",
+    "background",
+    "fast",
+    "sampler",
+    "comparison_enabled",
+    "effective_gain",
+    "outputs_root",
+    "labels",
+]
 
 
 def _strict_json(value) -> str:
@@ -615,11 +641,19 @@ def test_results_table_is_the_package_summary(config, products):
 
     for row in result["table"]:
         expected = posterior.summary(row["parameter"])
-        assert row == {"parameter": row["parameter"], **{
-            key: (bool(value) if isinstance(value, (bool, np.bool_)) else float(value))
-            for key, value in expected.items()
-            if key in ("q16", "median", "q84", "period", "constrained")
-        }}
+        assert row == {
+            "parameter": row["parameter"],
+            "label": latex_parameter_label(row["parameter"]),
+            **{
+                key: (
+                    bool(value)
+                    if isinstance(value, (bool, np.bool_))
+                    else float(value)
+                )
+                for key, value in expected.items()
+                if key in ("q16", "median", "q84", "period", "constrained")
+            },
+        }
 
     theta = next(row for row in result["table"] if row["parameter"] == "theta")
     naive = posterior.posterior.summary("theta")
@@ -875,3 +909,605 @@ def test_gain_sources_are_the_package_list():
 
     assert engine.GAIN_SOURCES == tuple(EFFECTIVE_GAIN_SOURCES)
     assert engine.GAIN_SOURCES == ("declared", "sky_level", "measured_sky", "absent")
+
+
+# Results additions ------------------------------------------------------------
+
+
+def test_results_name_the_fast_flags_of_the_package(config, products):
+    _write_marker(config, "fast")
+    _write_summary(config, "fast")
+
+    flags = engine.results(config, MODEL, "fast")["fast_flags"]
+
+    assert flags == {
+        "names": [
+            fast.FLAG_PARETO,
+            fast.FLAG_EFFECTIVE_SAMPLE_SIZE_CATASTROPHIC,
+            fast.FLAG_SEVERAL_MODES,
+            fast.FLAG_HESSIAN,
+            fast.FLAG_OPTIMIZER,
+            fast.FLAG_HESSIAN_SUPPORT,
+            fast.FLAG_INTERVALS_IMPRECISE,
+            fast.FLAG_OUTSIDE_EXTENSION_DOMAIN,
+        ],
+        "unreliable": list(fast.UNRELIABLE_FLAGS),
+    }
+
+
+def test_the_fast_flags_follow_the_package_constants(config, products):
+    """A flag added to or removed from the fast mode must reach the page."""
+    _write_marker(config, "fast")
+    _write_summary(config, "fast")
+
+    flags = engine.results(config, MODEL, "fast")["fast_flags"]
+
+    assert sorted(flags["names"]) == sorted(
+        value for name, value in vars(fast).items() if name.startswith("FLAG_")
+    )
+    assert set(flags["unreliable"]) <= set(flags["names"])
+
+
+def test_results_count_the_modes_of_the_fast_search(config, products):
+    _write_marker(config, "fast")
+    _write_summary(config, "fast")
+
+    assert engine.results(config, MODEL, "fast")["modes"] is None
+
+    products.fit.posterior.diagnostics["modes"] = [{"weight": 0.7}, {"weight": 0.3}]
+    assert engine.results(config, MODEL, "fast")["modes"] == 2
+
+    products.fit.posterior.diagnostics["modes"] = {"count": 2}
+    assert engine.results(config, MODEL, "fast")["modes"] is None
+
+    products.fit.posterior = None
+    assert engine.results(config, MODEL, "fast")["modes"] is None
+
+
+@pytest.mark.parametrize("figure_format", ["pdf", "png"])
+def test_results_list_the_product_files(project, products, figure_format):
+    config = project / "configs" / f"galaxy_{figure_format}.yaml"
+    config.write_text(
+        _example_text().replace(
+            "diagnostics:\n", f"diagnostics:\n  format: {figure_format}\n", 1
+        ),
+        encoding="utf-8",
+    )
+    _write_marker(config, "fast")
+    _write_summary(config, "fast")
+    paths = _paths(config, "fast")["fits"][MODEL]
+
+    listed = engine.results(config, MODEL, "fast")["products"]
+
+    assert [entry["key"] for entry in listed] == list(engine.PRODUCT_FILE_KEYS)
+    assert {entry["key"]: entry["name"] for entry in listed} == {
+        "config_resolved": "config_resolved.yaml",
+        "fit_summary": "fit_summary.json",
+        "fit_summary_text": "fit_summary.txt",
+        "posterior": "posterior.npz",
+        "corner": f"corner.{figure_format}",
+        "residual": f"data_model_residual.{figure_format}",
+        "radial_profile": f"radial_profile.{figure_format}",
+    }
+    assert {entry["key"]: entry["name"] for entry in listed} == {
+        key: paths[key].name for key in engine.PRODUCT_FILE_KEYS
+    }
+    assert [entry["key"] for entry in listed if entry["exists"]] == ["fit_summary"]
+
+    paths["corner"].write_bytes(b"figure")
+
+    exists = {
+        entry["key"]: entry["exists"]
+        for entry in engine.results(config, MODEL, "fast")["products"]
+    }
+    assert exists["corner"] is True
+    assert exists["radial_profile"] is False
+
+
+def test_results_carry_the_labels_and_the_image_of_the_fit(config, project, products):
+    _write_marker(config, "fast")
+    _write_summary(config, "fast")
+
+    result = engine.results(config, MODEL, "fast")
+
+    assert {row["parameter"]: row["label"] for row in result["table"]} == {
+        "re": "$R_{e}$",
+        "theta": r"$\theta$",
+        "x0": "$x_0$",
+    }
+    assert result["image_path"] == str((project / EXAMPLE_IMAGE).resolve())
+    assert result["image_hdu"] is None
+    _strict_json(result)
+
+    config.write_text(
+        _example_text().replace(
+            "  image_path: runs/", "  hdu: SCI\n  image_path: runs/", 1
+        ),
+        encoding="utf-8",
+    )
+    _write_marker(config, "fast")
+
+    assert engine.results(config, MODEL, "fast")["image_hdu"] == "SCI"
+
+
+# Corner images ----------------------------------------------------------------
+
+
+@pytest.fixture
+def corner_cache(monkeypatch):
+    cache = OrderedDict()
+    monkeypatch.setattr(engine, "_CORNER_CACHE", cache)
+    return cache
+
+
+def _write_posterior_file(config: Path, mode: str, size: int) -> Path:
+    """Write a placeholder posterior.npz: the loaders are replaced here."""
+    path = _paths(config, mode)["fits"][MODEL]["posterior"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\0" * size)
+    return path
+
+
+def _png_side(image: bytes) -> tuple[int, int]:
+    assert image[:8] == PNG_SIGNATURE
+    return struct.unpack(">II", image[16:24])
+
+
+def test_corner_png_is_drawn_in_memory_at_two_sizes(config, products, corner_cache):
+    _write_marker(config, "fast")
+    _write_posterior_file(config, "fast", 16)
+    directory = _paths(config, "fast")["fits"][MODEL]["dir"]
+    before = sorted(directory.iterdir())
+    figures = plt.get_fignums()
+
+    small = engine.corner_png(config, MODEL, "fast", size="small")
+    large = engine.corner_png(config, MODEL, "fast", size="large")
+
+    assert small.startswith(PNG_SIGNATURE)
+    assert large.startswith(PNG_SIGNATURE)
+    assert len(small) < len(large)
+    assert _png_side(small)[0] < _png_side(large)[0]
+    assert plt.get_fignums() == figures
+    assert sorted(directory.iterdir()) == before
+    assert len(corner_cache) == 2
+
+
+def test_corner_png_is_cached_until_the_fit_changes(config, products, corner_cache):
+    _write_marker(config, "fast")
+    posterior = _write_posterior_file(config, "fast", 16)
+
+    first = engine.corner_png(config, MODEL, "fast", size="small")
+    loads = len(products.calls)
+
+    assert engine.corner_png(config, MODEL, "fast", size="small") == first
+    assert len(products.calls) == loads
+
+    # A new fit of the same model writes another marker: the image is redrawn.
+    _write_marker(config, "fast", config_sha256="1" * 64)
+    engine.corner_png(config, MODEL, "fast", size="small")
+    assert len(products.calls) > loads
+
+    loads = len(products.calls)
+    engine.corner_png(config, MODEL, "fast", size="small")
+    assert len(products.calls) == loads
+
+    posterior.write_bytes(b"\0" * 32)
+    engine.corner_png(config, MODEL, "fast", size="small")
+    assert len(products.calls) > loads
+
+
+def test_corner_png_caches_nothing_without_a_posterior_file(
+    config, products, corner_cache
+):
+    _write_marker(config, "fast")
+
+    engine.corner_png(config, MODEL, "fast", size="small")
+    loads = len(products.calls)
+    engine.corner_png(config, MODEL, "fast", size="small")
+
+    assert len(products.calls) > loads
+    assert len(corner_cache) == 0
+
+
+def test_corner_png_keeps_the_last_images_only(
+    config, products, corner_cache, monkeypatch
+):
+    monkeypatch.setattr(engine, "CORNER_CACHE_SIZE", 1)
+    _write_marker(config, "fast")
+    _write_posterior_file(config, "fast", 16)
+
+    engine.corner_png(config, MODEL, "fast", size="small")
+    engine.corner_png(config, MODEL, "fast", size="large")
+
+    assert [key[3] for key in corner_cache] == ["large"]
+
+
+def test_corner_png_refuses_unknown_sizes_and_unfinished_fits(
+    config, products, corner_cache
+):
+    for size in ("medium", "", None, 1):
+        with pytest.raises(ValueError, match="Unknown corner size"):
+            engine.corner_png(config, MODEL, "fast", size=size)
+
+    with pytest.raises(engine.ProductsUnavailable, match="missing"):
+        engine.corner_png(config, MODEL, "fast", size="small")
+
+    _write_marker(config, "fast", status="running")
+    _write_posterior_file(config, "fast", 16)
+
+    with pytest.raises(engine.ProductsUnavailable, match="running"):
+        engine.corner_png(config, MODEL, "fast", size="small")
+
+    assert products.calls == []
+    assert len(corner_cache) == 0
+
+
+# Configuration summary --------------------------------------------------------
+
+
+def _listing(folder: Path) -> list[tuple[str, bytes]]:
+    return sorted(
+        (str(path.relative_to(folder)), path.read_bytes())
+        for path in folder.rglob("*")
+        if path.is_file()
+    )
+
+
+def test_config_summary_describes_the_resolved_configuration(
+    config, project, tmp_path, monkeypatch
+):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    before = _listing(project)
+
+    summary = engine.config_summary(config)
+
+    resolved = BayMorphRunner(config, verbose=False).config
+    assert list(summary) == SUMMARY_KEYS
+    assert summary["object_name"] == "galaxy"
+    assert summary["image_path"] == str((project / EXAMPLE_IMAGE).resolve())
+    assert summary["outputs_root"] == str((project / "runs").resolve())
+    assert summary["hdu"] is None
+    assert summary["target_position"] == {"x": 100, "y": 100}
+    assert summary["cutout_mode"] == "fixed"
+    assert summary["psf_type"] == "gaussian"
+    assert summary["models"] == [MODEL]
+    assert summary["mode"] == "evidence"
+    assert summary["fast"] == resolved["fit"]["fast"]
+    assert summary["sampler"] == resolved["fit"]["sampler"]
+    assert summary["sampler"]["name"] == "nautilus"
+    assert summary["comparison_enabled"] is False
+    assert summary["effective_gain"] == {"source": "absent"}
+
+    priors = summary["priors"][MODEL]
+    assert list(summary["priors"]) == [MODEL]
+    assert list(priors) == list(get_model(MODEL).parameter_names)
+    assert priors["flux"] == {
+        "type": "uniform",
+        "lower": 5000.0,
+        "upper": 50000.0,
+        "relative_to": None,
+    }
+    assert priors["theta"] == {
+        "type": "uniform",
+        "lower": "-pi/2",
+        "upper": "pi/2",
+        "relative_to": None,
+    }
+
+    for name, reference in (("x0", "target_x"), ("y0", "target_y")):
+        assert priors[name] == {
+            "type": "uniform",
+            "lower": -3.0,
+            "upper": 3.0,
+            "relative_to": reference,
+        }
+
+    assert summary["background"] == {
+        "model": "constant",
+        "priors": {
+            "background_level": {
+                "type": "uniform",
+                "lower": -10.0,
+                "upper": 10.0,
+                "relative_to": None,
+            }
+        },
+    }
+    assert summary["labels"] == {
+        MODEL: {
+            "flux": "$F$",
+            "re": "$R_{e}$",
+            "n": "$n$",
+            "q": "$q$",
+            "theta": r"$\theta$",
+            "x0": "$x_0$",
+            "y0": "$y_0$",
+            "background_level": "$B$",
+        }
+    }
+    _strict_json(summary)
+    assert _listing(project) == before
+
+
+def test_config_summary_reports_an_enabled_model_comparison(project):
+    mapping = yaml.safe_load(_example_text())
+    mapping["fit"]["models"] = [MODEL, "double_sersic"]
+    mapping["fit"]["comparison"] = {"enabled": True}
+    mapping["fit"]["priors"]["double_sersic"] = {
+        "flux_bulge": {"type": "uniform", "lower": 1000.0, "upper": 30000.0},
+        "flux_disk": {"type": "uniform", "lower": 1000.0, "upper": 30000.0},
+    }
+    config = project / "configs" / "comparison.yaml"
+    config.write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
+
+    summary = engine.config_summary(config)
+
+    assert summary["comparison_enabled"] is True
+    assert summary["models"] == [MODEL, "double_sersic"]
+    assert list(summary["priors"]) == [MODEL, "double_sersic"]
+    double = summary["priors"]["double_sersic"]
+    assert list(double) == list(get_model("double_sersic").parameter_names)
+    # q_bulge reads the shared q prior, as the fit does.
+    assert double["q_bulge"]["lower"] == double["q_disk"]["lower"]
+    assert summary["labels"]["double_sersic"]["re_bulge"] == r"$R_{e,\mathrm{b}}$"
+    assert list(summary["labels"]["double_sersic"])[-1] == "background_level"
+    _strict_json(summary)
+
+
+def test_prior_records_keep_every_declared_key():
+    record = engine._prior_record(
+        {"sigma": 2.0, "type": "normal", "mean": 1.0}, "re"
+    )
+
+    assert record == {
+        "type": "normal",
+        "lower": None,
+        "upper": None,
+        "relative_to": None,
+        "sigma": 2.0,
+        "mean": 1.0,
+    }
+    assert list(record) == ["type", "lower", "upper", "relative_to", "sigma", "mean"]
+
+    with pytest.raises(ValueError, match="not a mapping"):
+        engine._prior_record([1, 2], "re")
+
+
+def test_config_summary_refuses_what_resolution_refuses(project):
+    with pytest.raises(FileNotFoundError):
+        engine.config_summary(project / "configs" / "absent.yaml")
+
+    loose = project / "galaxy.yaml"
+    loose.write_text(_example_text(), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="configs/ folder"):
+        engine.config_summary(loose)
+
+    broken = project / "configs" / "broken.yaml"
+    broken.write_text("object:\n  name: galaxy\n", encoding="utf-8")
+
+    with pytest.raises(engine.PackageError, match="^ValueError: "):
+        engine.config_summary(broken)
+
+
+# Effective-gain drafts --------------------------------------------------------
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("source", "value", "error", "match"),
+    [
+        ("guess", None, ValueError, "Unknown effective-gain source"),
+        (None, None, ValueError, "Unknown effective-gain source"),
+        ("measured_sky", 2.0, ValueError, "takes no value"),
+        ("absent", 1, ValueError, "takes no value"),
+        ("declared", None, ValueError, "needs a value"),
+        ("sky_level", None, ValueError, "needs a value"),
+        ("declared", True, ValueError, r"^effective_gain\.gain must be a positive"),
+        ("declared", "2.5", ValueError, r"^effective_gain\.gain must be a positive"),
+        ("declared", float("nan"), ValueError, "positive finite number"),
+        ("declared", float("inf"), ValueError, "positive finite number"),
+        ("declared", 0, ValueError, "positive finite number"),
+        ("declared", 10**400, ValueError, "positive finite number"),
+        ("sky_level", -1, ValueError, r"^effective_gain\.sky_level must be"),
+        ("sky_level", [1.0], ValueError, "positive finite number"),
+    ],
+)
+def test_set_effective_gain_refuses_bad_choices(config, source, value, error, match):
+    before = _listing(config.parent.parent)
+
+    with pytest.raises(error, match=match):
+        engine.set_effective_gain(
+            config, source=source, value=value, base_sha256=_sha256(config)
+        )
+
+    assert _listing(config.parent.parent) == before
+
+
+@pytest.mark.parametrize(
+    ("text", "error", "match"),
+    [
+        ("object:\n  name: g\nfit:\n  - a\n", ValueError, "fit is not a mapping"),
+        (
+            "object:\n  name: g\nfit:\n  likelihood: gaussian\n",
+            ValueError,
+            r"fit\.likelihood is not a mapping",
+        ),
+        ("- a\n- b\n", ValueError, "^The configuration must be a YAML mapping.$"),
+        ("", ValueError, "^The configuration must be a YAML mapping.$"),
+        ("a: [1, 2\n", engine.PackageError, "^ParserError: "),
+    ],
+)
+def test_set_effective_gain_refuses_files_it_cannot_change(
+    project, text, error, match
+):
+    path = project / "configs" / "other.yaml"
+    path.write_text(text, encoding="utf-8")
+    before = _listing(project)
+
+    with pytest.raises(error, match=match):
+        engine.set_effective_gain(
+            path, source="declared", value=2.5, base_sha256=_sha256(path)
+        )
+
+    assert _listing(project) == before
+
+
+def test_set_effective_gain_refuses_stale_missing_and_unreadable_files(
+    config, project
+):
+    before = _listing(project)
+
+    with pytest.raises(engine.FileChangedOnDisk):
+        engine.set_effective_gain(
+            config, source="declared", value=2.5, base_sha256="0" * 64
+        )
+
+    for base in ("", None, 7):
+        with pytest.raises(ValueError, match="base_sha256"):
+            engine.set_effective_gain(
+                config, source="declared", value=2.5, base_sha256=base
+            )
+
+    with pytest.raises(FileNotFoundError):
+        engine.set_effective_gain(
+            project / "configs" / "absent.yaml",
+            source="declared",
+            value=2.5,
+            base_sha256="0" * 64,
+        )
+
+    assert _listing(project) == before
+
+    latin = project / "configs" / "latin.yaml"
+    latin.write_bytes("object:\n  name: caf\xe9\n".encode("latin-1"))
+    before = _listing(project)
+
+    with pytest.raises(ValueError, match="not UTF-8"):
+        engine.set_effective_gain(
+            latin, source="declared", value=2.5, base_sha256=_sha256(latin)
+        )
+
+    assert _listing(project) == before
+
+
+def test_set_effective_gain_refuses_an_invalid_result(config, project):
+    config.write_text(
+        _example_text().replace(
+            "lower: 2.0\n        upper: 12.0", "lower: 12.0\n        upper: 2.0"
+        ),
+        encoding="utf-8",
+    )
+    before = _listing(project)
+
+    with pytest.raises(engine.PackageError) as caught:
+        engine.set_effective_gain(
+            config, source="declared", value=2.5, base_sha256=_sha256(config)
+        )
+
+    assert str(caught.value) == INVERTED_PRIOR
+    assert _listing(project) == before
+
+
+@pytest.mark.parametrize(
+    ("source", "value", "expected"),
+    [
+        ("declared", 2.5, {"source": "declared", "gain": 2.5}),
+        ("sky_level", 1500, {"source": "sky_level", "sky_level": 1500}),
+        ("measured_sky", None, {"source": "measured_sky"}),
+        ("absent", None, {"source": "absent"}),
+    ],
+)
+def test_set_effective_gain_returns_an_unsaved_draft(
+    config, project, source, value, expected
+):
+    original = yaml.safe_load(config.read_text(encoding="utf-8"))
+    before = _listing(project)
+
+    draft = engine.set_effective_gain(
+        config, source=source, value=value, base_sha256=_sha256(config)
+    )
+
+    assert list(draft) == ["text", "comments_dropped"]
+    assert draft["comments_dropped"] is True
+    changed = yaml.safe_load(draft["text"])
+    gain = changed["fit"]["likelihood"]["effective_gain"]
+    assert gain == expected
+    assert list(gain) == list(expected)
+    assert type(gain.get("gain", gain.get("sky_level"))) is type(value)
+    assert list(changed) == list(original)
+    assert list(changed["fit"]) == list(original["fit"])
+    assert list(changed["fit"]["likelihood"]) == list(original["fit"]["likelihood"])
+    assert changed["data"]["image_path"] == EXAMPLE_IMAGE
+    assert changed["outputs"]["root"] == "runs"
+    original["fit"]["likelihood"]["effective_gain"] = expected
+    assert changed == original
+    assert engine.validate_text(draft["text"])["valid"] is True
+    assert _listing(project) == before
+    _strict_json(draft)
+
+
+def test_set_effective_gain_creates_the_likelihood_block(project):
+    mapping = yaml.safe_load(_example_text())
+    del mapping["fit"]["likelihood"]
+    path = project / "configs" / "plain.yaml"
+    path.write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
+    before = _listing(project)
+
+    draft = engine.set_effective_gain(
+        path, source="declared", value=2.5, base_sha256=_sha256(path)
+    )
+
+    changed = yaml.safe_load(draft["text"])
+    assert draft["comments_dropped"] is False
+    assert list(changed["fit"])[-1] == "likelihood"
+    assert changed["fit"]["likelihood"] == {
+        "effective_gain": {"source": "declared", "gain": 2.5}
+    }
+    assert "gain: 2.5\n" in draft["text"]
+    assert _listing(project) == before
+
+
+def test_set_effective_gain_creates_the_fit_block(project, monkeypatch):
+    """A configuration without fit is never valid (flux has no default prior),
+    so the text that fit is added to is checked with validation replaced."""
+    mapping = yaml.safe_load(_example_text())
+    del mapping["fit"]
+    path = project / "configs" / "nofit.yaml"
+    path.write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
+    before = _listing(project)
+
+    with pytest.raises(engine.PackageError, match="Missing prior configuration"):
+        engine.set_effective_gain(
+            path, source="sky_level", value=900.0, base_sha256=_sha256(path)
+        )
+
+    checked = []
+
+    def accept(text):
+        checked.append(text)
+        return {"valid": True, "message": "", "models": [], "kind": "structural"}
+
+    monkeypatch.setattr(engine, "validate_text", accept)
+
+    draft = engine.set_effective_gain(
+        path, source="sky_level", value=900.0, base_sha256=_sha256(path)
+    )
+
+    assert checked == [draft["text"]]
+    changed = yaml.safe_load(draft["text"])
+    assert list(changed) == [*mapping, "fit"]
+    assert changed == {
+        **mapping,
+        "fit": {
+            "likelihood": {
+                "effective_gain": {"source": "sky_level", "sky_level": 900.0}
+            }
+        },
+    }
+    assert _listing(project) == before

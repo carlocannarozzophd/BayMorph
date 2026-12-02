@@ -35,6 +35,17 @@ origin is ``{"x": int, "y": int}`` and a shape is
 ``{"rows": int, "columns": int}``. The pixels of :func:`open_image` are the
 only member that is not JSON: an :class:`ArrayPayload`.
 
+Summaries, gain drafts and figures
+----------------------------------
+:func:`config_summary` describes a resolved configuration for the page
+(models, priors as declared, settings, effective gain, labels), without
+writing it. :func:`set_effective_gain` returns the text of a configuration
+with a new ``fit.likelihood.effective_gain`` and writes nothing: the page
+saves the draft through :func:`save_config_text`. :func:`corner_png` draws
+the package's corner figure to PNG in memory, at the two resolutions of
+:data:`CORNER_PNG_DPI`, and keeps the last :data:`CORNER_CACHE_SIZE` images
+in memory.
+
 Errors
 ------
 - :class:`PackageError`: a package call refused the request; its message is
@@ -64,6 +75,7 @@ import os
 import re
 import tempfile
 import threading
+from collections import OrderedDict
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -77,9 +89,24 @@ import yaml
 
 from baymorph.core.effective_gain import EFFECTIVE_GAIN_SOURCES
 from baymorph.core.image import ImageData
+from baymorph.fitting.fast import (
+    FLAG_EFFECTIVE_SAMPLE_SIZE_CATASTROPHIC,
+    FLAG_HESSIAN,
+    FLAG_HESSIAN_SUPPORT,
+    FLAG_INTERVALS_IMPRECISE,
+    FLAG_OPTIMIZER,
+    FLAG_OUTSIDE_EXTENSION_DOMAIN,
+    FLAG_PARETO,
+    FLAG_SEVERAL_MODES,
+    UNRELIABLE_FLAGS,
+)
+from baymorph.models import get_model
+from baymorph.models.labels import latex_parameter_label
+from baymorph.observation.background import background_parameter_names
 from baymorph.pipeline.config import validate_fit_priors
 from baymorph.pipeline.image_preparation import load_image_preparation_products
 from baymorph.pipeline.outputs import object_output_dir, pipeline_paths
+from baymorph.pipeline.prior_config import prior_config_for_parameter
 from baymorph.pipeline.real_fit import fit_status, load_real_fit_products
 from baymorph.results.inference import InferenceResult
 from baymorph.runner import BayMorphRunner
@@ -87,11 +114,15 @@ from baymorph.runner import BayMorphRunner
 matplotlib.use("Agg")
 
 __all__ = [
+    "CORNER_CACHE_SIZE",
+    "CORNER_PNG_DPI",
     "GAIN_SOURCES",
     "ArrayPayload",
     "FileChangedOnDisk",
     "PackageError",
     "ProductsUnavailable",
+    "config_summary",
+    "corner_png",
     "corner_svg",
     "load_config_text",
     "open_image",
@@ -101,6 +132,7 @@ __all__ = [
     "results",
     "run_outcome",
     "save_config_text",
+    "set_effective_gain",
     "suggest_namespace",
     "validate_text",
 ]
@@ -141,8 +173,33 @@ PRODUCT_FILE_KEYS: tuple[str, ...] = (
 FINISHED_STATUSES: tuple[str, ...] = ("complete", "unreliable")
 """Marker statuses of a model fit whose products may be shown."""
 
+# The package's corner figure is 30 x 30 in. On the 8-parameter posterior of
+# a real fit (2000 weighted samples), measured with Matplotlib's mathtext:
+# 11 dpi gives 330 x 330 px and 67 385 bytes (twice the 164 px thumbnail),
+# 52 dpi gives 1560 x 1560 px and 463 087 bytes (twice a 768 px view); these
+# are the smallest whole dpi that reach those sides.
+CORNER_PNG_DPI: dict[str, int] = {"small": 11, "large": 52}
+"""Resolution of :func:`corner_png` for each size, in dots per inch."""
+
+CORNER_CACHE_SIZE = 8
+"""Corner images kept in memory by :func:`corner_png`, least recent dropped."""
+
+_FAST_FLAGS = (
+    FLAG_PARETO,
+    FLAG_EFFECTIVE_SAMPLE_SIZE_CATASTROPHIC,
+    FLAG_SEVERAL_MODES,
+    FLAG_HESSIAN,
+    FLAG_OPTIMIZER,
+    FLAG_HESSIAN_SUPPORT,
+    FLAG_INTERVALS_IMPRECISE,
+    FLAG_OUTSIDE_EXTENSION_DOMAIN,
+)
+_PRIOR_KEYS = ("type", "lower", "upper", "relative_to")
+_GAIN_VALUE_KEYS = {"declared": "gain", "sky_level": "sky_level"}
+
 _PACKAGE_ERRORS = (OSError, RuntimeError, TypeError, ValueError)
 _LOCK = threading.RLock()
+_CORNER_CACHE: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
 _VERSION_SUFFIX = re.compile(r"(?P<base>.+)_v(?P<number>[0-9]+)")
 _COMMENT = re.compile(r"(?:^|\s)#", re.MULTILINE)
 _HASH_BLOCK = 1 << 20
@@ -844,6 +901,327 @@ def save_config_text(
         return load_config_text(path)
 
 
+def _lookup(mapping: Mapping[str, Any], dotted: str) -> Any:
+    """Return the entry at a dotted key, or None when a key is absent."""
+    value: Any = mapping
+    walked: list[str] = []
+
+    for key in dotted.split("."):
+        if value is None:
+            return None
+
+        if not isinstance(value, Mapping):
+            raise ValueError(
+                f"The configuration entry {'.'.join(walked)} is not a mapping."
+            )
+
+        value = value.get(key)
+        walked.append(key)
+
+    return value
+
+
+def _prior_record(prior: Any, name: str) -> dict[str, Any]:
+    """Return a declared prior with ``type``, bounds and reference first."""
+    if not isinstance(prior, Mapping):
+        raise ValueError(f"The prior of {name!r} is not a mapping.")
+
+    record = {key: prior.get(key) for key in _PRIOR_KEYS}
+
+    for key, value in prior.items():
+        if key not in _PRIOR_KEYS:
+            record[str(key)] = value
+
+    return record
+
+
+def config_summary(path: Path) -> dict[str, Any]:
+    """Describe a project configuration as the runner resolves it.
+
+    Nothing is written: the summary is read from a deep copy of
+    ``BayMorphRunner(path, verbose=False).config``.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Absolute path of an existing single-observation YAML file in the
+        ``configs/`` folder of a project.
+
+    Returns
+    -------
+    dict
+        In this order: ``object_name``; ``image_path`` (``data.image_path``
+        anchored to the project, or None); ``hdu`` (``data.hdu``);
+        ``target_position`` (``data.target_position`` as resolved);
+        ``cutout_mode`` (``data.cutout.mode``); ``psf_type``
+        (``psf.type``); ``models`` (``fit.models``); ``mode``
+        (``fit.mode``); ``priors``, ``{model: {parameter: prior}}`` in the
+        parameter order of the model; ``background``, ``{"model",
+        "priors"}`` with the priors of the sampled background parameters in
+        their order; ``fast`` (``fit.fast``); ``sampler`` (``fit.sampler``,
+        with its ``name``); ``comparison_enabled``
+        (``fit.comparison.enabled``); ``effective_gain``
+        (``fit.likelihood.effective_gain``, or None); ``outputs_root``
+        (``outputs.root``, anchored); and ``labels``,
+        ``{model: {parameter: LaTeX label}}`` for the parameters of each
+        model followed by the background parameters.
+
+        A prior is ``{"type", "lower", "upper", "relative_to", ...}``: its
+        four common keys first, None when absent, then every other declared
+        key. Bounds are as declared (a number, or a string such as
+        ``"-pi/2"``), and ``relative_to`` names its reference without adding
+        it: ``x0`` keeps the bounds relative to ``target_x``. Absent entries
+        are None.
+
+    Raises
+    ------
+    ValueError
+        If the path is refused (see :func:`resolve_config_file`), a section
+        that holds a summarized entry is not a mapping, a prior is not a
+        mapping, a background parameter has no prior, or
+        ``fit.comparison.enabled`` is not a boolean.
+    FileNotFoundError
+        If the file does not exist.
+    PackageError
+        If the package refuses the configuration, a model or a prior.
+    """
+    runner = _config_runner(path)
+    mapping = copy.deepcopy(runner.config)
+    models = [str(name) for name in mapping["fit"]["models"]]
+    declared_by_model = {}
+
+    for model in models:
+        declared = _lookup(mapping, f"fit.priors.{model}")
+
+        if declared is not None and not isinstance(declared, Mapping):
+            raise ValueError(f"fit.priors.{model} is not a mapping.")
+
+        declared_by_model[model] = {} if declared is None else declared
+
+    # The package's own reading of the background (real_fit): constant
+    # unless declared, and its priors under fit.background.priors.
+    background_model = str(_lookup(mapping, "fit.background.model") or "constant")
+    declared_background = _lookup(mapping, "fit.background.priors")
+
+    if declared_background is None:
+        declared_background = {}
+
+    if not isinstance(declared_background, Mapping):
+        raise ValueError("fit.background.priors is not a mapping.")
+
+    with _package_call():
+        background_names = [
+            str(name) for name in background_parameter_names(background_model)
+        ]
+        model_names = {
+            model: [str(name) for name in get_model(model).parameter_names]
+            for model in models
+        }
+        model_priors = {
+            model: {
+                name: prior_config_for_parameter(name, declared_by_model[model])
+                for name in model_names[model]
+            }
+            for model in models
+        }
+        labels = {
+            model: {
+                name: latex_parameter_label(name)
+                for name in (*model_names[model], *background_names)
+            }
+            for model in models
+        }
+
+    priors = {
+        model: {name: _prior_record(prior, name) for name, prior in declared.items()}
+        for model, declared in model_priors.items()
+    }
+    background_priors = {}
+
+    for name in background_names:
+        if name not in declared_background:
+            raise ValueError(f"fit.background.priors declares no prior for {name!r}.")
+
+        background_priors[name] = _prior_record(declared_background[name], name)
+
+    comparison_enabled = _lookup(mapping, "fit.comparison.enabled")
+
+    if comparison_enabled is None:
+        comparison_enabled = False
+
+    if not isinstance(comparison_enabled, bool):
+        raise ValueError(
+            "fit.comparison.enabled must be true or false, not "
+            f"{comparison_enabled!r}."
+        )
+
+    image_path = _lookup(mapping, "data.image_path")
+
+    return _json_safe(
+        {
+            "object_name": _lookup(mapping, "object.name"),
+            "image_path": None if image_path is None else str(image_path),
+            "hdu": _lookup(mapping, "data.hdu"),
+            "target_position": _lookup(mapping, "data.target_position"),
+            "cutout_mode": _lookup(mapping, "data.cutout.mode"),
+            "psf_type": _lookup(mapping, "psf.type"),
+            "models": models,
+            "mode": mapping["fit"]["mode"],
+            "priors": priors,
+            "background": {"model": background_model, "priors": background_priors},
+            "fast": _lookup(mapping, "fit.fast"),
+            "sampler": _lookup(mapping, "fit.sampler"),
+            "comparison_enabled": comparison_enabled,
+            "effective_gain": _lookup(mapping, "fit.likelihood.effective_gain"),
+            "outputs_root": str(mapping["outputs"]["root"]),
+            "labels": labels,
+        }
+    )
+
+
+def set_effective_gain(
+    path: Path, *, source: str, value: Any, base_sha256: str
+) -> dict[str, Any]:
+    """Return a configuration's text with a new effective gain, unsaved.
+
+    The file is read and parsed with ``yaml.safe_load``, as written: no
+    default is added and relative paths stay relative. Its
+    ``fit.likelihood.effective_gain`` becomes exactly ``{"source": source}``
+    plus ``gain`` for ``"declared"`` or ``sky_level`` for ``"sky_level"``;
+    ``fit`` and ``fit.likelihood`` are created when absent and every other
+    key keeps its place. The mapping is dumped with
+    ``yaml.safe_dump(sort_keys=False, allow_unicode=True)``, so the comments
+    of the file are not kept. Nothing is written: the page saves the text
+    through :func:`save_config_text`.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Absolute path of the YAML file.
+    source : str
+        One of :data:`GAIN_SOURCES`.
+    value : int, float or None
+        The gain for ``"declared"``, the sky level for ``"sky_level"``, both
+        positive and finite; None for ``"measured_sky"`` and ``"absent"``.
+        The gain is never fitted and has no default.
+    base_sha256 : str
+        SHA-256 of the file's bytes when the page loaded it.
+
+    Returns
+    -------
+    dict
+        ``{"text", "comments_dropped"}``: the whole new YAML text, and
+        whether the file holds comments by the rule of
+        :func:`load_config_text`, which the text drops.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the file does not exist.
+    FileChangedOnDisk
+        If the SHA-256 of the file's bytes is not ``base_sha256``.
+    ValueError
+        If the path is not absolute, ``base_sha256`` is not a non-empty
+        string, the file is not UTF-8 text or not a YAML mapping, the source
+        is unknown, the value is missing, extra, not a number, not finite or
+        not positive, or ``fit`` or ``fit.likelihood`` is not a mapping.
+    PackageError
+        If the file is not valid YAML, or the new text is not a valid
+        configuration; the message is ``"<ExceptionType>: <message>"`` of the
+        YAML parser or the package's, verbatim.
+    """
+    if not isinstance(base_sha256, str) or not base_sha256:
+        raise ValueError("base_sha256 must be a non-empty string.")
+
+    path = _existing_file(path, "configuration")
+    raw = path.read_bytes()
+
+    if hashlib.sha256(raw).hexdigest() != base_sha256:
+        raise FileChangedOnDisk(
+            f"The file {path} changed on disk since it was loaded: reload it "
+            "before changing its effective gain."
+        )
+
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(
+            f"The configuration {path} is not UTF-8 text: {error}."
+        ) from error
+
+    try:
+        mapping = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise PackageError(f"{type(error).__name__}: {error}") from error
+
+    if not isinstance(mapping, dict):
+        raise ValueError("The configuration must be a YAML mapping.")
+
+    if not isinstance(source, str) or source not in GAIN_SOURCES:
+        raise ValueError(
+            f"Unknown effective-gain source {source!r}: choose one of "
+            f"{', '.join(GAIN_SOURCES)}."
+        )
+
+    key = _GAIN_VALUE_KEYS.get(source)
+
+    if key is None:
+        if value is not None:
+            raise ValueError(
+                f"The effective-gain source {source!r} takes no value, not "
+                f"{value!r}."
+            )
+    else:
+        message = f"effective_gain.{key} must be a positive finite number."
+
+        if value is None:
+            raise ValueError(
+                f"The effective-gain source {source!r} needs a value: {message}"
+            )
+
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(message)
+
+        try:
+            number = float(value)
+        except OverflowError:
+            raise ValueError(message) from None
+
+        if not math.isfinite(number) or number <= 0.0:
+            raise ValueError(message)
+
+    if "fit" in mapping and not isinstance(mapping["fit"], dict):
+        raise ValueError(
+            "The configuration's fit is not a mapping: the effective gain "
+            "cannot be set in it."
+        )
+
+    fit = mapping.setdefault("fit", {})
+
+    if "likelihood" in fit and not isinstance(fit["likelihood"], dict):
+        raise ValueError(
+            "The configuration's fit.likelihood is not a mapping: the effective "
+            "gain cannot be set in it."
+        )
+
+    likelihood = fit.setdefault("likelihood", {})
+    gain: dict[str, Any] = {"source": source}
+
+    if key is not None:
+        gain[key] = value
+
+    likelihood["effective_gain"] = gain
+    dumped = yaml.safe_dump(mapping, sort_keys=False, allow_unicode=True)
+    validation = validate_text(dumped)
+
+    if not validation["valid"]:
+        raise PackageError(validation["message"])
+
+    return _json_safe(
+        {"text": dumped, "comments_dropped": _COMMENT.search(text) is not None}
+    )
+
+
 def run_outcome(config: Path, model: str, mode: str) -> dict[str, Any]:
     """Read the completion marker of one model in one mode.
 
@@ -952,15 +1330,36 @@ def results(config: Path, model: str, mode: str) -> dict[str, Any]:
         ``fit_status``, ``inference``, ``prior_boundary`` (the whole
         ``prior_boundary_diagnostics`` block of ``fit_summary.json``),
         ``reduced_chi2``, ``logz``, ``logzerr`` (from ``fit_summary.json``),
-        ``bayes_factor`` and ``bayes_factor_note``, ``table``, ``footprint``
-        and ``products_dir``.
+        ``bayes_factor`` and ``bayes_factor_note``, ``table``, ``footprint``,
+        ``products_dir``, ``fast_flags``, ``modes``, ``products``,
+        ``image_path`` and ``image_hdu``.
 
         ``table`` has one row per posterior parameter, in sampling order:
-        ``{"parameter", "q16", "median", "q84"}`` from
+        ``{"parameter", "label", "q16", "median", "q84"}``, where ``label``
+        is the package's LaTeX label of the parameter
+        (:func:`baymorph.models.labels.latex_parameter_label`) and the
+        quantiles come from
         :meth:`baymorph.results.inference.InferenceResult.summary`, which puts
         a periodic parameter on the branch of its posterior, plus ``period``
         and ``constrained`` when the package returns them. It is None when
         the products hold no posterior.
+
+        ``fast_flags`` is ``{"names", "unreliable"}``: the names of the six
+        reliability flags of the fast mode, in the order of
+        :mod:`baymorph.fitting.fast`, and those of them that make a fast
+        posterior unreliable. ``modes`` is the number of modes the fast
+        search kept, the length of the ``modes`` list of the posterior
+        diagnostics, or None when the diagnostics hold no such list or the
+        products hold no posterior.
+
+        ``products`` lists the per-model product files of
+        :data:`PRODUCT_FILE_KEYS`, in that order, as ``{"key", "name",
+        "exists"}``: ``name`` is the file name in the configuration's
+        ``diagnostics.format`` and ``exists`` says whether the file is there.
+
+        ``image_path`` is the configuration's ``data.image_path`` anchored to
+        the project, as a string, or None; ``image_hdu`` is its ``data.hdu``,
+        or None. They name the image these results belong to.
 
         ``bayes_factor`` is the content of ``bayes_factor.json`` only in the
         evidence mode, when the file exists and every model of its ``logz``
@@ -1000,6 +1399,7 @@ def results(config: Path, model: str, mode: str) -> dict[str, Any]:
         status = fit_status(products)
         summary = json.loads(paths["fit_summary"].read_bytes().decode("utf-8"))
         table = None
+        modes = None
 
         if posterior is not None:
             table = []
@@ -1008,6 +1408,7 @@ def results(config: Path, model: str, mode: str) -> dict[str, Any]:
                 statistics = posterior.summary(name)
                 row = {
                     "parameter": name,
+                    "label": latex_parameter_label(name),
                     "q16": statistics["q16"],
                     "median": statistics["median"],
                     "q84": statistics["q84"],
@@ -1019,11 +1420,18 @@ def results(config: Path, model: str, mode: str) -> dict[str, Any]:
 
                 table.append(row)
 
+            listed = posterior.diagnostics.get("modes")
+
+            if isinstance(listed, list):
+                modes = len(listed)
+
     if not isinstance(summary, dict):
         raise RuntimeError(f"{paths['fit_summary']} does not hold a JSON object.")
 
     bayes_factor, bayes_factor_note = _bayes_factor(mapping)
     (x, y), (rows, columns) = _cutout_footprint(prepared)
+    data = mapping["data"]
+    image_path = data.get("image_path")
 
     return _json_safe(
         {
@@ -1045,6 +1453,21 @@ def results(config: Path, model: str, mode: str) -> dict[str, Any]:
                 "shape": {"rows": rows, "columns": columns},
             },
             "products_dir": paths["dir"],
+            "fast_flags": {
+                "names": list(_FAST_FLAGS),
+                "unreliable": list(UNRELIABLE_FLAGS),
+            },
+            "modes": modes,
+            "products": [
+                {
+                    "key": key,
+                    "name": paths[key].name,
+                    "exists": paths[key].is_file(),
+                }
+                for key in PRODUCT_FILE_KEYS
+            ],
+            "image_path": None if image_path is None else str(image_path),
+            "image_hdu": data.get("hdu"),
         }
     )
 
@@ -1172,6 +1595,121 @@ def corner_svg(config: Path, model: str, mode: str) -> bytes:
                 plt.close(number)
 
     return buffer.getvalue()
+
+
+def _corner_key(
+    config: Path,
+    model: str,
+    mapping: dict[str, Any],
+    size: str,
+    paths: dict[str, Path],
+) -> tuple[Any, ...] | None:
+    """Return the cache key of a corner image, or None without a posterior file."""
+    try:
+        posterior = paths["posterior"].stat()
+    except FileNotFoundError:
+        return None
+
+    marker = hashlib.sha256(paths["complete"].read_bytes()).hexdigest()
+
+    return (
+        str(Path(config).resolve()),
+        model,
+        str(mapping["fit"]["mode"]),
+        size,
+        marker,
+        (posterior.st_size, posterior.st_mtime_ns),
+    )
+
+
+def corner_png(config: Path, model: str, mode: str, *, size: str) -> bytes:
+    """Draw the corner plot of one model to PNG in memory.
+
+    The figure is the package's own, drawn as :func:`corner_svg` draws it,
+    and saved at :data:`CORNER_PNG_DPI` of ``size``; nothing is written to
+    the products.
+
+    The last :data:`CORNER_CACHE_SIZE` images are kept in memory, keyed by
+    the resolved configuration path, the model, the mode, the size, the
+    SHA-256 of the model's completion marker and the size and modification
+    time of its ``posterior.npz``: a new fit draws again, and a cached image
+    is returned without loading the products. Without a ``posterior.npz``
+    nothing is cached.
+
+    Parameters
+    ----------
+    config : pathlib.Path
+        Absolute path of the project configuration.
+    model : str
+        One of the configuration's ``fit.models``.
+    mode : str
+        Inference mode, ``"fast"`` or ``"evidence"``.
+    size : {"small", "large"}
+        ``"small"`` for the thumbnail, ``"large"`` for the full view.
+
+    Returns
+    -------
+    bytes
+        The PNG image.
+
+    Raises
+    ------
+    ValueError
+        If ``size`` is unknown (checked first), or the configuration path or
+        ``model`` is refused.
+    ProductsUnavailable
+        If the model's outcome is not complete or unreliable.
+    PackageError
+        If the package refuses the configuration, the mode or the products,
+        or cannot draw the figure.
+    """
+    if not isinstance(size, str) or size not in CORNER_PNG_DPI:
+        raise ValueError(
+            f"Unknown corner size {size!r}: choose one of "
+            f"{', '.join(CORNER_PNG_DPI)}."
+        )
+
+    mapping = _mode_config(config, mode, model)
+    _finished_outcome(mapping, model)
+    paths = _model_paths(mapping, model)
+    key = _corner_key(config, model, mapping, size, paths)
+
+    if key is not None:
+        with _LOCK:
+            cached = _CORNER_CACHE.get(key)
+
+            if cached is not None:
+                _CORNER_CACHE.move_to_end(key)
+                return cached
+
+    products, _ = _load_products(mapping, model)
+
+    with _package_call():
+        before = set(plt.get_fignums())
+        figure = None
+
+        try:
+            figure = products.corner()[0]
+            buffer = io.BytesIO()
+            figure.savefig(buffer, format="png", dpi=CORNER_PNG_DPI[size])
+        finally:
+            if figure is not None:
+                plt.close(figure)
+
+            for number in sorted(set(plt.get_fignums()) - before):
+                plt.close(number)
+
+    image = buffer.getvalue()
+
+    if key is not None:
+        with _LOCK:
+            _CORNER_CACHE[key] = image
+            _CORNER_CACHE.move_to_end(key)
+
+            while len(_CORNER_CACHE) > CORNER_CACHE_SIZE:
+                _CORNER_CACHE.popitem(last=False)
+
+    return image
 
 
 def product_file(config: Path, model: str, mode: str, name: str) -> Path:

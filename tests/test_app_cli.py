@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import subprocess
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import baymorph
-from baymorph.cli import main
+from baymorph.cli import _build_parser, main
 
 PUBLIC_COMMANDS = ("examples", "init", "config", "run")
 PLATFORM_MESSAGE = "The BayMorph browser application runs on macOS and Linux."
@@ -139,3 +140,33 @@ def test_importing_the_cli_does_not_import_the_server(tmp_path: Path) -> None:
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "[]"
+
+
+def test_the_page_describes_the_modes_with_the_words_of_run() -> None:
+    """The Run inspector quotes the --mode help of ``baymorph run`` verbatim."""
+    parser = _build_parser()
+    commands = next(
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    mode = next(
+        action
+        for action in commands.choices["run"]._actions
+        if "--mode" in action.option_strings
+    )
+    page = (
+        Path(baymorph.__file__).resolve().parent
+        / "app"
+        / "static"
+        / "js"
+        / "components"
+        / "run.js"
+    ).read_text(encoding="utf-8")
+
+    for phrase in (
+        "nested sampling with Bayesian evidence",
+        "an approximate posterior in minutes, without evidence",
+    ):
+        assert phrase in mode.help, phrase
+        assert phrase in page, phrase

@@ -1,0 +1,185 @@
+/* The Pro layout: one workspace with every region visible. Top bar 44 px; left dock
+   264 px and inspector 344 px at full height; the bottom dock (200 px, 168 px below
+   900 px of height) spans only the centre column. Every rule is scoped by
+   body[data-layout="pro"]. */
+
+body[data-layout="pro"] #app {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 264px minmax(0, 1fr) 344px;
+  grid-template-rows: 44px minmax(0, 1fr) 200px;
+}
+
+@media (max-height: 899px) {
+  body[data-layout="pro"] #app {
+    grid-template-rows: 44px minmax(0, 1fr) 168px;
+  }
+}
+
+/* the large corner plot: the bottom dock collapses to its tab row */
+body[data-layout="pro"] #app[data-overlay="corner_large"] {
+  grid-template-rows: 44px minmax(0, 1fr) 29px;
+}
+
+body[data-layout="pro"] #app[data-overlay="corner_large"] .bottom-body {
+  display: none;
+}
+
+body[data-layout="pro"] #app[data-overlay="corner_large"] .tabs {
+  border-bottom: 0;
+}
+
+body[data-layout="pro"] #app[data-overlay="corner_large"] .tabs > .on {
+  margin-bottom: 0;
+}
+
+/* ---------- regions ---------- */
+
+body[data-layout="pro"] .toolbar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+
+body[data-layout="pro"] .left {
+  grid-column: 1;
+  grid-row: 2 / 4;
+}
+
+body[data-layout="pro"] .canvas {
+  grid-column: 2;
+  grid-row: 2;
+  container-type: size;
+}
+
+body[data-layout="pro"] .inspector {
+  grid-column: 3;
+  grid-row: 2 / 4;
+}
+
+body[data-layout="pro"] .bottom {
+  grid-column: 2;
+  grid-row: 3;
+}
+
+/* ---------- top bar ---------- */
+
+body[data-layout="pro"] .toolbar > [data-component] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-width: 0;
+}
+
+/* the Run button's reason gives way first when the bar is short */
+body[data-layout="pro"] .toolbar > [data-component="run.runButton"] {
+  flex: 0 1 auto;
+}
+
+body[data-layout="pro"] .toolbar > [data-component="run.runButton"] > * {
+  min-width: 0;
+}
+
+body[data-layout="pro"] .toolbar .modes {
+  margin-left: 0;
+}
+
+body[data-layout="pro"] .toolbar .gainchip {
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+/* ---------- centre: the image, the 2 x 2 grid and the large corner fit it ---------- */
+
+body[data-layout="pro"] .canvas .stage {
+  --fs: min(584px, 100cqw - 24px, 100cqh - 72px);
+  top: 60px;
+  left: calc((100cqw - var(--fs)) / 2);
+  width: var(--fs);
+  height: var(--fs);
+}
+
+body[data-layout="pro"] .canvas .quad {
+  --sq: min(274px, (100cqh - 108px) / 2, (100cqw - 40px) / 2);
+  position: absolute;
+  top: 52px;
+  left: calc((100cqw - 2 * var(--sq) - 16px) / 2);
+  grid-template-columns: var(--sq) var(--sq);
+}
+
+body[data-layout="pro"] .canvas .quad .sq {
+  width: var(--sq);
+  height: var(--sq);
+}
+
+body[data-layout="pro"] .canvas .cornerlarge {
+  --cs: min(768px, 100cqh - 56px, 100cqw - 48px);
+  position: absolute;
+  top: 12px;
+  left: calc((100cqw - var(--cs)) / 2);
+  width: var(--cs);
+}
+
+body[data-layout="pro"] .canvas .cornerlarge img {
+  width: var(--cs);
+  height: var(--cs);
+}
+
+/* ---------- bottom dock: the console list scrolls inside its host ---------- */
+
+body[data-layout="pro"] .bottom-body > [data-component] {
+  min-height: 100%;
+}
+
+body[data-layout="pro"] .figs > [data-component="products.productList"] {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+/* ---------- 1280 x 800 ---------- */
+
+@media (max-width: 1439px) {
+  body[data-layout="pro"] .brand {
+    width: 240px;
+  }
+
+  body[data-layout="pro"] .chip .shape,
+  body[data-layout="pro"] .gainchip .long,
+  body[data-layout="pro"] .reason .long,
+  body[data-layout="pro"] .strip .hint {
+    display: none;
+  }
+
+  body[data-layout="pro"] .reason {
+    font-size: 12px;
+  }
+}
+
+@media (max-height: 899px) {
+  body[data-layout="pro"] .bottom-body {
+    padding: 4px 12px;
+  }
+
+  body[data-layout="pro"] .console-head {
+    padding-bottom: 4px;
+  }
+
+  body[data-layout="pro"] .fig.corner img {
+    width: 128px;
+    height: 128px;
+  }
+
+  body[data-layout="pro"] .left .panel-body {
+    padding: 6px 12px;
+  }
+
+  body[data-layout="pro"] .left .mapswitch,
+  body[data-layout="pro"] .left .zoomrow {
+    margin-top: 6px;
+  }
+
+  body[data-layout="pro"] .left .convention {
+    margin-top: 4px;
+  }
+}

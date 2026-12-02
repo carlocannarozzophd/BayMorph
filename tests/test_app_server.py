@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -45,6 +46,8 @@ INVALID_YAML = "object:\n  name: invalid\n"
 PACKAGE_MESSAGE = (
     "ValueError: Uniform prior upper bound must be greater than its lower bound."
 )
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SUMMARY = {"object_name": "galaxy", "models": ["single_sersic"], "mode": "fast"}
 
 
 # -- clients -----------------------------------------------------------------
@@ -281,6 +284,37 @@ def fake_engine(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     def corner_svg(config, model, mode):
         return b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"
 
+    def corner_png(config, model, mode, *, size):
+        calls.append(("corner_png", config, model, mode, size))
+
+        if size not in ("small", "large"):
+            raise ValueError(f"Unknown corner size {size!r}.")
+
+        return PNG_SIGNATURE + size.encode("ascii")
+
+    def config_summary(path):
+        calls.append(("config_summary", path))
+
+        if not path.is_file():
+            raise FileNotFoundError(f"The configuration file does not exist: {path}.")
+
+        return dict(SUMMARY)
+
+    def set_effective_gain(path, *, source, value, base_sha256):
+        calls.append(("set_effective_gain", path, source, value, base_sha256))
+        text = path.read_text(encoding="utf-8")
+
+        if _sha256_text(text) != base_sha256:
+            raise FileChangedOnDisk("The file changed on disk since it was loaded.")
+
+        if source not in engine.GAIN_SOURCES:
+            raise ValueError(f"Unknown effective-gain source {source!r}.")
+
+        if "invalid" in text:
+            raise PackageError(PACKAGE_MESSAGE)
+
+        return {"text": f"{text}# {source} {value}\n", "comments_dropped": False}
+
     def product_file(config, model, mode, name):
         return config.parent.parent / "products" / name
 
@@ -292,6 +326,9 @@ def fake_engine(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(engine, "results", results)
     monkeypatch.setattr(engine, "result_array", result_array)
     monkeypatch.setattr(engine, "corner_svg", corner_svg)
+    monkeypatch.setattr(engine, "corner_png", corner_png)
+    monkeypatch.setattr(engine, "config_summary", config_summary)
+    monkeypatch.setattr(engine, "set_effective_gain", set_effective_gain)
     monkeypatch.setattr(engine, "product_file", product_file)
     monkeypatch.setattr(engine, "suggest_namespace", lambda config: "galaxy_v2")
     return SimpleNamespace(calls=calls, pixels=pixels)
@@ -601,13 +638,86 @@ def test_static_files_carry_their_media_type(app, static_root: Path) -> None:
     assert index.body == b"<!DOCTYPE html><title>t</title>"
 
 
+class _PageScan(HTMLParser):
+    """Collect the title, the scripts and the inline styles of a page."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title = ""
+        self.scripts: list[dict] = []
+        self.styles = 0
+        self.refused: list[str] = []
+        self._open: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        for name, _ in attrs:
+            if name == "style" or name.startswith("on"):
+                self.refused.append(f"<{tag} {name}=...>")
+
+        if tag == "style":
+            self.styles += 1
+        elif tag == "script":
+            self.scripts.append({"attributes": dict(attrs), "body": ""})
+
+        self._open = tag if tag in ("script", "title") else None
+
+    def handle_endtag(self, tag: str) -> None:
+        self._open = None
+
+    def handle_data(self, data: str) -> None:
+        if self._open == "script":
+            self.scripts[-1]["body"] += data
+        elif self._open == "title":
+            self.title += data
+
+
 def test_the_packaged_page_is_served(app) -> None:
+    """The page loads only module script files: no inline script or style."""
     answer = call(app, "GET", "/?token=anything", token=False)
 
     assert answer.status == 200
     assert answer.headers["Content-Type"] == "text/html; charset=utf-8"
-    assert b"<title>BayMorph app preview</title>" in answer.body
-    assert b"<script" not in answer.body and b"<style" not in answer.body
+    assert answer.headers["Cache-Control"] == "no-cache"
+
+    scan = _PageScan()
+    scan.feed(answer.body.decode("utf-8"))
+    scan.close()
+
+    assert scan.title == "BayMorph app preview"
+    assert scan.styles == 0
+    assert scan.refused == []
+
+    for script in scan.scripts:
+        assert script["attributes"].get("type") == "module", script
+        assert script["attributes"].get("src"), script
+        assert script["body"] == "", script
+
+
+def test_the_page_scripts_never_write_markup_or_styles() -> None:
+    """Untrusted text reaches the page only through text nodes (CSP too)."""
+    root = Path(server_module.__file__).resolve().parent / "static" / "js"
+    scripts = sorted(root.rglob("*.js"))
+    forbidden = (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+        'setAttribute("style"',
+        "setAttribute('style'",
+    )
+
+    assert root / "app.js" in scripts
+
+    hits = [
+        (script.relative_to(root).as_posix(), token)
+        for script in scripts
+        for token in forbidden
+        if token in script.read_text(encoding="utf-8")
+    ]
+
+    assert hits == []
 
 
 def test_every_response_carries_the_security_headers(app) -> None:
@@ -639,6 +749,8 @@ def test_every_response_carries_the_security_headers(app) -> None:
 
         if label.startswith("api"):
             assert headers["cache-control"] == "no-store", label
+        else:
+            assert headers["cache-control"] == "no-cache", label
 
         if answer.status >= 400:
             assert json.loads(answer.body)["schema"] == SCHEMA, label
@@ -1162,6 +1274,209 @@ def test_namespace_suggestion(app, fake_engine) -> None:
     answer = call(app, "GET", "/api/v1/namespace/suggest?config=configs/galaxy.yaml")
 
     assert payload(answer)["namespace"] == "galaxy_v2"
+
+
+
+def test_config_summary_answers_the_summary(app, project: Path, fake_engine) -> None:
+    answer = call(app, "GET", "/api/v1/config/summary?config=configs/galaxy.yaml")
+
+    assert answer.status == 200
+    assert answer.headers["Cache-Control"] == "no-store"
+    assert payload(answer)["summary"] == SUMMARY
+    assert fake_engine.calls == [
+        ("config_summary", project / "configs" / "galaxy.yaml")
+    ]
+
+    missing = call(app, "GET", "/api/v1/config/summary?config=configs/absent.yaml")
+    assert missing.status == 404
+
+    for query, status in (
+        ("config=../outside.yaml", 403),
+        ("config=data/galaxy.yaml", 403),
+        ("config=configs/galaxy.txt", 400),
+        ("config=", 400),
+        ("", 400),
+    ):
+        answer = call(app, "GET", f"/api/v1/config/summary?{query}")
+        assert answer.status == status, query
+
+    assert len(fake_engine.calls) == 2
+
+
+def test_config_gain_answers_a_draft_and_changes_nothing(
+    app, project: Path, fake_engine
+) -> None:
+    config = project / "configs" / "galaxy.yaml"
+    base = _sha256_text(config.read_text("utf-8"))
+    before = payload(call(app, "GET", "/api/v1/state"))["session"]
+    body = {
+        "path": "configs/galaxy.yaml",
+        "source": "declared",
+        "value": 2.5,
+        "base_sha256": base,
+        "revision": before["revision"] + 7,
+    }
+
+    answer = payload(call(app, "POST", "/api/v1/config/gain", body=body))
+
+    assert answer["draft"] == {
+        "text": VALID_YAML + "# declared 2.5\n",
+        "comments_dropped": False,
+    }
+    assert "revision" not in answer
+    assert fake_engine.calls == [
+        ("set_effective_gain", config, "declared", 2.5, base)
+    ]
+    assert config.read_text("utf-8") == VALID_YAML
+    assert payload(call(app, "GET", "/api/v1/state"))["session"] == before
+
+    absent = {"path": "configs/galaxy.yaml", "source": "absent", "base_sha256": base}
+    assert call(app, "POST", "/api/v1/config/gain", body=absent).status == 200
+    assert fake_engine.calls[-1][3] is None
+
+
+def test_config_gain_refusals_have_their_statuses(
+    app, project: Path, fake_engine
+) -> None:
+    (project / "configs" / "invalid.yaml").write_text(INVALID_YAML, "utf-8")
+    base = _sha256_text(VALID_YAML)
+    good = {"path": "configs/galaxy.yaml", "source": "declared", "value": 2.5}
+    cases = [
+        ({**good, "base_sha256": "0" * 64}, 409),
+        ({**good, "source": "guess", "base_sha256": base}, 400),
+        (
+            {
+                **good,
+                "path": "configs/invalid.yaml",
+                "base_sha256": _sha256_text(INVALID_YAML),
+            },
+            422,
+        ),
+        ({**good, "path": "configs/absent.yaml", "base_sha256": base}, 404),
+        ({**good, "path": "../outside.yaml", "base_sha256": base}, 403),
+        ({**good, "path": "data/galaxy.yaml", "base_sha256": base}, 403),
+        ({**good, "base_sha256": None}, 400),
+        ({**good, "base_sha256": ""}, 400),
+        (good, 400),
+        ({"path": "configs/galaxy.yaml", "value": 2.5, "base_sha256": base}, 400),
+        ({**good, "source": 3, "base_sha256": base}, 400),
+    ]
+
+    for body, status in cases:
+        answer = call(app, "POST", "/api/v1/config/gain", body=body)
+
+        assert answer.status == status, body
+
+    stale = call(
+        app, "POST", "/api/v1/config/gain", body={**good, "base_sha256": "0" * 64}
+    )
+    assert payload(stale)["error"] == "The file changed on disk since it was loaded."
+    invalid = call(app, "POST", "/api/v1/config/gain", body=cases[2][0])
+    assert payload(invalid)["error"] == PACKAGE_MESSAGE
+    assert (project / "configs" / "galaxy.yaml").read_text("utf-8") == VALID_YAML
+
+
+def test_corner_png_waits_for_the_running_fit(
+    app, project: Path, fake_engine, fake_runner
+) -> None:
+    query = "config=configs/galaxy.yaml&model=single_sersic&mode=fast"
+    payload(
+        call(
+            app,
+            "POST",
+            "/api/v1/runs",
+            body={"config": "configs/galaxy.yaml", "mode": "fast"},
+        )
+    )
+
+    for size in ("small", "medium"):
+        answer = call(app, "GET", f"/api/v1/figures/corner.png?{query}&size={size}")
+
+        assert answer.status == 409, size
+        assert "running" in payload(answer)["error"]
+
+    assert not [entry for entry in fake_engine.calls if entry[0] == "corner_png"]
+    fake_runner.built[0].finish()
+
+    for size in ("small", "large"):
+        answer = call(app, "GET", f"/api/v1/figures/corner.png?{query}&size={size}")
+
+        assert answer.status == 200
+        assert answer.headers["Content-Type"] == "image/png"
+        assert answer.headers["Cache-Control"] == "no-store"
+        assert answer.body == PNG_SIGNATURE + size.encode("ascii")
+
+    assert fake_engine.calls[-1] == (
+        "corner_png",
+        project / "configs" / "galaxy.yaml",
+        "single_sersic",
+        "fast",
+        "large",
+    )
+
+    for bad in (f"{query}&size=medium", query, f"{query}&size="):
+        answer = call(app, "GET", f"/api/v1/figures/corner.png?{bad}")
+
+        assert answer.status == 400, bad
+
+    outside = "config=../outside.yaml&model=single_sersic&mode=fast&size=small"
+    assert call(app, "GET", f"/api/v1/figures/corner.png?{outside}").status == 403
+
+
+NEW_ROUTES = [
+    pytest.param(
+        "GET",
+        "/api/v1/config/summary?config=configs/galaxy.yaml",
+        None,
+        "config_summary",
+        id="summary",
+    ),
+    pytest.param(
+        "POST",
+        "/api/v1/config/gain",
+        {
+            "path": "configs/galaxy.yaml",
+            "source": "declared",
+            "value": 2.5,
+            "base_sha256": "0" * 64,
+        },
+        "set_effective_gain",
+        id="gain",
+    ),
+    pytest.param(
+        "GET",
+        "/api/v1/figures/corner.png?config=configs/galaxy.yaml&model=single_sersic"
+        "&mode=fast&size=small",
+        None,
+        "corner_png",
+        id="corner",
+    ),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "body", "name"), NEW_ROUTES)
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (FileChangedOnDisk("The file changed on disk."), 409),
+        (ValueError("Bad argument."), 400),
+        (PackageError("ValueError: the package refused it."), 422),
+        (FileNotFoundError("No such file."), 404),
+        (ProductsUnavailable("Outcome missing: no marker."), 404),
+    ],
+)
+def test_the_new_routes_map_errors_to_their_statuses(
+    app, monkeypatch, method, path, body, name, error, status
+) -> None:
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(engine, name, fail)
+
+    answer = call(app, method, path, body=body)
+
+    assert answer.status == status
+    assert payload(answer)["error"] == str(error)
 
 
 # -- events ------------------------------------------------------------------

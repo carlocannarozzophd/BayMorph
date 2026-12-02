@@ -1,0 +1,49 @@
+/* Fonts and design tokens of the BayMorph app page. Outfit is under the SIL Open Font
+   License (fonts/OFL.txt). */
+
+@font-face {
+  font-family: Outfit;
+  src: url("../fonts/Outfit-300.ttf") format("truetype");
+  font-weight: 300;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Outfit;
+  src: url("../fonts/Outfit-400.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Outfit;
+  src: url("../fonts/Outfit-700.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  --app: #0B141D;
+  --dock: #101C28;
+  --dock-head: #142231;
+  --deep: #0E1925;
+  --line: #22354A;
+  --field-line: #4A6178;
+  --dashed: #6A8299;
+  --well: #070D13;
+  --text: #E6EEF2;
+  --text-2: #9FB3C2;
+  --accent: #0699B4;
+  --accent-text: #6EB8CE;
+  --on-accent: #0B141D;
+  --current: #02587B;
+  --on-current: #F2F7F8;
+  --warn: #FCD39F;
+  --error: #FC9770;
+  --hatch: #A0B2BE;
+  --box: #F2F7F8;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --ring: 0 0 0 2px var(--app), 0 0 0 4px var(--accent-text);
+  --ms-line: var(--line);
+  --ms-text: var(--text-2);
+}

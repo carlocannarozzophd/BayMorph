@@ -28,8 +28,10 @@ is checked, in this order:
 Every response carries a content security policy that forbids inline
 scripts and styles, ``X-Content-Type-Options: nosniff`` and
 ``Referrer-Policy: no-referrer``; every ``/api/`` response also carries
-``Cache-Control: no-store``. No response carries a CORS header. The token is
-redacted from the server log and is never written to a file.
+``Cache-Control: no-store``, and every other response ``Cache-Control:
+no-cache``, so that the browser revalidates the page's files and an upgraded
+package never runs with old scripts. No response carries a CORS header. The
+token is redacted from the server log and is never written to a file.
 
 Paths
 -----
@@ -63,6 +65,12 @@ Routes under ``/api/v1/`` and the key of their answer:
 - ``POST config/load {path, revision?}``: ``config``.
 - ``POST config/validate {text}``: ``validation``; not a mutation.
 - ``POST config/save {path, text, base_sha256, revision?}``: ``config``.
+- ``GET config/summary?config=``: ``summary``, the configuration as the
+  runner resolves it (models, priors as declared, settings, labels).
+- ``POST config/gain {path, source, value, base_sha256}``: ``draft``,
+  ``{"text", "comments_dropped"}``: the configuration's text with a new
+  effective gain. Not a mutation: nothing is written, and the page saves the
+  draft through ``config/save``.
 - ``GET namespace/suggest?config=``: ``namespace``.
 - ``GET gain-sources``: ``gain_sources``.
 - ``POST runs {config, mode, revision?}``: ``run``; ``mode`` is ``fast`` or
@@ -73,6 +81,8 @@ Routes under ``/api/v1/`` and the key of their answer:
 - ``GET results?config=&model=&mode=``: ``results``.
 - ``GET results/array?config=&model=&mode=&which=``: raw bytes.
 - ``GET figures/corner.svg?config=&model=&mode=``: ``image/svg+xml``.
+- ``GET figures/corner.png?config=&model=&mode=&size=``: ``image/png``;
+  ``size`` is ``small`` (the thumbnail) or ``large``.
 - ``GET products/<name>?config=&model=&mode=``: the file, as an attachment.
 
 Results, arrays, figures and products are refused with 409 while a fit of
@@ -597,9 +607,11 @@ class _Handler(BaseHTTPRequestHandler):
         "image/data": "_get_image_data",
         "namespace/suggest": "_get_namespace",
         "gain-sources": "_get_gain_sources",
+        "config/summary": "_get_config_summary",
         "results": "_get_results",
         "results/array": "_get_result_array",
         "figures/corner.svg": "_get_corner",
+        "figures/corner.png": "_get_corner_png",
     }
 
     _POST_ROUTES = {
@@ -607,6 +619,7 @@ class _Handler(BaseHTTPRequestHandler):
         "config/load": "_post_config_load",
         "config/validate": "_post_config_validate",
         "config/save": "_post_config_save",
+        "config/gain": "_post_config_gain",
         "runs": "_post_runs",
     }
 
@@ -630,6 +643,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/api" or path.startswith("/api/"):
             self.send_header("Cache-Control", "no-store")
+        else:
+            self.send_header("Cache-Control", "no-cache")
 
         super().end_headers()
 
@@ -1204,6 +1219,20 @@ class _Handler(BaseHTTPRequestHandler):
 
         self._send_json({"config": record, "revision": revision})
 
+    def _get_config_summary(self, query: dict[str, str]) -> None:
+        path = self._config_path(self._text(query, "config"))
+        self._send_json({"summary": engine.config_summary(path)})
+
+    def _post_config_gain(self, body: dict[str, Any]) -> None:
+        # Not a mutation: nothing is written, so no lock and no revision.
+        path = self._config_path(self._text(body, "path"))
+        source = self._text(body, "source")
+        base = self._text(body, "base_sha256")
+        draft = engine.set_effective_gain(
+            path, source=source, value=body.get("value"), base_sha256=base
+        )
+        self._send_json({"draft": draft})
+
     def _get_namespace(self, query: dict[str, str]) -> None:
         path = self._config_path(self._text(query, "config"))
         self._send_json({"namespace": engine.suggest_namespace(path)})
@@ -1312,6 +1341,13 @@ class _Handler(BaseHTTPRequestHandler):
     def _get_corner(self, query: dict[str, str]) -> None:
         config, model, mode = self._products_of(query)
         self._send_bytes(engine.corner_svg(config, model, mode), "image/svg+xml")
+
+    def _get_corner_png(self, query: dict[str, str]) -> None:
+        config, model, mode = self._products_of(query)
+        size = self._text(query, "size")
+        self._send_bytes(
+            engine.corner_png(config, model, mode, size=size), "image/png"
+        )
 
     def _get_product(self, name: str, query: dict[str, str]) -> None:
         config, model, mode = self._products_of(query)
