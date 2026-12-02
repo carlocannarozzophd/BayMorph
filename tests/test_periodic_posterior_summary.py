@@ -5,7 +5,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from baymorph.stats.weighted import posterior_summary
+from baymorph.stats.weighted import (
+    periodic_branch_values,
+    posterior_summary,
+    weighted_quantile,
+)
 
 PERIOD = np.pi
 LOWER = -0.5 * np.pi
@@ -64,15 +68,45 @@ def test_a_posterior_inside_the_range_keeps_its_linear_quantiles_bit_for_bit():
         assert periodic[key] == linear[key]
 
 
-def test_a_posterior_spread_over_the_period_keeps_its_linear_quantiles():
+def test_a_posterior_spread_over_the_period_is_summarized_on_a_branch():
     rng = np.random.default_rng(5)
     values = rng.uniform(LOWER, LOWER + PERIOD, 5000)
     weights = np.ones(values.size)
     periodic = posterior_summary(values, weights, period=PERIOD, lower=LOWER)
-    linear = posterior_summary(values, weights)
+    branch = periodic_branch_values(values, weights, period=PERIOD, lower=LOWER)
 
     assert periodic["resultant_length"] < 0.5
-    assert periodic["median"] == linear["median"]
+    assert periodic["constrained"] is False
+    assert LOWER <= periodic["median"] < LOWER + PERIOD
+    assert periodic["q16"] <= periodic["median"] <= periodic["q84"]
+    assert np.ptp(branch) < PERIOD
+    # Each sample moves by whole periods only.
+    moved = np.mod(branch - values + 0.5 * PERIOD, PERIOD) - 0.5 * PERIOD
+    assert np.allclose(moved, 0.0, atol=1e-12)
+
+
+def test_the_branch_values_carry_the_quantiles_of_the_summary():
+    values, weights = _samples(0.5 * np.pi - 0.01, 0.2)
+    periodic = posterior_summary(values, weights, period=PERIOD, lower=LOWER)
+    branch = periodic_branch_values(values, weights, period=PERIOD, lower=LOWER)
+
+    for key, level in (("q16", 0.16), ("median", 0.5), ("q84", 0.84)):
+        assert weighted_quantile(branch, level, weights) == pytest.approx(
+            periodic[key], abs=1e-12
+        )
+
+
+def test_inside_the_range_the_branch_values_are_the_samples():
+    values, weights = _samples(0.1, 0.2)
+    branch = periodic_branch_values(values, weights, period=PERIOD, lower=LOWER)
+
+    assert np.array_equal(branch, values)
+
+
+@pytest.mark.parametrize("period", [0.0, -1.0, np.inf, np.nan])
+def test_the_branch_values_refuse_a_bad_period(period):
+    with pytest.raises(ValueError, match="period"):
+        periodic_branch_values(np.zeros(3), np.ones(3), period=period, lower=LOWER)
 
 
 def test_period_and_lower_go_together():

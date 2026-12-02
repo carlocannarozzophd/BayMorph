@@ -77,6 +77,23 @@ def test_the_calibration_68_interval_is_an_arc_too():
     assert calibration.covered_68 is True
 
 
+def test_the_calibration_95_interval_is_an_arc_too():
+    calibration = ParameterCalibration(
+        parameter="theta",
+        truth=-1.4,
+        posterior_mean=1.4,
+        posterior_median=1.4,
+        posterior_rank=0.5,
+        interval_68=(1.2, 1.6),
+        interval_95=(0.9, 1.9),
+        period=PERIOD,
+        constrained=True,
+    )
+
+    assert calibration.covered_95 is True
+    assert calibration.mean_error == pytest.approx(1.4 - (PERIOD - 1.4))
+
+
 @pytest.mark.parametrize(
     ("lower", "upper", "truth", "expected"),
     [

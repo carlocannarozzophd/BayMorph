@@ -6,7 +6,7 @@ period)`` with a modulo. For an unwrapped median a rounding error below
 on ``lower + period``, outside the range, and a guard moves it back by one
 period. The branch the summary builds never goes below ``lower``, so no
 sample reaches the guard by itself: the test hands the summary such a median
-through the summary of the branch.
+through the quantiles of the branch.
 """
 
 from __future__ import annotations
@@ -31,20 +31,20 @@ def test_a_median_a_rounding_error_below_lower_stays_in_the_range(
     assert float(np.mod(below - LOWER, PERIOD)) == PERIOD
     assert LOWER + float(np.mod(below - LOWER, PERIOD)) == LOWER + PERIOD
 
-    original = weighted.posterior_summary
-    calls: list[dict] = []
+    original = weighted.weighted_quantile
+    calls: list[float] = []
+    offsets = {0.16: -0.2, 0.5: 0.0, 0.84: 0.2}
 
-    def branch_median_below_lower(values, weights, **options):
-        summary = original(values, weights, **options)
-        calls.append(summary)
+    def branch_quantiles_below_lower(values, quantile, weights):
+        if np.max(values) > LOWER + PERIOD:
+            # A quantile of the branch, which runs past the end of the range.
+            calls.append(quantile)
 
-        if len(calls) == 2:
-            # The second call summarizes the branch of the posterior.
-            summary = {"q16": below - 0.2, "median": below, "q84": below + 0.2}
+            return below + offsets[quantile]
 
-        return summary
+        return original(values, quantile, weights)
 
-    monkeypatch.setattr(weighted, "posterior_summary", branch_median_below_lower)
+    monkeypatch.setattr(weighted, "weighted_quantile", branch_quantiles_below_lower)
 
     raw = 0.5 * np.pi - 0.01 + 0.2 * norm.ppf((np.arange(4_000) + 0.5) / 4_000)
     values = LOWER + np.mod(raw - LOWER, PERIOD)
@@ -53,7 +53,7 @@ def test_a_median_a_rounding_error_below_lower_stays_in_the_range(
     )
 
     # The posterior crosses the end of the range, so the branch was summarized.
-    assert len(calls) == 2
+    assert calls == [0.5, 0.16, 0.84]
     assert LOWER <= summary["median"] < LOWER + PERIOD
     assert summary["median"] == LOWER
     assert summary["q16"] <= summary["median"] <= summary["q84"]

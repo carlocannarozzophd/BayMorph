@@ -41,8 +41,9 @@ from 0.6.0" below.
   unreadable results are listed.
 * The summary of a periodic parameter now says whether it locates the
   posterior: `constrained` is false when the resultant length is below
-  0.5, a posterior spread over the period whose linear median and
-  interval locate nothing, and true otherwise. `InferenceResult.summary`,
+  0.5, a posterior spread over the period whose median and interval
+  locate nothing, and true otherwise. It is a flag only: the summary is
+  taken on the branch of the posterior either way. `InferenceResult.summary`,
   `PosteriorSamples.summary` and the validation adapter, in its metadata
   beside `periods`, carry it.
 * The prior-boundary diagnostics of a fit now test every normal prior for
@@ -253,10 +254,12 @@ from 0.6.0" below.
   periods next to the estimate, the 68 % coverage treats the interval as an
   arc of the circle, which holds the truth when one of its representatives
   lies in it, and the calibration takes the median and the 68 % interval of
-  the periodic summary. A true angle
+  the periodic summary. The calibration also takes the posterior mean and
+  the 95 % interval of a periodic parameter on the branch of its summary:
+  the mean error uses the truth moved next to the median, and the 95 %
+  coverage treats the interval as an arc too. A true angle
   near one end of the range, recovered at the other, counted as an error
-  of about pi. The posterior mean and the 95 % interval of a periodic
-  parameter keep their linear definitions.
+  of about pi.
 * The logarithmic image panels (plot_log_image, the data and model panels
   of plot_log_data_model_residual, the residual-map report and its PSF
   panel) set their lower limit relative to the brightest pixels, at
@@ -441,8 +444,9 @@ from 0.6.0" below.
   and q16 and q84 on either side of it, with the period and the resultant
   length. A fit records the range of such parameters with its result, which
   InferenceResult.summary and median_parameters read. A posterior that does
-  not cross the end of the range keeps its linear quantiles, bit for bit, as
-  does one spread over the period, whose resultant length is below 0.5. A
+  not cross the end of the range keeps its linear quantiles, bit for bit. A
+  posterior spread over the period, whose resultant length is below 0.5, is
+  also summarized on a branch, flagged as not constrained. A
   result saved by an earlier version records no periodic parameters, so its
   summaries stay linear.
 * A fast fit no longer stops with an empty error when the finite

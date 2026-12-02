@@ -1,13 +1,14 @@
 """The ``constrained`` flag of periodic summaries and circular differences.
 
 Every summary of a periodic parameter says whether it locates the posterior:
-``constrained`` is False when the resultant length is below 0.5, where the
-linear quantiles of the declared range are reported, and True otherwise. The
-flag reaches the summaries of the results and the metadata of the validation
-adapter. A truth is compared with the estimate of a periodic parameter on the
-branch of the posterior: it is moved by whole periods next to the estimate,
-so the difference lies within half a period, in the recovery summary and in
-the calibration diagnostics as in the recovery of one case.
+``constrained`` is False when the resultant length is below 0.5, and True
+otherwise. It is a flag only: the summary is taken on the branch of the
+posterior either way. The flag reaches the summaries of the results and the
+metadata of the validation adapter. A truth is compared with the estimate of
+a periodic parameter on the branch of the posterior: it is moved by whole
+periods next to the estimate, so the difference lies within half a period, in
+the recovery summary and in the calibration diagnostics as in the recovery of
+one case.
 """
 
 from __future__ import annotations
@@ -19,7 +20,10 @@ from scipy.stats import norm
 from baymorph.results import InferenceResult
 from baymorph.results.samples import PosteriorSamples
 from baymorph.stats import posterior_summary, weighted_quantile
-from baymorph.stats.weighted import PERIODIC_SUMMARY_MIN_RESULTANT
+from baymorph.stats.weighted import (
+    PERIODIC_SUMMARY_MIN_RESULTANT,
+    periodic_branch_values,
+)
 from baymorph.validation.baymorph_adapter import recovery_fit_from_inference_result
 from baymorph.validation.calibration import (
     calibration_from_inference_result,
@@ -52,11 +56,30 @@ def _summary(values: np.ndarray, weights: np.ndarray | None = None) -> dict:
 def test_a_posterior_spread_over_the_period_is_not_constrained() -> None:
     values = np.linspace(-HALF, HALF, 2_001)[:-1]
     summary = _summary(values)
+
+    assert summary["resultant_length"] < PERIODIC_SUMMARY_MIN_RESULTANT
+    assert summary["constrained"] is False
+    assert -HALF <= summary["median"] < HALF
+    assert summary["q16"] <= summary["median"] <= summary["q84"]
+
+
+def test_a_spread_posterior_across_the_end_is_still_cut_on_its_branch() -> None:
+    """Two equal modes, one across the end: unconstrained, yet on the branch.
+
+    Turned by 0.4 rad, the same posterior lies inside the range, where its
+    linear quantiles are its branch; turned back, the summary must agree.
+    """
+    values = np.concatenate((_wrapped(-HALF, 0.1), _wrapped(-HALF + 1.2, 0.1)))
+    summary = _summary(values)
+    turned = _summary(-HALF + np.mod(values + 0.4 + HALF, np.pi))
     linear = posterior_summary(values, np.ones(values.size))
 
     assert summary["resultant_length"] < PERIODIC_SUMMARY_MIN_RESULTANT
     assert summary["constrained"] is False
-    assert {key: summary[key] for key in linear} == linear
+    assert summary["median"] == pytest.approx(turned["median"] - 0.4, abs=1e-9)
+    assert summary["q16"] == pytest.approx(turned["q16"] - 0.4, abs=1e-9)
+    assert summary["q84"] == pytest.approx(turned["q84"] - 0.4, abs=1e-9)
+    assert summary["median"] != pytest.approx(linear["median"], abs=0.1)
 
 
 def test_a_posterior_inside_the_range_is_constrained_and_linear() -> None:
@@ -186,12 +209,17 @@ def test_the_calibration_compares_a_periodic_truth_on_the_branch() -> None:
     assert theta.truth_on_branch == pytest.approx(HALF + 0.01)
     assert abs(theta.median_error) < 0.05
     assert theta.covered_68 is True
-    # No decided convention: the mean and the 95 % interval stay linear.
-    assert theta.posterior_mean == float(np.sum(weights * values))
-    assert theta.mean_error == theta.posterior_mean - truth["theta"]
+    # The mean and the 95 % interval are taken on the branch of the summary.
+    branch = periodic_branch_values(values, weights, period=np.pi, lower=-HALF)
+    assert theta.posterior_mean == float(np.sum(weights * branch))
+    assert theta.posterior_mean == pytest.approx(HALF - 0.01, abs=0.02)
+    assert theta.mean_error == theta.posterior_mean - theta.truth_on_branch
+    assert abs(theta.mean_error) < 0.05
     assert theta.interval_95 == weighted_credible_interval(
-        values, weights, probability=0.95
+        branch, weights, probability=0.95
     )
+    assert theta.interval_95[0] < theta.posterior_median < theta.interval_95[1]
+    assert theta.covered_95 is True
     # A linear parameter is unchanged.
     column = result.posterior.samples[:, 1]
     assert (n.period, n.constrained) == (None, None)

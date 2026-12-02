@@ -9,6 +9,7 @@ import numpy as np
 
 from baymorph.results import InferenceResult
 from baymorph.stats import weighted_quantile
+from baymorph.stats.weighted import periodic_branch_values
 from baymorph.validation.metrics import (
     interval_contains_truth,
     periodic_representative,
@@ -24,15 +25,13 @@ class ParameterCalibration:
     For a periodic parameter, ``period`` is its period. Its median and its
     68 % interval are those of its summary on the branch of the posterior
     (:func:`baymorph.stats.posterior_summary`), whose flag is
-    ``constrained``. The median error uses the truth moved by whole periods
-    next to the median, ``truth_on_branch``, and the 68 % coverage treats the
-    interval as an arc of the circle, which contains the truth when one of
-    its representatives lies in it.
-    No convention is decided yet for the posterior mean of a periodic
-    parameter or for its other intervals, so its mean, the mean error, the
-    95 % interval and its coverage keep their linear definitions on the
-    declared range. The rank is unchanged: on the declared range it is a
-    valid calibration statistic for any fixed cut.
+    ``constrained``; its mean and its 95 % interval are taken on the same
+    branch (:func:`baymorph.stats.weighted.periodic_branch_values`). The
+    mean and median errors use the truth moved by whole periods next to the
+    median, ``truth_on_branch``, and both coverages treat the interval as an
+    arc of the circle, which contains the truth when one of its
+    representatives lies in it. The rank is unchanged: on the declared range
+    it is a valid calibration statistic for any fixed cut.
     """
 
     parameter: str
@@ -57,8 +56,8 @@ class ParameterCalibration:
 
     @property
     def mean_error(self) -> float:
-        """Return posterior-mean signed error."""
-        return float(self.posterior_mean - self.truth)
+        """Return posterior-mean signed error, on the branch when periodic."""
+        return float(self.posterior_mean - self.truth_on_branch)
 
     @property
     def median_error(self) -> float:
@@ -80,10 +79,15 @@ class ParameterCalibration:
 
     @property
     def covered_95(self) -> bool:
-        """Return whether the 95% interval contains the truth."""
+        """Return whether the 95% interval contains the truth.
+
+        For a periodic parameter the interval is an arc of the circle, as for
+        the 68 % interval.
+        """
         return interval_contains_truth(
             *self.interval_95,
             self.truth,
+            period=self.period,
         )
 
 
@@ -133,11 +137,9 @@ def calibration_from_inference_result(
             dtype=float,
         )
 
-        posterior_mean = float(
-            np.sum(weights * samples)
-        )
-
         entry = periodic.get(name)
+        # The samples of the mean and of the 95 % interval.
+        located = samples
 
         if entry is None:
             posterior_median = weighted_quantile(
@@ -158,6 +160,17 @@ def calibration_from_inference_result(
             interval_68 = (float(summary["q16"]), float(summary["q84"]))
             period = float(entry["period"])
             constrained = bool(summary["constrained"])
+            # The mean and the 95 % interval on the branch of the summary.
+            located = periodic_branch_values(
+                samples,
+                weights,
+                period=period,
+                lower=float(entry["lower"]),
+            )
+
+        posterior_mean = float(
+            np.sum(weights * located)
+        )
 
         parameters[name] = ParameterCalibration(
             parameter=name,
@@ -171,7 +184,7 @@ def calibration_from_inference_result(
             ),
             interval_68=interval_68,
             interval_95=weighted_credible_interval(
-                samples,
+                located,
                 weights,
                 probability=0.95,
             ),
@@ -190,8 +203,9 @@ def summarize_calibration(
 ) -> dict[str, dict[str, float | int]]:
     """Summarize calibration diagnostics across repeated cases.
 
-    The median errors and the 68 % coverage of a periodic parameter are
-    taken on the branch of each posterior; see :class:`ParameterCalibration`.
+    The mean and median errors and both coverages of a periodic parameter
+    are taken on the branch of each posterior; see
+    :class:`ParameterCalibration`.
     """
     if not cases:
         raise ValueError(

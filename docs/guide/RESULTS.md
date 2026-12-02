@@ -40,10 +40,10 @@ weight, the median is given in the range of the prior, and `q16` and `q84`
 on either side of it, so a bound may fall outside the range. The summary of
 such a parameter also gives `period`, `resultant_length`, the modulus of the
 weighted mean of exp(2πi(θ − lower)/period), and `constrained`. A posterior
-that does not cross the end of the range keeps its linear quantiles, with
-`constrained` true. A posterior whose resultant length is below 0.5 is
-spread over the period: it keeps the linear quantiles of the range, which
-locate nothing, and `constrained` is false. The fit records the period and
+that does not cross the end of the range keeps its linear quantiles.
+`constrained` is a flag only: it is false when the resultant length is
+below 0.5, a posterior spread over the period, whose summary is still taken
+on a branch but locates nothing, and true otherwise. The fit records the period and
 the range of these parameters with its result, in `posterior.npz`. A result
 saved by an earlier version of BayMorph records none, so its summaries stay
 linear.

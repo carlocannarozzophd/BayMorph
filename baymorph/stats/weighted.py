@@ -381,8 +381,9 @@ PERIODIC_SUMMARY_MIN_RESULTANT = 0.5
 The resultant length is the modulus of the weighted mean of
 ``exp(2 pi i (value - lower) / period)``; for a wrapped normal of period pi it
 is ``exp(-2 sigma**2)``, so 0.5 means sigma = 0.59 rad. Below it the
-summary keeps the linear quantiles on the declared range. A convention, not a
-calibration."""
+summary is still taken on the branch of the posterior, but its flag
+``constrained`` is False: the posterior is spread over the period, and its
+median and interval locate nothing. A convention, not a calibration."""
 
 
 def periodic_resultant_length(
@@ -443,6 +444,86 @@ def _periodic_cut(
     return float(np.mod(0.5 * (gap_start + gap_stop), period))
 
 
+def _periodic_branch(
+    values: np.ndarray,
+    weights: np.ndarray,
+    *,
+    period: float,
+    lower: float,
+) -> tuple[np.ndarray, float, float] | None:
+    """Return the values on the branch of a periodic posterior, or None.
+
+    The values are unrolled on the contiguous branch that starts at the cut
+    of :func:`_periodic_cut`. The second item is the median of the branch
+    moved into the declared range, and the third the shift that moves the
+    branch onto it. None means that the declared range is already that
+    branch.
+    """
+    cut = _periodic_cut(values, weights, period=period, lower=lower)
+
+    if cut is None:
+        return None
+
+    start = lower + cut
+    branch = start + np.mod(values - start, period)
+    unwrapped = weighted_quantile(branch, 0.50, weights)
+    median = lower + float(np.mod(unwrapped - lower, period))
+
+    # The modulo of a value a rounding error below lower gives lower + period.
+    if median >= lower + period:
+        median -= period
+
+    return branch, median, median - unwrapped
+
+
+def periodic_branch_values(
+    values: np.ndarray,
+    weights: np.ndarray,
+    *,
+    period: float,
+    lower: float,
+) -> np.ndarray:
+    """Return periodic samples on the branch of their weighted median.
+
+    The branch is that of :func:`posterior_summary`: the circle is cut
+    opposite the shortest arc that holds at least
+    ``1 - PERIODIC_SUMMARY_MASS_TOLERANCE`` of the weight, and the samples are
+    moved by whole periods onto the contiguous branch whose weighted median
+    lies in the declared range ``[lower, lower + period)``. Any linear
+    statistic of the returned samples, such as their weighted mean or an
+    interval of other levels, is then taken on the same branch as the
+    summary, whatever the resultant length.
+
+    Parameters
+    ----------
+    values : ndarray
+        Posterior samples of the periodic parameter.
+    weights : ndarray
+        Normalized or unnormalized posterior weights.
+    period, lower : float
+        The period and the lower end of the declared range.
+
+    Returns
+    -------
+    ndarray
+        The samples on the branch. They equal ``values`` when the declared
+        range is already that branch.
+    """
+    if not np.isfinite(period) or period <= 0.0 or not np.isfinite(lower):
+        raise ValueError("period must be finite and positive, lower finite.")
+
+    values = np.asarray(values, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+    branch = _periodic_branch(values, weights, period=period, lower=lower)
+
+    if branch is None:
+        return values
+
+    unrolled, _, shift = branch
+
+    return unrolled + shift
+
+
 def posterior_summary(
     values: np.ndarray,
     weights: np.ndarray,
@@ -480,16 +561,16 @@ def posterior_summary(
     The median is reported in the declared range, and ``q16`` and ``q84``
     on the branch of the median, so ``q16 <= median <= q84`` always holds and
     a bound may lie outside the declared range by less than one period. When
-    that arc does not cross the end of the range, or when the resultant
-    length is below ``PERIODIC_SUMMARY_MIN_RESULTANT`` (a posterior spread
-    over the period), the linear quantiles on the declared range are
-    reported, unchanged.
+    that arc does not cross the end of the range, the range is already the
+    branch and the linear quantiles on it are reported, unchanged.
+    :func:`periodic_branch_values` gives the samples on the same branch, for
+    other statistics.
 
-    ``constrained`` is False exactly when the resultant length is below
-    ``PERIODIC_SUMMARY_MIN_RESULTANT``: the posterior is spread over the
-    period, and its linear median and interval locate nothing. It is True
-    otherwise, also for a posterior that does not cross the end of the range.
-    A linear summary has no ``constrained``.
+    ``constrained`` is a flag only: it is False exactly when the resultant
+    length is below ``PERIODIC_SUMMARY_MIN_RESULTANT``, a posterior spread
+    over the period whose median and interval locate nothing, and True
+    otherwise. The summary is taken on the branch either way. A linear
+    summary has no ``constrained``.
     """
     if (period is None) != (lower is None):
         raise ValueError("Give both period and lower, or neither.")
@@ -543,29 +624,17 @@ def _periodic_posterior_summary(
         "constrained": constrained,
     }
 
-    if not constrained:
+    branch = _periodic_branch(values, weights, period=period, lower=lower)
+
+    if branch is None:
         return summary
 
-    cut = _periodic_cut(values, weights, period=period, lower=lower)
-
-    if cut is None:
-        return summary
-
-    start = lower + cut
-    branch = start + np.mod(values - start, period)
-    unwrapped = posterior_summary(branch, weights)
-    median = lower + float(np.mod(unwrapped["median"] - lower, period))
-
-    # The modulo of a value a rounding error below lower gives lower + period.
-    if median >= lower + period:
-        median -= period
-
-    shift = median - unwrapped["median"]
+    unrolled, median, shift = branch
 
     return {
-        "q16": unwrapped["q16"] + shift,
+        "q16": weighted_quantile(unrolled, 0.16, weights) + shift,
         "median": median,
-        "q84": unwrapped["q84"] + shift,
+        "q84": weighted_quantile(unrolled, 0.84, weights) + shift,
         "period": period,
         "resultant_length": resultant,
         "constrained": constrained,
