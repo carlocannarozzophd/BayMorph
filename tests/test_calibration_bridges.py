@@ -833,21 +833,21 @@ def _names_and_strings(path: Path) -> set[str]:
     return found
 
 
-def _imported_roots(path: Path) -> set[str]:
-    """Return the top-level modules a source file imports.
+def _imported_modules(path: Path) -> set[str]:
+    """Return the full dotted names of the modules a source file imports.
 
-    A relative import stays inside BayMorph, so its root is ``baymorph``.
+    A relative import stays inside BayMorph, so it is named ``baymorph``.
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    roots: set[str] = set()
+    modules: set[str] = set()
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            roots.update(alias.name.split(".")[0] for alias in node.names)
+            modules.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            roots.add("baymorph" if node.level else str(node.module).split(".")[0])
+            modules.add("baymorph" if node.level else str(node.module))
 
-    return roots
+    return modules
 
 
 NETWORK_MODULES = frozenset(
@@ -871,13 +871,16 @@ NETWORK_MODULES = frozenset(
     }
 )
 
+# The browser application's server listens on 127.0.0.1 only and connects nowhere.
+LOOPBACK_SERVERS = {"app/server.py": frozenset({"http.server", "urllib.parse"})}
 
-def test_only_the_advisor_reaches_the_network() -> None:
-    """Only the bridges import network modules, and only the advisor names them.
 
-    The names are searched in the tokens of every module, so an import
-    through the package, a relative import or a string given to importlib is
-    found as well as an absolute import.
+def _network_violations(relative: str, path: Path) -> list[str]:
+    """Return what a package file does against the network rules.
+
+    Outside the bridges, a file imports no network module, except the modules
+    that ``LOOPBACK_SERVERS`` allows it by their full names; outside the
+    advisor and the bridges, it names none of the bridges.
     """
     owners = {"pipeline/advisor.py", "pipeline/calibration_bridges.py"}
     bridge_names = {
@@ -886,19 +889,65 @@ def test_only_the_advisor_reaches_the_network() -> None:
         "bridged_declarations",
         "post_json",
     }
+    violations = []
 
+    if relative != "pipeline/calibration_bridges.py":
+        allowed = LOOPBACK_SERVERS.get(relative, frozenset())
+        violations += sorted(
+            module
+            for module in _imported_modules(path)
+            if module.split(".")[0] in NETWORK_MODULES and module not in allowed
+        )
+
+    if relative not in owners:
+        tokens = _names_and_strings(path)
+        violations += sorted(
+            name
+            for name in bridge_names
+            if any(name in token for token in tokens)
+        )
+
+    return violations
+
+
+def test_only_the_advisor_reaches_the_network() -> None:
+    """Only the bridges import network modules, and only the advisor names them.
+
+    The names are searched in the tokens of every module, so an import
+    through the package, a relative import or a string given to importlib is
+    found as well as an absolute import.
+    """
     for path in sorted(PACKAGE.rglob("*.py")):
         relative = path.relative_to(PACKAGE).as_posix()
 
-        if relative != "pipeline/calibration_bridges.py":
-            assert not _imported_roots(path) & NETWORK_MODULES, relative
+        assert _network_violations(relative, path) == [], relative
 
-        if relative not in owners:
-            tokens = _names_and_strings(path)
 
-            assert not any(
-                name in token for token in tokens for name in bridge_names
-            ), relative
+def test_the_loopback_server_imports_only_its_two_modules(tmp_path) -> None:
+    """The allowance of the application's server stays narrow."""
+    allowed = tmp_path / "allowed.py"
+    allowed.write_text(
+        "from http.server import ThreadingHTTPServer\n"
+        "from urllib.parse import urlsplit\n",
+        encoding="utf-8",
+    )
+
+    assert _network_violations("app/server.py", allowed) == []
+    assert _network_violations("app/engine.py", allowed) == [
+        "http.server",
+        "urllib.parse",
+    ]
+
+    for form in (
+        "import socket\n",
+        "import http.client\n",
+        "from urllib.request import urlopen\n",
+        "from http import server\n",
+    ):
+        path = tmp_path / "server.py"
+        path.write_text(form, encoding="utf-8")
+
+        assert _network_violations("app/server.py", path), form
 
 
 def test_the_network_scan_sees_every_form_of_import(tmp_path) -> None:
