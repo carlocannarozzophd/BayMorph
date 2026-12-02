@@ -803,6 +803,28 @@ from 0.6.0" below.
   domain of their Sérsic bulge (`re_bulge` at least 1 px, `n_bulge` at most
   6) and, for the bar and ring families, of their exponential disc
   (`re_disk` at least 1 px): a prior outside it is refused.
+* Under an empirical PSF, the default, keep the prior of every Sérsic-type
+  axis ratio, `q` or `q_bulge` and `q_disk`, at or above 0.2, in every
+  model: a thinner prior, such as a beta prior on 0 to 1, is refused;
+  declare `lower: 0.2`. A joint fit applies the bound to a shared,
+  hierarchical or wavelength-coupled prior of an axis ratio when any image
+  has an empirical PSF, and to the independent prior of each such image.
+  Under a Gaussian PSF there is no such bound.
+* Keep `c0` of `boxy_sersic` at or above -0.5 and `q_bar` of
+  `bulge_disk_bar` at or above 0.3, under any PSF: the former defaults, `c0`
+  from -1 and `q_bar` from 0.2, are refused.
+* Keep the priors of `core_sersic` within its core-scale domain: the core
+  scale must stay at least 0.02 px over the prior box of `re`, `n`, `rb` and
+  `alpha`, and a prior that reaches below it is refused, with the point
+  where it does. The default prior of `n` now starts at 1.5, and the former
+  default from 0.5 is refused with the other default priors: raise the
+  lower bound of `n`, `alpha` or `re`, or lower the upper bound of `rb`.
+* Pass `allow_unconverged=True` to `render` or `render_components` of the
+  Sérsic `adaptive` validation renderer to keep an image whose pixels are
+  not all converged at `max_depth`: it now raises `ValueError`.
+* Install a Matplotlib release other than 3.11.0, or set
+  `BAYMORPH_USETEX=0`, to draw figures: under 3.11.0 BayMorph refuses to
+  typeset a figure with LaTeX.
 * Replace the Cash or Poisson-Gaussian likelihood in a configuration with
   the correlated Gaussian, `type: correlated_gaussian` with
   `factorization.type: nearest_neighbor` and a declared `effective_gain`:
@@ -819,8 +841,8 @@ from 0.6.0" below.
 * To simulate again under the same `object.name`, set `outputs.overwrite:
   true`, or write the simulation under a new `object.name` and
   `data.image_path`: with `outputs.overwrite: false` the simulation now
-  stops before writing when its image, PSF, truth or `config_resolved.yaml`
-  exists already.
+  stops before writing when its image, PSF, figure of the PSF, truth or
+  `config_resolved.yaml` exists already.
 * Remove an existing configuration file, or choose another path with
   `--output`, before running `baymorph config` again: it no longer replaces
   an existing YAML file, also with `--overwrite`, and stops with status 1.
