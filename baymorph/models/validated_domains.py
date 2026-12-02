@@ -20,12 +20,16 @@ a spike far below a pixel. Its core scale must therefore stay at least
 ``MINIMUM_CORE_SCALE`` over the whole prior box of ``re``, ``n``, ``rb`` and
 ``alpha``, which configuration validation checks too.
 
+The lowest ``c0`` of ``boxy_sersic`` depends on the lowest axis ratio of its
+prior (``BOXY_MINIMUM_C0``), which configuration validation checks on the
+corner of the prior box.
+
 The bounds that depend on the PSF (``PSF_VALIDATED_DOMAINS``) hold for every
 model, the four original ones included: under an empirical PSF, the axis
 ratio of every Sérsic-type component is at least
-``EMPIRICAL_PSF_MINIMUM_AXIS_RATIO``, a provisional value. Configuration
-validation enforces them for the fit of one observation, and for the shared
-and independent priors of a joint fit.
+``EMPIRICAL_PSF_MINIMUM_AXIS_RATIO``. Configuration validation enforces them
+for the fit of one observation, and for the shared and independent priors of
+a joint fit.
 """
 
 from __future__ import annotations
@@ -43,9 +47,9 @@ VALIDATED_DOMAINS: dict[str, dict[str, Bounds]] = {
     "boxy_sersic": {
         "re": (1.0, None),
         "n": (None, 6.0),
-        # Provisional, until a bench sets the final value: discy isophotes
-        # with corners along the rows of pixels alias below -0.5.
-        "c0": (-0.5, 1.0),
+        # The widest c0 of any prior; its lower bound also depends on the
+        # lowest axis ratio of the prior (BOXY_MINIMUM_C0).
+        "c0": (-0.8, 1.0),
     },
     "core_sersic": {
         "re": (1.0, None),
@@ -66,8 +70,7 @@ VALIDATED_DOMAINS: dict[str, dict[str, Bounds]] = {
         "a_bar": (5.0, None),
         "alpha_bar": (2.0, None),
         "c0_bar": (0.0, 3.5),
-        # Provisional, until a bench sets the final value: a thinner boxy
-        # bar along the rows of pixels aliases at its edge.
+        # A thinner boxy bar along the rows of pixels aliases at its edge.
         "q_bar": (0.3, None),
     },
     "bulge_disk_ring": {
@@ -113,17 +116,63 @@ corners of the box. The core scale is not proven monotonic in ``n`` and
 ``alpha``, so the corners alone are not enough."""
 
 
-EMPIRICAL_PSF_MINIMUM_AXIS_RATIO = 0.2
+EMPIRICAL_PSF_MINIMUM_AXIS_RATIO = 0.25
 """Smallest axis ratio of a Sérsic-type component under an empirical PSF.
 
-Provisional: a bench will set its final value. Outside the window of the
-effective-PSF rendering the profile is sampled at pixel centres, before the
-convolution. A component narrower than about a pixel and parallel to the
-rows then has the same sub-pixel phase along its length, and its flux
-oscillates with the row of its centre. At an axis ratio of 0.2 the error
-stays within the figures validated for the Sérsic profile; below it grows
-fast. An analytic PSF integrates the pixels adaptively and has no such
-limit."""
+Outside the window of the effective-PSF rendering the profile is sampled at
+pixel centres, before the convolution. A component narrower than about a
+pixel and parallel to the rows then has the same sub-pixel phase along its
+length, and its flux oscillates with the row of its centre. Measured at 18
+position angles, for n of 1 and 4 and re from 5 to 60 px under two PSFs:
+from an axis ratio of 0.25 the flux changes with the sub-pixel position of
+the centre by at most 1e-5 in every case, and the largest pixel error stays
+within twice that of round isophotes or 4.6e-5 of the peak, except at a
+compact core; at 0.2 these fail for n = 1, re = 5 px and for n = 4, re = 20
+and 60 px. A compact core keeps a larger error at its centre when
+flattened, the core error of the Sérsic rendering at high signal-to-noise:
+for n = 4, re = 5 px the largest pixel error grows from 4.5e-5 of the peak
+for round isophotes to 7.2e-5 at q = 0.4 and 1.3e-4 at q = 0.25. An
+analytic PSF integrates the pixels adaptively and has no such limit."""
+
+BOXY_MINIMUM_C0: tuple[tuple[float, float], ...] = (
+    (0.7, -0.8),
+    (0.4, -0.5),
+    (0.3, -0.35),
+    (0.0, 0.0),
+)
+"""Lowest ``c0`` of ``boxy_sersic`` by the lowest axis ratio of its prior.
+
+Each pair ``(q, c0)`` holds from that axis ratio up: a prior whose ``q``
+reaches down to ``q`` needs ``c0`` of at least ``c0``. More discy isophotes
+have corners that run along the rows of pixels outside the window of the
+rendering, and their flux then changes with the sub-pixel position of the
+centre by more than 1e-3. Measured at 18 position angles for q of 0.2, 0.3,
+0.4 and 0.7, with n of 1 and 4 and re of 5 and 20 px; between two measured
+axis ratios the bound of the lower one holds. The last row, measured at
+q = 0.2, is also applied below it, where nothing was measured and only an
+analytic PSF reaches. The table holds under any PSF."""
+
+
+def boxy_minimum_c0(lowest_axis_ratio: float) -> float:
+    """Return the lowest ``c0`` of ``boxy_sersic`` for a prior of ``q``.
+
+    Parameters
+    ----------
+    lowest_axis_ratio : float
+        The lowest axis ratio that the prior of ``q`` allows; ``-inf`` for an
+        unbounded prior.
+
+    Returns
+    -------
+    float
+        The lowest ``c0`` that the prior of ``c0`` may reach
+        (``BOXY_MINIMUM_C0``).
+    """
+    for axis_ratio, c0 in BOXY_MINIMUM_C0:
+        if lowest_axis_ratio >= axis_ratio:
+            return c0
+
+    return BOXY_MINIMUM_C0[-1][1]
 
 SERSIC_AXIS_RATIOS: dict[str, tuple[str, ...]] = {
     "single_sersic": ("q",),

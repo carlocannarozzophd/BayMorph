@@ -43,26 +43,30 @@ $$
 | `theta` | position angle of the major axis | radians | uniform −π/2 to π/2 |
 | `x0`, `y0` | centre | pixels | uniform ±8 about the target seed |
 
-The default priors are generic and in pixels; they must be checked against
-the target and the image. `re` must be at least 1 px, `n` at most 6 and
-`c0` between −0.5 and 1, the domain where the rendering is validated, which
-configuration validation enforces. The lower bound of `c0` is provisional,
-until a bench sets its final value: the corners of more discy isophotes,
-towards the rhombus of `c0` = −1, are sampled at pixel centres outside the
-window of the effective-PSF rendering, and alias when they run along the
-rows of pixels. The bound holds under any PSF, although that aliasing was
-measured with an empirical PSF: under a Gaussian PSF the pixels are
-integrated adaptively, and the bench may relax it there. The narrower
-default prior of `c0`, 1.5 wide instead of 2,
-also raises the evidence of `boxy_sersic` against a model without `c0`,
-such as `single_sersic`, by ln(2/1.5) = 0.29 against the former default,
-when the posterior of `c0` lies well inside it.
+The default priors are generic and in pixels; they must be checked against the
+target and the image. `re` must be at least 1 px, `n` at most 6 and `c0` at
+most 1, the domain where the rendering is validated, which configuration
+validation enforces. The lower bound of `c0` depends on the lowest axis ratio
+that the prior of `q` allows: −0.8 from `q` = 0.7, −0.5 from 0.4, −0.35 from
+0.3 and 0 below. The corners of more discy isophotes, towards the rhombus of
+`c0` = −1, are sampled at pixel centres outside the window of the
+effective-PSF rendering, and when they run along the rows of pixels the flux
+changes with the sub-pixel position of the centre by more than 0.1 percent;
+measured at 18 position angles about the rows, columns and diagonals of the
+pixels for `q` of 0.2, 0.3, 0.4 and 0.7, between two of which the bound of the
+lower one holds. The bound holds under any PSF, although that aliasing was
+measured with an empirical PSF: under a Gaussian PSF the pixels are integrated
+adaptively. The default priors, `q` from 0.4 and `c0` from −0.5, meet it. The
+narrower default prior of `c0`, 1.5 wide instead of 2, also raises the
+evidence of `boxy_sersic` against a model without `c0`, such as
+`single_sersic`, by ln(2/1.5) = 0.29 against the former default, when the
+posterior of `c0` lies well inside it.
 
-Under an empirical PSF, the default, the prior of `q` must stay at least
-0.2, a provisional bound that a bench will settle: outside the window of the
-effective-PSF rendering the profile of a thinner component is sampled at
-pixel centres and aliases. Under a Gaussian PSF the pixels are integrated
-adaptively and there is no such bound.
+Under an empirical PSF, the default, the prior of `q` must stay at least 0.25,
+measured at 18 position angles about the rows, columns and diagonals of the
+pixels: outside the window of the effective-PSF rendering the profile of a
+thinner component is sampled at pixel centres and aliases. Under a Gaussian
+PSF the pixels are integrated adaptively and there is no such bound.
 
 ![Three images of one Sérsic profile with discy, elliptical and boxy isophotes, with three isophotes drawn on each, and the outer isophote of each drawn together](figures/boxy_sersic_isophotes-light.png#gh-light-mode-only)
 ![Three images of one Sérsic profile with discy, elliptical and boxy isophotes, with three isophotes drawn on each, and the outer isophote of each drawn together](figures/boxy_sersic_isophotes-dark.png#gh-dark-mode-only)
@@ -99,9 +103,9 @@ model with two components.
 - **Rendering.** Tested on 92 cases with `c0` from −1 to 1, `n` from 1 to 6
   and `re` from 1 to 20 px, under PSFs of 2.3 and 3.5 px FWHM: the largest
   pixel error is 7e-4 of the peak. These cases share one position angle;
-  with the corners of discy isophotes along the rows of pixels, `c0` below
-  −0.5 is not rendered accurately, hence the provisional lower bound of the
-  domain.
+  with the corners of discy isophotes along the rows of pixels, the lowest
+  `c0` rendered accurately depends on the axis ratio, from −0.8 at `q` = 0.7
+  to 0 at 0.2, hence the lower bound of the domain.
 - **Flux.** The rendered flux agrees with the analytic flux within 1e-8, and
   within 3e-6 at `c0` = −1, where the radius has a kink on the axes.
 - **Recovery.** On a simulated image, the posterior of `c0` and `n` covers

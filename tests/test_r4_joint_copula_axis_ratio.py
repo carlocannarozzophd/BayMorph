@@ -2,8 +2,8 @@
 
 Such a parameter takes in every observation a value drawn from its physical
 prior through a Gaussian copula, so each value has the support of that prior:
-under an empirical PSF the prior must keep the provisional lower bound of the
-axis ratio of a Sersic-type component, as a shared prior does.
+under an empirical PSF the prior must keep the lower bound of the axis ratio
+of a Sersic-type component, as a shared prior does.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def test_a_thin_copula_axis_ratio_is_refused_when_an_observation_is_empirical(
         match=(
             r"fit\.multi_observation\.parameters\.q\.prior, the prior of its "
             r"value in observation 'r', spans \[0\.1, 1\], beyond "
-            r"\[0\.2, inf\], .* psf\.type 'empirical'"
+            r"\[0\.25, inf\], .* psf\.type 'empirical'"
         ),
     ):
         resolve_multi_observation_config(
@@ -120,7 +120,7 @@ def test_a_copula_axis_ratio_at_the_bound_is_accepted_under_an_empirical_psf(
     _write_child(tmp_path, "r", None)
 
     configs, _ = resolve_multi_observation_config(
-        _joint_config(coupling, 0.2), base_dir=tmp_path
+        _joint_config(coupling, 0.25), base_dir=tmp_path
     )
 
     assert set(configs) == {"g", "r"}

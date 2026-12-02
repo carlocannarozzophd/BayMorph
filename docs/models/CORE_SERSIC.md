@@ -72,11 +72,12 @@ enforces.
   0.5 to 6 for `single_sersic`, raises the evidence of `core_sersic` against
   `single_sersic` by ln(5.5/4.5) = 0.20 by itself. Compare models with the
   same prior on the parameters they share, or allow for the difference.
-- **`q`.** Under an empirical PSF, the default, the prior of `q` must stay
-  at least 0.2, a provisional bound that a bench will settle: outside the
-  window of the effective-PSF rendering the profile of a thinner component
-  is sampled at pixel centres and aliases. Under a Gaussian PSF the pixels
-  are integrated adaptively and there is no such bound.
+- **`q`.** Under an empirical PSF, the default, the prior of `q` must stay at
+  least 0.25, measured at 18 position angles about the rows, columns and
+  diagonals of the pixels: outside the window of the effective-PSF rendering
+  the profile of a thinner component is sampled at pixel centres and aliases.
+  Under a Gaussian PSF the pixels are integrated adaptively and there is no
+  such bound.
 
 ![Two log-log plots of the core-Sérsic profile against radius in units of the break radius: inner slopes 0, 0.3 and 0.9, and transitions 0.5, 1 and 2, each with the Sérsic body for comparison](figures/core_sersic_profiles-light.png#gh-light-mode-only)
 ![Two log-log plots of the core-Sérsic profile against radius in units of the break radius: inner slopes 0, 0.3 and 0.9, and transitions 0.5, 1 and 2, each with the Sérsic body for comparison](figures/core_sersic_profiles-dark.png#gh-dark-mode-only)
@@ -113,7 +114,10 @@ an evidence comparison with `single_sersic` depends on that prior.
 
 - **Rendering.** Tested on 102 cases with `rb` from 0.5 to 5 px, `gamma`
   from 0 to 0.9, `alpha` from 0.5 to 2 and `n` of 4 and 6, under PSFs of
-  2.3 and 3.5 px FWHM: the largest pixel error is 5e-4 of the peak.
+  2.3 and 3.5 px FWHM: the largest pixel error is 5e-4 of the peak. With
+  its axes along the rows or the columns of pixels, a core at the corner of
+  the domain (n = 6, `rb` = 0.5 px, `gamma` = 0.9, `alpha` = 0.5), seen at
+  `q` = 0.2, below the bound of 0.25, is rendered within 4.0e-4 of the peak.
 - **Cusp and spike.** Under an empirical PSF, the samples at pixel centres
   that give the outer image of the effective-PSF rendering take the
   brightness of a cusp at an elliptical radius of at least 0.01 cell, so a

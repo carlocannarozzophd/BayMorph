@@ -1,8 +1,10 @@
-"""The provisional domains of the boxy c0 and of the bar q_bar, under any PSF.
+"""The domains of the boxy c0 and of the bar q_bar, under any PSF.
 
-The isophotes of boxy_sersic are validated for c0 from -0.5 and the bar of
-bulge_disk_bar for q_bar from 0.3; the defaults start there. A bench will set
-the final values.
+The isophotes of boxy_sersic are validated for c0 from a value that depends
+on the lowest axis ratio of the prior: -0.8 from q = 0.7, -0.5 from 0.4,
+-0.35 from 0.3 and 0 below. The bar of bulge_disk_bar is validated for q_bar
+from 0.3. The defaults, c0 from -0.5 with q from 0.4 and q_bar from 0.3,
+meet them.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ def _uniform(lower: float, upper: float) -> dict:
 
 
 CASES = [
-    ("boxy_sersic", "c0", (-0.5, 1.0), _uniform(-0.5, 1.0)),
+    ("boxy_sersic", "c0", (-0.8, 1.0), _uniform(-0.5, 1.0)),
     ("bulge_disk_bar", "q_bar", (0.3, None), _uniform(0.3, 0.7)),
 ]
 
@@ -51,9 +53,7 @@ def _config(model_name: str, psf: dict | None = None, **priors) -> dict:
 
 
 @pytest.mark.parametrize(("model_name", "name", "bounds", "default"), CASES)
-def test_the_domain_and_the_default_start_at_the_provisional_bound(
-    model_name, name, bounds, default
-):
+def test_the_domain_holds_the_default(model_name, name, bounds, default):
     assert validated_domain(model_name)[name] == bounds
     assert DEFAULT_CONFIG["fit"]["priors"][model_name][name] == default
 
@@ -68,3 +68,86 @@ def test_the_former_default_is_refused_under_any_psf(model_name, name, former, p
         ValueError, match=rf"fit\.priors\.{model_name}\.{name} spans .* is validated"
     ):
         validate_fit_priors(_config(model_name, psf, **{name: former}))
+
+
+@pytest.mark.parametrize(
+    ("q_lower", "c0_lower", "accepted"),
+    [
+        (0.7, -0.8, True),
+        (0.69, -0.8, False),
+        (0.4, -0.5, True),
+        (0.39, -0.5, False),
+        (0.3, -0.35, True),
+        (0.3, -0.4, False),
+        (0.29, -0.35, False),
+        (0.25, 0.0, True),
+        (0.25, -0.05, False),
+    ],
+)
+@pytest.mark.parametrize("psf", [None, GAUSSIAN_PSF])
+def test_the_lowest_c0_depends_on_the_lowest_axis_ratio(
+    q_lower, c0_lower, accepted, psf
+):
+    config = _config(
+        "boxy_sersic",
+        psf,
+        q=_uniform(q_lower, 1.0),
+        c0=_uniform(c0_lower, 1.0),
+    )
+
+    if accepted:
+        validate_fit_priors(config)
+    else:
+        with pytest.raises(
+            ValueError,
+            match=rf"reach c0 = {c0_lower:g} with q down to {q_lower:g}, .* "
+            r"validated only for c0 of at least",
+        ):
+            validate_fit_priors(config)
+
+
+def test_below_the_measured_axis_ratios_c0_starts_at_zero():
+    """Only a Gaussian PSF reaches q below 0.25; c0 then starts at 0."""
+    thin = {"q": _uniform(0.1, 1.0)}
+
+    validate_fit_priors(
+        _config("boxy_sersic", GAUSSIAN_PSF, c0=_uniform(0.0, 1.0), **thin)
+    )
+
+    with pytest.raises(ValueError, match=r"validated only for c0 of at least 0"):
+        validate_fit_priors(
+            _config("boxy_sersic", GAUSSIAN_PSF, c0=_uniform(-0.1, 1.0), **thin)
+        )
+
+
+def test_the_refusal_states_every_row_of_the_table():
+    from baymorph.models.validated_domains import BOXY_MINIMUM_C0
+
+    config = _config(
+        "boxy_sersic", q=_uniform(0.25, 1.0), c0=_uniform(-0.5, 1.0)
+    )
+
+    with pytest.raises(ValueError) as refusal:
+        validate_fit_priors(config)
+
+    message = str(refusal.value)
+
+    for axis_ratio, c0 in BOXY_MINIMUM_C0[:-1]:
+        assert f"c0 from {c0:g} needs q from {axis_ratio:g}" in message
+
+    assert f"below q = 0.3 c0 starts at {BOXY_MINIMUM_C0[-1][1]:g}" in message
+
+
+def test_the_table_falls_as_the_axis_ratio_rises():
+    from baymorph.models.validated_domains import BOXY_MINIMUM_C0, boxy_minimum_c0
+
+    axis_ratios = [axis_ratio for axis_ratio, _ in BOXY_MINIMUM_C0]
+    bounds = [c0 for _, c0 in BOXY_MINIMUM_C0]
+
+    assert axis_ratios == sorted(axis_ratios, reverse=True)
+    assert bounds == sorted(bounds)
+    assert boxy_minimum_c0(1.0) == -0.8
+    assert boxy_minimum_c0(0.5) == -0.5
+    assert boxy_minimum_c0(0.3) == -0.35
+    assert boxy_minimum_c0(0.25) == 0.0
+    assert boxy_minimum_c0(-float("inf")) == 0.0

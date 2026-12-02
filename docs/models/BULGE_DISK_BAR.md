@@ -53,29 +53,30 @@ ellipse.
 | `theta_bar` | position angle of the bar | radians | uniform −π/2 to π/2 |
 | `x0`, `y0` | shared centre | pixels | uniform ±8 about the target seed |
 
-The default priors are generic and in pixels; they must be checked against
-the target and the image. `a_bar` must be at least 5 px, `alpha_bar` at
-least 2, `c0_bar` between 0 and 3.5 and `q_bar` at least 0.3: the domain in
-which the rendering of the bar is validated, which configuration validation
-enforces. Flatter or thinner bars are integrated accurately over pixels, but
-their edge, sampled at pixel centres outside the window of the effective-PSF
-rendering, is not. The bound on `q_bar` is provisional, until a bench sets
-its final value: a thinner bar with boxy isophotes aliases at its edge when
-it runs along the rows of pixels. The bound holds under any PSF, although
-that aliasing was measured with an empirical PSF: under a Gaussian PSF the
-pixels are integrated adaptively, and the bench may relax it there. The
-narrower default prior of `q_bar`, 0.4
-wide instead of 0.5, also raises the evidence of `bulge_disk_bar` against a
-model without a bar by ln(0.5/0.4) = 0.22 against the former default, when
-the posterior of `q_bar` lies well inside it. `re_bulge` and `re_disk` must be at least 1 px and
-`n_bulge` at most 6, the domain in which the rendering of a Sérsic
-component is validated; configuration validation enforces it too.
+The default priors are generic and in pixels; they must be checked against the
+target and the image. `a_bar` must be at least 5 px, `alpha_bar` at least 2,
+`c0_bar` between 0 and 3.5 and `q_bar` at least 0.3: the domain in which the
+rendering of the bar is validated, which configuration validation enforces.
+Flatter or thinner bars are integrated accurately over pixels, but their edge,
+sampled at pixel centres outside the window of the effective-PSF rendering, is
+not. A thinner bar with boxy isophotes aliases at its edge when it runs along
+the rows of pixels: measured at 18 position angles about the rows, columns and
+diagonals of the pixels, a bar of about 10 px with `alpha_bar` = 2 has at
+`q_bar` = 0.25 a flux that changes with the sub-pixel position of the centre
+by more than 0.1 percent. The bound holds under any PSF, although that
+aliasing was measured with an empirical PSF: under a Gaussian PSF the pixels
+are integrated adaptively. The narrower default prior of `q_bar`, 0.4 wide
+instead of 0.5, also raises the evidence of `bulge_disk_bar` against a model
+without a bar by ln(0.5/0.4) = 0.22 against the former default, when the
+posterior of `q_bar` lies well inside it. `re_bulge` and `re_disk` must be at
+least 1 px and `n_bulge` at most 6, the domain in which the rendering of a
+Sérsic component is validated; configuration validation enforces it too.
 
 Under an empirical PSF, the default, `q_bulge` and `q_disk` must be at least
-0.2, a provisional bound that a bench will settle: outside the window of the
-effective-PSF rendering the profile of a thinner component is sampled at
-pixel centres and aliases. Under a Gaussian PSF the pixels are integrated
-adaptively and there is no such bound.
+0.25, measured at 18 position angles about the rows, columns and diagonals of
+the pixels: outside the window of the effective-PSF rendering the profile of a
+thinner component is sampled at pixel centres and aliases. Under a Gaussian
+PSF the pixels are integrated adaptively and there is no such bound.
 
 ![Images of an elliptical and a boxy bar with their isophotes, and a plot of the profile of a Ferrers bar against radius for four sharpnesses of its edge](figures/ferrers_bar_profiles-light.png#gh-light-mode-only)
 ![Images of an elliptical and a boxy bar with their isophotes, and a plot of the profile of a Ferrers bar against radius for four sharpnesses of its edge](figures/ferrers_bar_profiles-dark.png#gh-dark-mode-only)
@@ -114,8 +115,8 @@ because the bulge absorbs the light of the bar
   with `q_bar` from 0.2, at one position angle: the largest pixel error is
   2.2e-3 of the peak and the largest flux error 8.7e-4. Bars with a softer
   edge, `alpha_bar` below 2, or thinner than `q_bar` = 0.2 are not rendered
-  accurately at their edge. Along the rows of pixels a boxy bar of `q_bar`
-  = 0.2 is not either, hence the provisional bound of 0.3.
+  accurately at their edge. Along the rows of pixels a boxy bar thinner
+  than `q_bar` = 0.3 is not either, hence the bound of 0.3.
 - **Very bright bars.** The tips of the bar, more than 14 px from the
   centre, are rendered from samples at pixel centres. Under a PSF of
   2.3 px FWHM a bar whose own peak signal-to-noise exceeds about 1500 is

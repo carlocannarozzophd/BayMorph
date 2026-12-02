@@ -56,10 +56,10 @@ the rendering of a Sérsic component is validated; configuration validation
 enforces it too.
 
 Under an empirical PSF, the default, `q_bulge` and `q_disk` must be at least
-0.2, a provisional bound that a bench will settle: outside the window of the
-effective-PSF rendering the profile of a thinner component is sampled at
-pixel centres and aliases. Under a Gaussian PSF the pixels are integrated
-adaptively and there is no such bound.
+0.25, measured at 18 position angles about the rows, columns and diagonals of
+the pixels: outside the window of the effective-PSF rendering the profile of a
+thinner component is sampled at pixel centres and aliases. Under a Gaussian
+PSF the pixels are integrated adaptively and there is no such bound.
 
 ![Two plots of the logarithm of the disc profile against radius: types I, II and III with the same inner scale length, and a type II disc with three widths of the break](figures/broken_disk_profiles-light.png#gh-light-mode-only)
 ![Two plots of the logarithm of the disc profile against radius: types I, II and III with the same inner scale length, and a type II disc with three widths of the break](figures/broken_disk_profiles-dark.png#gh-dark-mode-only)
@@ -97,7 +97,11 @@ where the disc is faint.
 
 - **Rendering.** The disc was tested on 96 cases of types II and III, with
   `wb_disk` from 0.5 to 5 px, under PSFs of 2.3 and 3.5 px FWHM: the largest
-  pixel error is 3e-5 of the peak.
+  pixel error is 3e-5 of the peak. At 18 position angles about the rows,
+  columns and diagonals of the pixels the sharpest breaks, 0.5 px wide, carry
+  the largest errors of the disc, up to 1.2e-4 of the peak at `q_disk` = 0.4,
+  2.8e-4 at 0.3 and 4.1e-4 at 0.2, within the accuracy to which the family is
+  validated, 1 percent of the peak and 0.1 percent of the flux.
 - **Compact bright bulges.** The bulge is rendered as in
   [`bulge_disk`](BULGE_DISK.md): a compact bright bulge is rendered with an
   error comparable with the noise above a peak signal-to-noise of about

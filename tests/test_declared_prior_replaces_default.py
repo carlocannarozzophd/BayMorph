@@ -49,7 +49,7 @@ def _single_sersic(tmp_path: Path, background: dict | None = None, **priors) -> 
 
 
 def test_declared_beta_prior_keeps_its_own_support(tmp_path):
-    """Under a Gaussian PSF, where an axis ratio below 0.2 is accepted."""
+    """Under a Gaussian PSF, where an axis ratio below 0.25 is accepted."""
     beta = {"type": "beta", "alpha": 2, "beta": 2}
     config = _single_sersic(tmp_path, q=beta)
     config["psf"] = dict(GAUSSIAN_PSF)
@@ -66,7 +66,7 @@ def test_declared_beta_prior_keeps_its_own_support(tmp_path):
 
 
 def test_declared_shared_beta_prior_of_double_sersic_keeps_its_support(tmp_path):
-    """Under a Gaussian PSF, where an axis ratio below 0.2 is accepted."""
+    """Under a Gaussian PSF, where an axis ratio below 0.25 is accepted."""
     beta = {"type": "beta", "alpha": 2, "beta": 5}
     priors = {"flux_bulge": dict(FLUX_PRIOR), "flux_disk": dict(FLUX_PRIOR), "q": beta}
     config = _config(tmp_path, "double_sersic", priors={"double_sersic": priors})

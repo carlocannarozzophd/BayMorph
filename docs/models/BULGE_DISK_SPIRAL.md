@@ -80,12 +80,12 @@ prior in $w$, half of the prior mass lies at pitch angles below 18.4°.
 which the rendering of a Sérsic component is validated; configuration
 validation enforces it too.
 
-Under an empirical PSF, the default, `q_bulge` must be at least 0.2, a
-provisional bound that a bench will settle: outside the window of the
-effective-PSF rendering the profile of a thinner component is sampled at
-pixel centres and aliases; `q_disk` keeps its own bound of 0.4. Under a
-Gaussian PSF the pixels are integrated adaptively and there is no such
-bound.
+Under an empirical PSF, the default, `q_bulge` must be at least 0.25, measured
+at 18 position angles about the rows, columns and diagonals of the pixels:
+outside the window of the effective-PSF rendering the profile of a thinner
+component is sampled at pixel centres and aliases; `q_disk` keeps its own
+bound of 0.4. Under a Gaussian PSF the pixels are integrated adaptively and
+there is no such bound.
 
 ![Images of three discs with two arms: arms that draw a Z, arms that draw an S, and tighter arms, with the crests drawn over them, and a plot of the pitch angle against the winding](figures/spiral_arms-light.png#gh-light-mode-only)
 ![Images of three discs with two arms: arms that draw a Z, arms that draw an S, and tighter arms, with the crests drawn over them, and a plot of the pitch angle against the winding](figures/spiral_arms-dark.png#gh-dark-mode-only)
@@ -131,7 +131,10 @@ does not describe.
 - **Rendering.** Tested on 182 cases under PSFs of 2.3 and 3.5 px FWHM,
   with windings up to |w| = 11.4, a pitch angle of 5°, and axis ratios of
   0.6 and 0.4. Within the domain above the largest pixel error is 2.0e-3 of
-  the peak and the largest flux error 9.3e-6.
+  the peak and the largest flux error 9.3e-6. With its axes along the rows
+  or the columns of pixels, the disc at the corner of that domain (|w| = 6,
+  `q_disk` = 0.4, `re_disk` = 10 px, `r_in_spiral` = 1 px) is rendered
+  within 6.2e-4 of the peak.
 - **Arms near the centre.** Where the arms wind faster than a pixel, near
   the centre, the rendering integrates them adaptively; the largest error
   there is 8e-7 of the peak of the arms.

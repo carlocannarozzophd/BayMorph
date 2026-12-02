@@ -109,28 +109,36 @@ from 0.6.0" below.
   RuntimeWarning that gives the number of pixels. integrate_adaptively keeps
   its contract, a flagged result and one RuntimeWarning per call; its new
   keyword warn_unconverged=False leaves the warning to the caller.
-* The validated domain of boxy_sersic now starts at c0 = -0.5 instead of
-  -1, and that of the bar of bulge_disk_bar at q_bar = 0.3 instead of
-  0.2; their default priors start there too (c0 from -0.5 to 1, q_bar
-  from 0.3 to 0.7). The corners of more discy isophotes, and the edge of
-  a thinner boxy bar, are sampled at pixel centres outside the window of
-  the effective-PSF rendering and alias when they run along the rows of
-  pixels, which the bench of these families, at one position angle, did
-  not see. Both bounds are provisional, until a bench sets their final
-  values. A configuration that declares a prior beyond them is refused;
-  a fit with the former defaults has another prior volume and evidence.
-* Under an empirical PSF, the default, the prior of the axis ratio of
-  every Sérsic-type component must now stay at or above 0.2, in every
-  model, the four original ones included: q, or q_bulge and q_disk. A
-  thinner component, sampled at pixel centres outside the window of the
-  effective-PSF rendering, aliases on the pixel grid. The bound is
-  provisional, until a bench sets its final value; a Gaussian PSF, whose
-  pixels are integrated adaptively, has none. A joint fit applies it to
-  shared priors, when any image has an empirical PSF, to the
-  independent prior of each such image, and to the prior of a hierarchical
-  or wavelength-coupled axis ratio, whose value in every image has the
-  support of that prior. A beta prior on 0 to 1 for q
-  is therefore refused under an empirical PSF; declare lower: 0.2.
+* The lowest c0 of boxy_sersic now depends on the lowest axis ratio its prior
+  of q allows: -0.8 from q = 0.7, -0.5 from 0.4, -0.35 from 0.3 and 0 below,
+  instead of -1 at any q; the validated domain of the bar of bulge_disk_bar
+  starts at q_bar = 0.3 instead of 0.2. The default priors start at c0 = -0.5,
+  with q from 0.4, and at q_bar = 0.3 (q_bar from 0.3 to 0.7). The corners of
+  more discy isophotes, and the edge of a thinner boxy bar, are sampled at
+  pixel centres outside the window of the effective-PSF rendering and alias
+  when they run along the rows of pixels, which the validation of these
+  families, at one position angle, did not see; measured at 18 position angles
+  about the rows, columns and diagonals of the pixels, their flux then changes
+  with the sub-pixel position of the centre by more than 0.1 percent. A
+  configuration that declares a prior beyond these bounds is refused; a fit
+  with the former defaults has another prior volume and evidence.
+* Under an empirical PSF, the default, the prior of the axis ratio of every
+  Sérsic-type component must now stay at or above 0.25, in every model, the
+  four original ones included: q, or q_bulge and q_disk. A thinner component,
+  sampled at pixel centres outside the window of the effective-PSF rendering,
+  aliases on the pixel grid: measured at 18 position angles about the rows,
+  columns and diagonals of the pixels for indices of 1 and 4 and effective
+  radii from 5 to 60 px, at 0.2 its flux changes with the sub-pixel position
+  of the centre by more than 1e-5, or its largest pixel error exceeds twice
+  that of round isophotes. A flattened compact core keeps a larger error at
+  its centre, up to 1.3e-4 of the peak at q = 0.25 for n = 4 and an effective
+  radius of 5 px, against 4.5e-5 when round. A Gaussian PSF, whose pixels are
+  integrated adaptively, has no such bound. A joint fit applies it to shared
+  priors, when any image has an empirical PSF, to the independent prior of
+  each such image, and to the prior of a hierarchical or wavelength-coupled
+  axis ratio, whose value in every image has the support of that prior. A beta
+  prior on 0 to 1 for q is therefore refused under an empirical PSF; declare
+  lower: 0.25.
 * The observation advisor lowers the upper bound it proposes for the
   break radius of core_sersic, when needed, to the largest value that
   keeps the core scale at least 0.02 px over the proposed priors, and
@@ -816,15 +824,16 @@ from 0.6.0" below.
   6) and, for the bar and ring families, of their exponential disc
   (`re_disk` at least 1 px): a prior outside it is refused.
 * Under an empirical PSF, the default, keep the prior of every Sérsic-type
-  axis ratio, `q` or `q_bulge` and `q_disk`, at or above 0.2, in every
+  axis ratio, `q` or `q_bulge` and `q_disk`, at or above 0.25, in every
   model: a thinner prior, such as a beta prior on 0 to 1, is refused;
-  declare `lower: 0.2`. A joint fit applies the bound to a shared,
+  declare `lower: 0.25`. A joint fit applies the bound to a shared,
   hierarchical or wavelength-coupled prior of an axis ratio when any image
   has an empirical PSF, and to the independent prior of each such image.
   Under a Gaussian PSF there is no such bound.
-* Keep `c0` of `boxy_sersic` at or above -0.5 and `q_bar` of
-  `bulge_disk_bar` at or above 0.3, under any PSF: the former defaults, `c0`
-  from -1 and `q_bar` from 0.2, are refused.
+* Keep `c0` of `boxy_sersic` within the bound of the lowest `q` of its prior,
+  at or above -0.8 from `q` = 0.7, -0.5 from 0.4, -0.35 from 0.3 and 0
+  below, and `q_bar` of `bulge_disk_bar` at or above 0.3, under any PSF: the
+  former defaults, `c0` from -1 and `q_bar` from 0.2, are refused.
 * Keep the priors of `core_sersic` within its core-scale domain: the core
   scale must stay at least 0.02 px over the prior box of `re`, `n`, `rb` and
   `alpha`, and a prior that reaches below it is refused, with the point

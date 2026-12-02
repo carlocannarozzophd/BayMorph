@@ -1,8 +1,9 @@
-"""Under an empirical PSF every Sérsic-type axis ratio is at least 0.2.
+"""Under an empirical PSF every Sérsic-type axis ratio is at least 0.25.
 
-The bound is provisional and holds only under ``psf.type: empirical``, the
-default: under a Gaussian PSF the pixels are integrated adaptively. It holds
-for a single fit, and for the shared and independent priors of a joint fit.
+The bound holds only under ``psf.type: empirical``, the default: under a
+Gaussian PSF the pixels are integrated adaptively. It holds for a single
+fit, and for the shared and independent priors of a joint fit. A boxy prior
+whose q starts below 0.3 also needs c0 from 0, under any PSF.
 """
 
 from __future__ import annotations
@@ -63,14 +64,22 @@ def _thin(lower: float = 0.1) -> dict:
     return {"type": "uniform", "lower": lower, "upper": 1.0}
 
 
+def _round_corners(model_name: str) -> dict:
+    """c0 from 0 for a thin boxy_sersic, as its (q, c0) table needs."""
+    if model_name == "boxy_sersic":
+        return {"c0": {"type": "uniform", "lower": 0.0, "upper": 1.0}}
+
+    return {}
+
+
 def test_every_sersic_axis_ratio_of_every_model_is_bounded():
-    assert EMPIRICAL_PSF_MINIMUM_AXIS_RATIO == 0.2
+    assert EMPIRICAL_PSF_MINIMUM_AXIS_RATIO == 0.25
     assert set(SERSIC_AXIS_RATIOS) == set(DEFAULT_CONFIG["fit"]["priors"])
 
     for model_name, name in AXIS_RATIOS:
         assert name in get_model(model_name).parameter_names
-        assert psf_validated_domain(model_name, "empirical")[name] == (0.2, None)
-        assert psf_validated_domain(model_name, " Empirical ")[name] == (0.2, None)
+        assert psf_validated_domain(model_name, "empirical")[name] == (0.25, None)
+        assert psf_validated_domain(model_name, " Empirical ")[name] == (0.25, None)
         assert psf_validated_domain(model_name, "gaussian") == {}
 
 
@@ -84,8 +93,8 @@ def test_a_thin_component_is_refused_under_an_empirical_psf(model_name, name, ps
     else:
         match = (
             rf"fit\.priors\.{model_name}\.{name} spans \[0\.1, 1\], beyond "
-            r"\[0\.2, inf\], .* validated under psf\.type 'empirical'\. The "
-            "bound is provisional"
+            r"\[0\.25, inf\], .* validated under psf\.type 'empirical': a "
+            "thinner component along the rows of pixels"
         )
 
     with pytest.raises(ValueError, match=match):
@@ -94,12 +103,24 @@ def test_a_thin_component_is_refused_under_an_empirical_psf(model_name, name, ps
 
 @pytest.mark.parametrize(("model_name", "name"), PSF_BOUND_AXIS_RATIOS)
 def test_a_thin_component_is_accepted_under_a_gaussian_psf(model_name, name):
-    validate_fit_priors(_config(model_name, GAUSSIAN_PSF, **{name: _thin()}))
+    priors = {name: _thin(), **_round_corners(model_name)}
+
+    validate_fit_priors(_config(model_name, GAUSSIAN_PSF, **priors))
 
 
 @pytest.mark.parametrize(("model_name", "name"), PSF_BOUND_AXIS_RATIOS)
 def test_the_bound_itself_is_accepted(model_name, name):
-    validate_fit_priors(_config(model_name, **{name: _thin(0.2)}))
+    priors = {name: _thin(0.25), **_round_corners(model_name)}
+
+    validate_fit_priors(_config(model_name, **priors))
+
+
+@pytest.mark.parametrize(("model_name", "name"), PSF_BOUND_AXIS_RATIOS)
+def test_the_former_provisional_bound_is_refused(model_name, name):
+    priors = {name: _thin(0.2), **_round_corners(model_name)}
+
+    with pytest.raises(ValueError, match=r"beyond \[0\.25, inf\]"):
+        validate_fit_priors(_config(model_name, **priors))
 
 
 def test_a_beta_prior_on_zero_to_one_is_refused_under_an_empirical_psf():
@@ -179,7 +200,7 @@ def test_a_shared_thin_axis_ratio_is_refused_when_an_observation_is_empirical(
         ValueError,
         match=(
             r"fit\.multi_observation\.parameters\.q\.prior, which observation "
-            r"'r' shares, spans \[0\.1, 1\], beyond \[0\.2, inf\], .* "
+            r"'r' shares, spans \[0\.1, 1\], beyond \[0\.25, inf\], .* "
             r"psf\.type 'empirical'"
         ),
     ):
@@ -209,16 +230,16 @@ def test_an_independent_axis_ratio_keeps_the_bound_of_its_own_psf(tmp_path: Path
         }
 
     resolve_multi_observation_config(
-        _joint_config(independent(0.1, 0.2)), base_dir=tmp_path
+        _joint_config(independent(0.1, 0.25)), base_dir=tmp_path
     )
 
     with pytest.raises(
         ValueError,
         match=(
             r"fit\.multi_observation\.parameters\.q\.priors\.r spans "
-            r"\[0\.1, 1\], beyond \[0\.2, inf\]"
+            r"\[0\.1, 1\], beyond \[0\.25, inf\]"
         ),
     ):
         resolve_multi_observation_config(
-            _joint_config(independent(0.2, 0.1)), base_dir=tmp_path
+            _joint_config(independent(0.25, 0.1)), base_dir=tmp_path
         )

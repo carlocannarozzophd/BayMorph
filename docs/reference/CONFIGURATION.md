@@ -272,8 +272,8 @@ A declared prior replaces the default prior of its parameter entirely, under
 `fit.priors.<model>` and under `fit.background.priors`: no key of the default
 is kept. `q: {type: beta, alpha: 2, beta: 2}` is a beta prior on 0–1, not on
 the bounds of the default prior of `q`; under an empirical PSF, the default,
-it is refused, since `q` must be at least 0.2 there (see below), and
-`q: {type: beta, alpha: 2, beta: 2, lower: 0.2, upper: 1}` keeps that bound.
+it is refused, since `q` must be at least 0.25 there (see below), and
+`q: {type: beta, alpha: 2, beta: 2, lower: 0.25, upper: 1}` keeps that bound.
 A prior of `x0` or `y0` is about the target only when it declares
 `relative_to`. The parameters without a declared
 prior keep their defaults.
@@ -309,10 +309,10 @@ single-observation fits within a rendering domain:
 
 | Model | Validated domain |
 | --- | --- |
-| `boxy_sersic` | `c0` −0.5–1 (provisional lower bound), `n` up to 6, `re` at least 1 |
+| `boxy_sersic` | `c0` at most 1 and at least −0.8 from a lowest `q` of 0.7, −0.5 from 0.4, −0.35 from 0.3 and 0 below, `n` up to 6, `re` at least 1 |
 | `core_sersic` | `n` up to 6, `re` at least 1, `rb` at least 0.5, `gamma` 0–0.9, `alpha` 0.5–2, and a core scale of at least 0.02 over the whole prior |
 | `bulge_broken_disk` | `re_bulge` at least 1, `n_bulge` up to 6, `wb_disk` at least 0.5 |
-| `bulge_disk_bar` | `re_bulge` at least 1, `n_bulge` up to 6, `re_disk` at least 1, `a_bar` at least 5, `alpha_bar` at least 2, `c0_bar` 0–3.5, `q_bar` at least 0.3 (provisional) |
+| `bulge_disk_bar` | `re_bulge` at least 1, `n_bulge` up to 6, `re_disk` at least 1, `a_bar` at least 5, `alpha_bar` at least 2, `c0_bar` 0–3.5, `q_bar` at least 0.3 |
 | `bulge_disk_ring` | `re_bulge` at least 1, `n_bulge` up to 6, `re_disk` at least 1, `sigma_ring` at least 2, `q_ring` at least 0.5 |
 | `bulge_disk_spiral` | `re_bulge` at least 1, `n_bulge` up to 6, `winding_spiral` −6–6, `re_disk` at least 10, `q_disk` at least 0.4, `r_in_spiral` at least 1 |
 
@@ -324,25 +324,29 @@ lies when `rb` exceeds `re`; its smallest value over the prior box of `re`,
 `n`, `rb` and `alpha` is found on a grid of nine values per parameter, and
 a prior that reaches below 0.02 px is refused with the point where it does.
 The bounds that raise it are the lower bounds of `n`, `alpha` and `re`, and
-the upper bound of `rb`.
+the upper bound of `rb`. The lowest `c0` of `boxy_sersic` depends on the
+lowest `q` of its prior, so the corner of the prior box at both lowest values
+is checked: more discy isophotes have corners along the rows of pixels whose
+flux changes with the sub-pixel position of the centre.
 
 Under an empirical PSF, `psf.type: empirical`, the default, the axis ratio of
-every Sérsic-type component must be at least 0.2, in every model, the four
+every Sérsic-type component must be at least 0.25, in every model, the four
 original ones included: `q` of `single_sersic`, `sersic_point_source`,
-`boxy_sersic` and `core_sersic`, and `q_bulge` and `q_disk` of the models
-with a bulge and a disc, where `q_disk` of `bulge_disk_spiral` keeps its own
-bound of 0.4. Outside the window of the effective-PSF rendering the profile
-is sampled at pixel centres, and a thinner component aliases on the pixel
-grid. The bound is provisional: a bench will set its final value. Under
-`psf.type: gaussian` the pixels are integrated adaptively and there is no
-such bound. A joint fit applies it to the shared and independent priors of
-an axis ratio: a shared prior keeps it when any image has an empirical PSF,
-and an independent prior keeps it for each such image. A hierarchical or
-wavelength-coupled axis ratio takes in every image a value with the support
-of its prior, so that prior keeps the bound when any image has an empirical
-PSF, as a shared prior does. Within the domain, the
-rendering of a bright bar, or of a compact bright bulge, can still reach the
-noise of a very deep image; the page of each model states where.
+`boxy_sersic` and `core_sersic`, and `q_bulge` and `q_disk` of the models with
+a bulge and a disc, where `q_disk` of `bulge_disk_spiral` keeps its own bound
+of 0.4. Outside the window of the effective-PSF rendering the profile is
+sampled at pixel centres, and a thinner component aliases on the pixel grid;
+the bound was measured at 18 position angles about the rows, columns and
+diagonals of the pixels, for indices of 1 and 4 and effective radii from 5 to
+60 px. Under `psf.type: gaussian` the pixels are integrated adaptively and
+there is no such bound. A joint fit applies it to the shared and independent
+priors of an axis ratio: a shared prior keeps it when any image has an
+empirical PSF, and an independent prior keeps it for each such image. A
+hierarchical or wavelength-coupled axis ratio takes in every image a value
+with the support of its prior, so that prior keeps the bound when any image
+has an empirical PSF, as a shared prior does. Within the domain, the rendering
+of a bright bar, or of a compact bright bulge, can still reach the noise of a
+very deep image; the page of each model states where.
 
 For `double_sersic`, a prior declared under `q` or `theta` applies to both
 components (`q_bulge` and `q_disk`, `theta_bulge` and `theta_disk`) unless a

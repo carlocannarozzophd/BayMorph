@@ -1237,7 +1237,7 @@ def _require_psf_validated_support(
     ------
     ValueError
         If the support of the prior leaves the bounds. The message names the
-        bounds, which are provisional, and the PSF type.
+        bounds and the PSF type.
     """
     low, high = _prior_support(prior)
     lower, upper = bounds
@@ -1252,8 +1252,9 @@ def _require_psf_validated_support(
             f"The prior of {location} spans [{low:g}, {high:g}], beyond "
             f"{domain}, the domain in which the rendering of the axis ratio of "
             "a Sérsic-type component is validated under psf.type "
-            f"{psf_type!r}. The bound is provisional: a bench will set its "
-            "final value."
+            f"{psf_type!r}: a thinner component along the rows of pixels "
+            "renders a flux that changes with the sub-pixel position of its "
+            "centre. An analytic PSF has no such bound."
         )
 
 
@@ -1301,6 +1302,40 @@ def _require_core_scale_domain(
             "validated: there the light of the core collapses into a spike "
             "far below a pixel. Raise the lower bound of n, alpha or re, or "
             "lower the upper bound of rb."
+        )
+
+
+def _require_boxy_c0_domain(
+    supports: Mapping[str, tuple[float, float]], *, model_name: str
+) -> None:
+    """Reject boxy priors whose lowest ``c0`` is too discy for their lowest ``q``.
+
+    The lowest ``c0`` that the rendering of ``boxy_sersic`` is validated for
+    depends on the lowest axis ratio (``BOXY_MINIMUM_C0`` of
+    :mod:`baymorph.models.validated_domains`). The bound falls as the axis
+    ratio rises, so the corner of the prior box at the lowest ``q`` and the
+    lowest ``c0`` is the one to check.
+    """
+    from baymorph.models.validated_domains import BOXY_MINIMUM_C0, boxy_minimum_c0
+
+    lowest_q = supports["q"][0]
+    lowest_c0 = supports["c0"][0]
+    needed = boxy_minimum_c0(lowest_q)
+
+    if lowest_c0 < needed:
+        rows = [(q, c0) for q, c0 in BOXY_MINIMUM_C0 if q > 0.0]
+        table = ", ".join(f"c0 from {c0:g} needs q from {q:g}" for q, c0 in rows)
+        below = (
+            f"below q = {rows[-1][0]:g} c0 starts at {BOXY_MINIMUM_C0[-1][1]:g}"
+        )
+
+        raise ValueError(
+            f"The priors of fit.priors.{model_name} reach c0 = {lowest_c0:g} "
+            f"with q down to {lowest_q:g}, where the rendering of "
+            f"{model_name!r} is validated only for c0 of at least {needed:g}: "
+            "more discy isophotes have corners along the rows of pixels, and "
+            "their flux changes with the sub-pixel position of the centre. "
+            f"Raise the lower bound of c0 or of q ({table}, and {below})."
         )
 
 
@@ -1485,10 +1520,11 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
     ``core_sersic`` the core scale must also stay at least
     ``MINIMUM_CORE_SCALE`` pixels over the whole prior box of ``re``, ``n``,
     ``rb`` and ``alpha`` (see
-    :mod:`baymorph.models.validated_domains`). For every model, the bounds
+    :mod:`baymorph.models.validated_domains`), and for ``boxy_sersic`` the
+    lowest ``c0`` depends on the lowest ``q``. For every model, the bounds
     that depend on ``psf.type`` (``empirical`` by default) hold too: under an
-    empirical PSF, the axis ratio of every Sérsic-type component has a
-    provisional lower bound.
+    empirical PSF, the axis ratio of every Sérsic-type component has a lower
+    bound.
 
     A prior under a name that the model does not read is refused (see
     :func:`validate_prior_names`). A prior under ``q`` or ``theta`` is refused
@@ -1615,6 +1651,9 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
 
         if model_name == "core_sersic":
             _require_core_scale_domain(supports, model_name=model_name)
+
+        if model_name == "boxy_sersic":
+            _require_boxy_c0_domain(supports, model_name=model_name)
 
     if "background" in fit_config:
         validate_background_prior_names(fit_config["background"])

@@ -41,11 +41,12 @@ $$
 length, which is `re_disk / 1.678`. The intrinsic model also gives the total
 flux and the bulge-to-total ratio (`total_flux` and `bulge_to_total`).
 
-Under an empirical PSF, the default, the priors of `q_bulge` and `q_disk`
-must stay at least 0.2, a provisional bound that a bench will settle:
-outside the window of the effective-PSF rendering the profile of a thinner
-component is sampled at pixel centres and aliases. Under a Gaussian PSF the
-pixels are integrated adaptively and there is no such bound.
+Under an empirical PSF, the default, the priors of `q_bulge` and `q_disk` must
+stay at least 0.25, measured at 18 position angles about the rows, columns and
+diagonals of the pixels: outside the window of the effective-PSF rendering the
+profile of a thinner component is sampled at pixel centres and aliases. Under
+a Gaussian PSF the pixels are integrated adaptively and there is no such
+bound.
 
 ## What it represents
 
@@ -81,7 +82,8 @@ represented.
   with an error comparable with the noise once one of its components passes
   its own limit. A bulge of n = 4 and Rₑ of 2 to 5 px reaches it at a peak
   signal-to-noise of 7e3 to 1.6e4, and an exponential disc of Rₑ = 10 px at
-  6e3.
+  6e3. A flattened bulge reaches it sooner: for n = 4 and Rₑ = 5 px, by a
+  factor of about 1.6 at `q_bulge` = 0.4 and 3 at 0.25.
 - **Recovery.** A controlled test recovers the posterior of the two fluxes of
   a simulated 25 x 25 px image with a Gaussian PSF, with the structural
   parameters fixed; the full structural recovery has not been validated.

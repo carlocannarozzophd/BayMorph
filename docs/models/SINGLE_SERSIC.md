@@ -37,11 +37,11 @@ The default priors are in pixels and must be checked against the size of
 the target and the resolution of the image; they are scientific assumptions,
 not sampler settings.
 
-Under an empirical PSF, the default, the prior of `q` must stay at least
-0.2, a provisional bound that a bench will settle: outside the window of the
-effective-PSF rendering the profile of a thinner component is sampled at
-pixel centres and aliases. Under a Gaussian PSF the pixels are integrated
-adaptively and there is no such bound.
+Under an empirical PSF, the default, the prior of `q` must stay at least 0.25,
+measured at 18 position angles about the rows, columns and diagonals of the
+pixels: outside the window of the effective-PSF rendering the profile of a
+thinner component is sampled at pixel centres and aliases. Under a Gaussian
+PSF the pixels are integrated adaptively and there is no such bound.
 
 ![Grid of sixteen convolved Sérsic images: each row varies one parameter, the index n, the radius Re, the axis ratio q and the position angle theta](figures/single_sersic_parameters-light.png#gh-light-mode-only)
 ![Grid of sixteen convolved Sérsic images: each row varies one parameter, the index n, the radius Re, the axis ratio q and the position angle theta](figures/single_sersic_parameters-dark.png#gh-dark-mode-only)
@@ -84,7 +84,11 @@ residuals and in the reduced chi-square, not in the posterior widths.
 - **Very deep images.** Under an empirical PSF the rendering error is a
   fixed fraction of the profile, so it becomes comparable with the noise
   above a peak signal-to-noise that depends on n and Rₑ: from 1.2e3 for
-  n = 6 and Rₑ = 1 px to about 2e4 for shallower profiles.
+  n = 6 and Rₑ = 1 px to about 2e4 for shallower profiles. A flattened
+  compact component reaches it sooner: for n = 4 and Rₑ = 5 px the largest
+  pixel error grows from 4.5e-5 of the peak for round isophotes to 7.2e-5 at
+  `q` = 0.4 and 1.3e-4 at 0.25, which lowers that signal-to-noise by a
+  factor of about 1.6 and 3.
 - **Calibration.** On fifty noise realizations of one simulated galaxy,
   with a Gaussian PSF and Gaussian noise, the posteriors were found
   calibrated. That campaign used the likelihood of independent pixels that
