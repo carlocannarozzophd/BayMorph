@@ -476,6 +476,32 @@ def _periodic_branch(
     return branch, median, median - unwrapped
 
 
+def _require_weighted_samples(values: np.ndarray, weights: np.ndarray) -> None:
+    """Apply the checks of :func:`weighted_quantile` to samples and weights."""
+    if values.shape != weights.shape:
+        raise ValueError("Values and weights must have the same shape.")
+
+    if not np.all(np.isfinite(values)):
+        raise ValueError("Values must be finite.")
+
+    if not np.all(np.isfinite(weights)):
+        raise ValueError("Weights must be finite.")
+
+    if np.any(weights < 0):
+        raise ValueError("Weights must be non-negative.")
+
+    with np.errstate(over="ignore"):
+        total = np.sum(weights)
+
+    if not total > 0:
+        raise ValueError("Weights must have positive total weight.")
+
+    if not np.isfinite(total):
+        raise ValueError(
+            "The total weight overflows to infinity; rescale the weights."
+        )
+
+
 def periodic_branch_values(
     values: np.ndarray,
     weights: np.ndarray,
@@ -508,12 +534,22 @@ def periodic_branch_values(
     ndarray
         The samples on the branch. They equal ``values`` when the declared
         range is already that branch.
+
+    Raises
+    ------
+    ValueError
+        If the period is not finite and positive or ``lower`` is not finite,
+        or if the samples and weights fail the checks of
+        :func:`weighted_quantile`: different shapes, a value or a weight that
+        is not finite, a negative weight, or a total weight that is not
+        positive and finite.
     """
     if not np.isfinite(period) or period <= 0.0 or not np.isfinite(lower):
         raise ValueError("period must be finite and positive, lower finite.")
 
     values = np.asarray(values, dtype=float)
     weights = np.asarray(weights, dtype=float)
+    _require_weighted_samples(values, weights)
     branch = _periodic_branch(values, weights, period=period, lower=lower)
 
     if branch is None:

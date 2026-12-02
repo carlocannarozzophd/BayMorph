@@ -103,6 +103,22 @@ def test_inside_the_range_the_branch_values_are_the_samples():
     assert np.array_equal(branch, values)
 
 
+@pytest.mark.parametrize(
+    ("values", "weights", "message"),
+    [
+        (np.zeros(3), np.array([1.0, -1.0, 1.0]), "non-negative"),
+        (np.zeros(3), np.zeros(3), "positive total weight"),
+        (np.zeros(3), np.ones(2), "same shape"),
+        (np.array([0.0, np.nan, 0.0]), np.ones(3), "Values must be finite"),
+        (np.zeros(3), np.array([1.0, np.inf, 1.0]), "Weights must be finite"),
+    ],
+    ids=["negative", "zero_total", "shapes", "nan_value", "infinite_weight"],
+)
+def test_the_branch_values_refuse_bad_weights(values, weights, message):
+    with pytest.raises(ValueError, match=message):
+        periodic_branch_values(values, weights, period=PERIOD, lower=LOWER)
+
+
 @pytest.mark.parametrize("period", [0.0, -1.0, np.inf, np.nan])
 def test_the_branch_values_refuse_a_bad_period(period):
     with pytest.raises(ValueError, match="period"):
