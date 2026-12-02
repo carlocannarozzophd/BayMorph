@@ -101,15 +101,17 @@ def test_a_dropped_mode_with_a_fallback_covariance_still_flags_the_fit(monkeypat
     calls = []
 
     def geometry(evaluate, search):
-        covariance, positive_definite, change, outside = real_geometry(evaluate, search)
+        covariance, positive_definite, change, outside, capped = real_geometry(
+            evaluate, search
+        )
         calls.append(search)
 
         if len(calls) == 1:
             # The first mode found gets a tiny fallback covariance, so its
             # Laplace mass falls far below the other mode's.
-            return covariance * 1.0e-30, positive_definite, None, True
+            return covariance * 1.0e-30, positive_definite, None, True, capped
 
-        return covariance, positive_definite, change, outside
+        return covariance, positive_definite, change, outside, capped
 
     monkeypatch.setattr(fast, "_geometry", geometry)
 

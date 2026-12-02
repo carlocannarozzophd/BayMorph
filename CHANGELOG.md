@@ -472,12 +472,14 @@ from 0.6.0" below.
   its curvature is measured, and counted in the diagnostics as
   `starts_parked`; the finite-difference steps of the curvature are capped
   at 3 in the logit coordinates, so none leaves the range that double
-  precision represents. Such a search used to give a mode with a fallback
+  precision represents, and the steps the cap shortens are counted as
+  `hessian_steps_capped`. Such a search used to give a mode with a fallback
   covariance, which flagged the fit `hessian_outside_support` although its
   small mass then dropped it, or stopped an earlier version of the fast
   mode. When every search stalls at the edge, the best is kept with a
   fallback covariance and the fit is flagged as before. Ordinary modes are
-  unchanged, bit for bit.
+  unchanged, bit for bit: a fit with both counts at 0 draws exactly as
+  before.
 * A Dynesty fit stopped by `maxiter`, `maxcall`, `logl_max` or, in
   dynamic mode, `maxbatch` before reaching its convergence target now stops
   with an error and saves no result, as a Nautilus fit already did.

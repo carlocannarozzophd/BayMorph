@@ -164,8 +164,10 @@ measured, and counted in the diagnostics of the result as `starts_parked`;
 when every search stalls there, the best is kept with a fallback curvature
 and flagged `hessian_outside_support`. The finite-difference steps of the
 curvature are at most 3 in the logit coordinates, so none leaves the range
-that double precision represents. An unreliable fit is still written, but it
-is marked so: `baymorph run` then ends with exit status 3, and
+that double precision represents; the steps this cap shortens are counted as
+`hessian_steps_capped`. A fit with both counts at 0 is computed exactly as
+without these two rules. An unreliable fit is still written, but it is marked
+so: `baymorph run` then ends with exit status 3, and
 `load_real_fit_products`
 (from `baymorph.pipeline`) refuses to read it unless you pass
 `allow_unreliable=True`. The fast mode has been validated on

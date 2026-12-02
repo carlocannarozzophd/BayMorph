@@ -640,6 +640,7 @@ class _Mode:
     message: str
     hessian_step_change: float | None = 0.0
     hessian_outside_support: bool = False
+    hessian_steps_capped: int = 0
 
     @property
     def log_mass(self) -> float:
@@ -663,7 +664,7 @@ def _laplace_covariance(hessian: FloatArray) -> tuple[FloatArray, bool]:
 
 def _geometry(
     evaluate: _Evaluator, search: _Search
-) -> tuple[FloatArray, bool, float | None, bool]:
+) -> tuple[FloatArray, bool, float | None, bool, int]:
     """Return the Laplace covariance at a mode, from two Hessian passes.
 
     The third value is the largest relative change of the standard deviations
@@ -676,6 +677,10 @@ def _geometry(
     inverse Hessian of the optimizer is used, and the fourth value is True:
     the mode then has a fallback covariance and the fit is flagged
     unreliable instead of stopping.
+
+    The fifth value is the number of finite-difference steps that the cap of
+    :func:`_capped_steps` changed, over the passes made: 0 when the cap did
+    not bind, and the Hessian is then the one the steps give uncapped.
     """
     has_inverse = (
         search.inverse_hessian is not None
@@ -691,9 +696,12 @@ def _geometry(
     changes: list[FloatArray] = []
     covariance = None
     positive_definite = False
+    capped = 0
 
     for _ in range(2):
-        steps = _capped_steps(steps, search.z)
+        bounded = _capped_steps(steps, search.z)
+        capped += int(np.count_nonzero(bounded != steps))
+        steps = bounded
 
         try:
             try:
@@ -706,7 +714,7 @@ def _geometry(
                 covariance = _optimizer_covariance(search, has_inverse)
                 positive_definite = False
 
-            return covariance, positive_definite, None, True
+            return covariance, positive_definite, None, True, capped
 
         covariance, positive_definite = _laplace_covariance(hessian)
         deviations = np.sqrt(np.diag(covariance))
@@ -715,7 +723,7 @@ def _geometry(
 
     change = float(np.max(np.abs(changes[1] / changes[0] - 1.0)))
 
-    return covariance, positive_definite, change, False
+    return covariance, positive_definite, change, False, capped
 
 
 def _optimizer_covariance(search: _Search, has_inverse: bool) -> FloatArray:
@@ -1063,7 +1071,7 @@ def run_fast_inference(
                     parked.append(search)
                     continue
 
-            covariance, positive_definite, change, outside = _geometry(
+            covariance, positive_definite, change, outside, capped = _geometry(
                 evaluate, search
             )
             modes.append(
@@ -1077,6 +1085,7 @@ def run_fast_inference(
                     message=search.message,
                     hessian_step_change=change,
                     hessian_outside_support=outside,
+                    hessian_steps_capped=capped,
                 )
             )
 
@@ -1111,6 +1120,10 @@ def run_fast_inference(
         # mass computed from it: the flag is taken over every mode found,
         # before a mode can be dropped for its mass.
         outside_support = any(mode.hessian_outside_support for mode in modes)
+
+        # Like the flag, the steps that the cap changed are counted over every
+        # mode found: a dropped mode's mass decided which modes the draws use.
+        steps_capped = sum(mode.hessian_steps_capped for mode in modes)
 
         # A mode whose Laplace mass is negligible beside the best is dropped.
         best_log_mass = max(mode.log_mass for mode in modes)
@@ -1199,6 +1212,7 @@ def run_fast_inference(
                     else float(mode.hessian_step_change)
                 ),
                 "hessian_outside_support": bool(mode.hessian_outside_support),
+                "hessian_steps_capped": int(mode.hessian_steps_capped),
                 "positive_definite": bool(mode.positive_definite),
                 "converged": bool(mode.converged),
                 "iterations": int(mode.iterations),
@@ -1222,6 +1236,7 @@ def run_fast_inference(
         "modes": mode_records,
         "starts_merged": int(merged),
         "starts_parked": int(len(parked)),
+        "hessian_steps_capped": int(steps_capped),
         "cyclic_parameters": [
             problem.parameter_names[index] for index in problem.cyclic_coordinates
         ],

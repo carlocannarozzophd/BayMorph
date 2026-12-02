@@ -6,7 +6,8 @@ and a finite-difference step taken from a degenerate quasi-Newton inverse
 Hessian can cross that edge. The steps of the Laplace Hessian are capped, and
 a search parked beyond ``PARKED_LOGIT`` is set aside before its curvature is
 measured, so it no longer flags the fit through a mode that its mass would
-drop anyway.
+drop anyway. The diagnostics count both rules, ``hessian_steps_capped`` and
+``starts_parked``: a fit with both at 0 is the one computed without them.
 """
 
 from __future__ import annotations
@@ -181,9 +182,13 @@ def test_a_degenerate_inverse_hessian_keeps_the_curvature_inside_the_support():
     )
     evaluate.points.clear()
 
-    covariance, positive_definite, change, outside = fast._geometry(evaluate, search)
+    covariance, positive_definite, change, outside, capped = fast._geometry(
+        evaluate, search
+    )
     requested = np.concatenate(evaluate.points)
 
+    # Only the first step of the first pass, 316, was shortened.
+    assert capped == 1
     assert outside is False
     assert positive_definite is True
     assert np.all(np.isfinite(covariance))
@@ -196,6 +201,7 @@ def test_a_search_parked_at_the_edge_is_set_aside_without_a_flag():
     diagnostics = _fit(SersicLikeProblem(), seed=SersicLikeProblem.SEED).diagnostics
 
     assert diagnostics["starts_parked"] == 1
+    assert diagnostics["hessian_steps_capped"] == 0
     assert len(diagnostics["modes"]) == 1
     assert FLAG_HESSIAN_SUPPORT not in diagnostics["flags"]
     assert not any(mode["hessian_outside_support"] for mode in diagnostics["modes"])
@@ -233,3 +239,51 @@ def test_when_every_search_is_parked_the_best_is_kept_and_flagged(monkeypatch):
     assert FLAG_HESSIAN_SUPPORT in diagnostics["flags"]
     assert diagnostics["reliable"] is False
     assert np.all(np.isfinite(result.samples))
+
+
+def _gaussian(theta):
+    return -0.5 * ((theta[0] - 0.4) / 0.05) ** 2 - 0.5 * ((theta[1] - 0.6) / 0.08) ** 2
+
+
+def _pile_up(theta):
+    return 1.0e14 * (theta[0] - 1.0)
+
+
+def _without_the_rules(monkeypatch):
+    """Undo the cap of the steps and the parking of searches."""
+    monkeypatch.setattr(fast, "_capped_steps", lambda steps, z: steps)
+    monkeypatch.setattr(fast, "_parked", lambda search: False)
+
+
+def test_with_both_counters_at_zero_the_draws_are_those_without_the_rules(
+    monkeypatch,
+):
+    problem = BoxProblem(2, _gaussian)
+    result = _fit(problem, seed=7)
+
+    assert result.diagnostics["hessian_steps_capped"] == 0
+    assert result.diagnostics["starts_parked"] == 0
+
+    _without_the_rules(monkeypatch)
+    reference = _fit(problem, seed=7)
+
+    assert np.array_equal(result.samples, reference.samples)
+    assert np.array_equal(result.weights, reference.weights)
+
+
+def test_a_fit_whose_steps_were_capped_says_so_and_differs(monkeypatch):
+    """The pile-up's curvature stays inside the support only with the cap."""
+    problem = BoxProblem(1, _pile_up)
+    result = _fit(problem)
+    diagnostics = result.diagnostics
+
+    assert diagnostics["hessian_steps_capped"] == 1
+    assert diagnostics["starts_parked"] == 0
+    assert sum(mode["hessian_steps_capped"] for mode in diagnostics["modes"]) == 1
+
+    _without_the_rules(monkeypatch)
+    reference = _fit(problem)
+
+    assert FLAG_HESSIAN_SUPPORT in reference.diagnostics["flags"]
+    assert FLAG_HESSIAN_SUPPORT not in diagnostics["flags"]
+    assert not np.array_equal(result.weights, reference.weights)
