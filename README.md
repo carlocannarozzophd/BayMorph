@@ -19,6 +19,14 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
+<p align="center">
+  <a href="https://carlocannarozzophd.github.io/BayMorph/#baymorph-in-one-minute">
+    <img alt="BayMorph in one minute: its architecture and the four ways to use it, from the terminal, a script, a notebook and the browser application, which is in development" src="docs/assets/video/baymorph-explainer.gif" width="720">
+  </a>
+  <br>
+  <em>BayMorph in one minute. The browser application shown at the end is in development.</em>
+</p>
+
 ---
 
 > **Need galaxy morphology?**

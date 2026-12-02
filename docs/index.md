@@ -14,6 +14,13 @@ in its fast mode, an approximate posterior without the evidence. It fits
 one image or several images of the same galaxy at once, and runs from a
 single configuration file, from the command line or from Python.
 
+<figure id="baymorph-in-one-minute">
+  <video autoplay muted loop playsinline controls preload="metadata" width="100%" poster="assets/video/baymorph-explainer-poster.png">
+    <source src="assets/video/baymorph-explainer.mp4" type="video/mp4">
+  </video>
+  <figcaption>BayMorph in one minute. The browser application shown at the end is in development.</figcaption>
+</figure>
+
 ```python
 from baymorph import BayMorphRunner
 
