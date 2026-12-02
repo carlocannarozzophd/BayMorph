@@ -11,7 +11,12 @@ second pass measures what it states. They also check the two options of the
 release: the level of the first pass with the pieces of the target's own
 detection in its medians, on a flat disc whose target segment is a small
 piece of it, and the plane of the far sky as the level beyond the last
-complete annulus, on a source in the corner of an image.
+complete annulus, on a source in the corner of an image. They check the record
+of the release, and the level that the record rebuilds. Last, they check the
+second pass that keeps the first ellipse: on a noise-free galaxy, a bright
+sibling that the first pass keeps lifts the level about a faint source, which
+that pass, with the kept segments out of its level, keeps; it repeats a first
+pass that keeps no sibling, and the record says which second pass was made.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import baymorph.preparation.contaminants as contaminants_module
 from baymorph.core.detection import segments_above_level as segments_above_level_06
 from baymorph.preparation.contaminants import (
     EVERY_OTHER_SEGMENT,
+    FIRST_PASS_MASKS_AND_KEPT,
     OTHER_DETECTIONS,
     Release,
     light_level,
@@ -700,3 +706,548 @@ def test_the_plane_of_the_far_sky_enters_the_level_less_that_of_the_detection():
         release_segments(
             detection, 1, np.zeros(shape), x0=30.4, y0=19.6, level_masks="none"
         )
+
+
+# --- The record of the release -------------------------------------------------------
+
+
+def _detection_with_parents(
+    smoothed, labels, parents, threshold, excluded=None
+) -> Detection:
+    """Return a detection built from its parts, with its map before deblending."""
+    segments = np.asarray(labels, dtype=np.int32)
+
+    return Detection(
+        labels=segments,
+        parents=np.asarray(parents, dtype=np.int32),
+        smoothed=np.asarray(smoothed, dtype=float),
+        plane=(0.0, 0.0, 0.0),
+        noise=threshold / 3.0,
+        threshold=threshold,
+        excluded=(
+            np.zeros(segments.shape, dtype=bool)
+            if excluded is None
+            else np.asarray(excluded, dtype=bool)
+        ),
+        settings={"n_sigma": 3.0, "n_pixels": 20, "n_levels": 32, "contrast": 0.001},
+    )
+
+
+RECORD_KEYS = {
+    "target",
+    "kept",
+    "released",
+    "released_labels",
+    "siblings",
+    "siblings_released",
+    "footprint_pixels",
+    "passes",
+    "second_pass_changed",
+    "ellipse",
+    "excess",
+    "n_pixels",
+    "level",
+    "rule",
+}
+LEVEL_KEYS = {"first_pass_leaves_out", "beyond_the_last_complete_annulus", "sky_radius"}
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"passes": 1},
+        {"passes": 2},
+    ],
+)
+def test_the_record_names_the_ellipses_the_kept_segments_and_the_level(
+    scene, options
+) -> None:
+    release = release_segments(
+        scene["detection"],
+        scene["label"],
+        scene["image"],
+        x0=CENTRE[0],
+        y0=CENTRE[1],
+        level_masks=OTHER_DETECTIONS,
+        **options,
+    )
+    record = release.as_dict()
+    level = record["level"]
+    passes = options.get("passes", 2)
+
+    assert json.loads(json.dumps(record)) == record
+    assert set(record) == RECORD_KEYS | {
+        "first_ellipse",
+        "first_pass_kept_labels",
+    }
+    assert set(level) == LEVEL_KEYS | {
+        "second_pass_leaves_out",
+        "second_pass_adds_labels",
+    }
+    assert record["ellipse"]["q"] == release.ellipse.q
+    assert record["ellipse"]["theta"] == release.ellipse.theta
+    assert record["first_ellipse"] == {
+        "q": release.first_ellipse.q,
+        "theta": release.first_ellipse.theta,
+    }
+    assert record["first_pass_kept_labels"] == list(release.first_kept)
+    assert level["second_pass_adds_labels"] == list(release.second_level_adds)
+    assert level["first_pass_leaves_out"] == OTHER_DETECTIONS
+    assert record["ellipse"]["from"] == (
+        "the target segment"
+        if passes == 1
+        else "the target segment and its released siblings"
+    )
+    assert level["second_pass_leaves_out"] == (
+        None if passes == 1 else "the segments that the first pass kept"
+    )
+
+
+@pytest.mark.parametrize("sky", [False, True])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"passes": 1},
+        {"passes": 2},
+        {"passes": 2, "level_masks": EVERY_OTHER_SEGMENT},
+        {"passes": 2, "keep_first_ellipse": True},
+    ],
+)
+def test_the_level_mask_and_the_sky_plane_rebuild_the_kept_segments(
+    scene, options, sky
+) -> None:
+    detection = scene["detection"]
+    labels = detection.labels
+    shape = labels.shape
+    far_sky = (
+        _far_sky(lambda ellipse: complete_radius(shape, ellipse), (0.05, 2e-4, -1e-4))
+        if sky
+        else None
+    )
+    release = release_segments(
+        detection,
+        scene["label"],
+        scene["image"],
+        x0=CENTRE[0],
+        y0=CENTRE[1],
+        far_sky=far_sky,
+        **{"level_masks": OTHER_DETECTIONS, **options},
+    )
+    others = np.unique(labels[(labels > 0) & (labels != scene["label"])])
+
+    level = light_level(
+        detection.smoothed,
+        release.ellipse,
+        release.level_mask,
+        sky=release.sky_plane,
+        sky_radius=release.sky_radius,
+    )
+    holds, footprint = segments_above_level(
+        detection.smoothed,
+        labels,
+        others,
+        level=level,
+        excess=release.excess,
+        n_pixels=release.n_pixels,
+    )
+
+    assert tuple(int(number) for number in others[holds]) == release.kept
+    assert tuple(int(number) for number in others[~holds]) == release.released
+    assert np.array_equal(footprint, release.footprint)
+    assert (release.sky_plane is not None) == sky == (release.sky_radius is not None)
+    assert not release.level_mask.flags.writeable
+    assert np.all(release.level_mask[detection.excluded])
+    assert 0 < len(release.kept) < len(others)
+
+
+def test_the_target_segment_records_its_first_pass(scene) -> None:
+    detection, image = scene["detection"], scene["image"]
+    labels = detection.labels
+    calls = {"x0": CENTRE[0], "y0": CENTRE[1]}
+    first = release_segments(detection, scene["label"], image, passes=1, **calls)
+    second = release_segments(detection, scene["label"], image, passes=2, **calls)
+    other = release_segments(
+        detection,
+        scene["label"],
+        image,
+        passes=2,
+        level_masks=OTHER_DETECTIONS,
+        **calls,
+    )
+
+    assert first.first_ellipse is first.ellipse
+    assert first.first_kept == first.kept
+    assert second.first_ellipse == first.ellipse
+    assert second.first_kept == first.kept
+    assert second.second_level is None
+    assert np.array_equal(
+        second.level_mask, np.isin(labels, first.kept) | detection.excluded
+    )
+    # Every other segment was left out of the level of the first pass already;
+    # with the other detections alone, the kept sibling joins the masks.
+    assert second.second_level_adds == ()
+    assert other.second_level_adds == tuple(
+        number for number in other.first_kept if number in other.siblings
+    )
+    assert len(other.second_level_adds) == 1
+
+
+# --- The second pass that keeps the first ellipse ------------------------------------
+
+KEPT_OUT_SHAPE = (201, 201)
+KEPT_OUT_CENTRE = (100.0, 99.5)
+BRIGHT, FAINT, OTHER = 2, 3, 4
+
+
+def _kept_out_scene(bright=True, faint=28.0):
+    """Return a noise-free galaxy with a bright and a faint compact source.
+
+    The galaxy is exponential, 15 at R_e = 20 px, with an axis ratio of 0.5
+    and a position angle of 0.5 rad about KEPT_OUT_CENTRE; its detection holds
+    the pixels within 60 px along its major axis. Two Gaussians of 1.5 px, cut
+    at 5 px, lie in it 8 px from the centre along the major axis, on either
+    side: with ``bright``, one of peak 2000, label BRIGHT, and one of peak
+    ``faint``, label FAINT. Each is a segment of radius 5.5 px, a sibling of
+    the target segment, label 1, which holds the rest of the detection. A
+    Gaussian of 2 px and peak 100 far from the galaxy is another detection,
+    label OTHER. The detection is built by hand, its smoothed image the scene
+    itself, its excess 5 and its fewest connected pixels 20.
+    """
+    x0, y0 = KEPT_OUT_CENTRE
+    radius, _ = Ellipse(x0=x0, y0=y0, q=0.5, theta=0.5).coordinates(KEPT_OUT_SHAPE)
+    image = 15.0 * np.exp(-gammaincinv(2.0, 0.5) * (radius / 20.0 - 1.0))
+    rows, columns = np.indices(KEPT_OUT_SHAPE)
+    labels = np.where(radius <= 60.0, 1, 0).astype(np.int32)
+    parents = labels.copy()
+    sources = [(FAINT, -8.0, faint)]
+
+    if bright:
+        sources.append((BRIGHT, 8.0, 2000.0))
+
+    for number, along, peak in sources:
+        distance = np.hypot(
+            columns - (x0 + along * math.cos(0.5)), rows - (y0 + along * math.sin(0.5))
+        )
+        image = image + np.where(
+            distance <= 5.0, peak * np.exp(-0.5 * (distance / 1.5) ** 2), 0.0
+        )
+        labels[distance <= 5.5] = number
+
+    distance = np.hypot(columns - 30.0, rows - 170.0)
+    image = image + np.where(
+        distance <= 6.0, 100.0 * np.exp(-0.5 * (distance / 2.0) ** 2), 0.0
+    )
+    labels[distance <= 6.5] = OTHER
+    parents[distance <= 6.5] = 2
+
+    return {
+        "image": image,
+        "detection": _detection_with_parents(image, labels, parents, 5.0),
+    }
+
+
+def test_without_the_bright_sibling_in_its_level_the_second_pass_keeps_a_faint_source():
+    # Each compact source covers up to about a third of the short annuli it
+    # crosses, the same annuli for both. The bright one, a sibling that the
+    # first pass keeps, enters the medians of that pass and lifts the level
+    # about the faint one, which keeps 17 connected pixels above it and is
+    # released. The second pass keeps the first ellipse and leaves the kept
+    # segments out of its level: there the faint one keeps 25, and it is kept.
+    scene = _kept_out_scene()
+    detection, image = scene["detection"], scene["image"]
+    labels = detection.labels
+    excess, n_pixels = detection.threshold, detection.settings["n_pixels"]
+    x0, y0 = KEPT_OUT_CENTRE
+    calls = {"x0": x0, "y0": y0, "level_masks": OTHER_DETECTIONS}
+    one = release_segments(detection, 1, image, passes=1, **calls)
+    two = release_segments(
+        detection, 1, image, passes=2, keep_first_ellipse=True, **calls
+    )
+    alone = _kept_out_scene(bright=False)
+    unlifted = release_segments(
+        alone["detection"], 1, alone["image"], passes=1, **calls
+    )
+
+    assert one.siblings == (BRIGHT, FAINT)
+    assert (one.kept, one.released) == ((BRIGHT, OTHER), (FAINT,))
+    assert (two.kept, two.released) == ((BRIGHT, FAINT, OTHER), ())
+    # Without the bright source, the first pass keeps the faint one.
+    assert unlifted.kept == (FAINT, OTHER)
+    assert (two.first_kept, two.first_released) == (one.kept, one.released)
+    assert two.changed
+    assert two.ellipse is two.first_ellipse
+    assert two.ellipse == one.ellipse
+    assert two.ellipse == ellipse_of_segment(image, labels == 1, x0=x0, y0=y0)
+    assert two.second_level_adds == (BRIGHT,)
+
+    # The level of the second pass, computed here: the median of the smoothed
+    # image over each annulus without the other detection, which the first
+    # pass left out, and the segments that the first pass kept.
+    left_out = np.isin(labels, (BRIGHT, OTHER))
+    radius, _ = two.ellipse.coordinates(labels.shape)
+    annulus = np.floor(radius).astype(int)
+    level = np.full(labels.shape, np.nan)
+
+    for number in np.unique(annulus[~left_out]):
+        members = annulus == number
+        level[members] = np.median(detection.smoothed[members & ~left_out])
+
+    read = np.isfinite(level)
+    faint = labels == FAINT
+    above = faint & (detection.smoothed - level > excess)
+
+    assert np.array_equal(two.level_mask, left_out)
+    assert np.all(read[faint])
+    np.testing.assert_array_equal(
+        light_level(detection.smoothed, two.ellipse, two.level_mask)[read],
+        level[read],
+    )
+    assert np.count_nonzero(above) >= n_pixels
+    assert np.array_equal(two.footprint & faint, above)
+
+    # The bright sibling lifts the level of the first pass about the faint
+    # source, above which too few of its pixels remain.
+    lifted = light_level(detection.smoothed, one.ellipse, one.level_mask)
+
+    assert np.all(lifted[faint] >= level[faint])
+    assert np.any(lifted[faint] > level[faint])
+    assert np.count_nonzero(faint & (detection.smoothed - lifted > excess)) < n_pixels
+    assert not np.any(one.footprint & faint)
+
+
+@pytest.fixture(scope="module")
+def isolated():
+    """The galaxy of ``scene`` without its neighbour on the envelope.
+
+    The first pass, with the level without the other detections, keeps the
+    two sources far from the galaxy and no segment of its own detection.
+    """
+    shape = (SIDE, SIDE)
+    radius, _ = Ellipse(x0=CENTRE[0], y0=CENTRE[1], q=0.67, theta=0.5).coordinates(
+        shape
+    )
+    image = 15.0 * np.exp(-gammaincinv(8.0, 0.5) * ((radius / 40.0) ** 0.25 - 1.0))
+
+    for x, y in FAR:
+        image = image + _blob(shape, x, y, 100.0, 2.0)
+
+    image = image + np.random.default_rng(5).normal(0.0, 1.0, shape)
+    detection = detect(image)
+    selection = select_target_segment(
+        detection.labels, CENTRE, parents=detection.parents, flux=detection.smoothed
+    )
+
+    return {"image": image, "detection": detection, "label": selection.label}
+
+
+@pytest.mark.parametrize("sky", [False, True])
+@pytest.mark.parametrize(
+    ("case", "level_masks"),
+    [("isolated", OTHER_DETECTIONS), ("scene", EVERY_OTHER_SEGMENT)],
+)
+def test_the_kept_out_second_pass_repeats_a_first_pass_that_keeps_no_sibling(
+    request, case, level_masks, sky
+) -> None:
+    # The first pass keeps only other detections, which its level left out,
+    # or, with every other segment left out of its level, any segment: the
+    # level of the second pass leaves out the same pixels about the same
+    # ellipse, with the same far sky, measured once, and the second pass
+    # repeats the first exactly.
+    data = request.getfixturevalue(case)
+    detection = data["detection"]
+    shape = detection.labels.shape
+    plane = _far_sky(
+        lambda ellipse: complete_radius(shape, ellipse), (0.05, 2e-4, -1e-4)
+    )
+    measured = []
+
+    def far_sky(ellipse):
+        measured.append(ellipse)
+
+        return plane(ellipse)
+
+    calls = {
+        "x0": CENTRE[0],
+        "y0": CENTRE[1],
+        "level_masks": level_masks,
+        "far_sky": far_sky if sky else None,
+    }
+    one = release_segments(detection, data["label"], data["image"], passes=1, **calls)
+    two = release_segments(
+        detection,
+        data["label"],
+        data["image"],
+        passes=2,
+        keep_first_ellipse=True,
+        **calls,
+    )
+    kept_siblings = set(one.kept) & set(one.siblings)
+
+    if level_masks == OTHER_DETECTIONS:
+        assert one.siblings and not kept_siblings
+        assert one.kept
+    else:
+        # The neighbour on the envelope, a sibling, is kept.
+        assert kept_siblings
+
+    for name in (
+        "kept",
+        "released",
+        "first_released",
+        "siblings",
+        "ellipse",
+        "first_ellipse",
+        "sky_radius",
+        "sky_plane",
+    ):
+        assert getattr(two, name) == getattr(one, name), name
+
+    assert two.ellipse is two.first_ellipse
+    assert np.array_equal(two.footprint, one.footprint)
+    assert np.array_equal(two.level_mask, one.level_mask)
+    assert two.second_level_adds == () and not two.changed
+    assert measured == ([one.ellipse, one.ellipse] if sky else [])
+
+    # Its record differs only where it states the second pass.
+    first, second = one.as_dict(), two.as_dict()
+
+    assert (first.pop("passes"), second.pop("passes")) == (1, 2)
+    assert first["ellipse"].pop("from") == "the target segment"
+    assert second["ellipse"].pop("from") == "the target segment, kept in both passes"
+    assert first["level"].pop("second_pass_leaves_out") is None
+    assert second["level"].pop("second_pass_leaves_out") == FIRST_PASS_MASKS_AND_KEPT
+    assert second == first
+
+
+def test_the_record_says_which_second_pass_was_made(scene) -> None:
+    detection, image = scene["detection"], scene["image"]
+    labels = detection.labels
+    calls = {
+        "x0": CENTRE[0],
+        "y0": CENTRE[1],
+        "passes": 2,
+        "level_masks": OTHER_DETECTIONS,
+    }
+    measured = release_segments(detection, scene["label"], image, **calls)
+    kept = release_segments(
+        detection, scene["label"], image, keep_first_ellipse=True, **calls
+    )
+    parent = detection.parents[labels == scene["label"]][0]
+    first_masks = ((labels > 0) & (detection.parents != parent)) | detection.excluded
+
+    for release in (measured, kept):
+        record = release.as_dict()
+
+        assert json.loads(json.dumps(record)) == record
+        assert set(record) == RECORD_KEYS | {
+            "first_ellipse",
+            "first_pass_kept_labels",
+        }
+        assert set(record["level"]) == LEVEL_KEYS | {
+            "second_pass_leaves_out",
+            "second_pass_adds_labels",
+        }
+        assert record["passes"] == 2
+
+    # The second ellipse of the target segment is measured again with its
+    # released siblings, unless the first is kept.
+    assert kept.first_kept == measured.first_kept
+    assert kept.ellipse is kept.first_ellipse
+    assert measured.ellipse != measured.first_ellipse
+    assert np.array_equal(
+        kept.level_mask, first_masks | np.isin(labels, kept.first_kept)
+    )
+    assert (kept.kept_first_ellipse, kept.second_level) == (
+        True,
+        FIRST_PASS_MASKS_AND_KEPT,
+    )
+    assert (measured.kept_first_ellipse, measured.second_level) == (False, None)
+
+    record, other = kept.as_dict(), measured.as_dict()
+    kept_siblings = [number for number in kept.first_kept if number in kept.siblings]
+
+    assert record["ellipse"]["from"] == "the target segment, kept in both passes"
+    assert other["ellipse"]["from"] == "the target segment and its released siblings"
+    assert record["level"]["second_pass_leaves_out"] == FIRST_PASS_MASKS_AND_KEPT
+    assert other["level"]["second_pass_leaves_out"] == (
+        "the segments that the first pass kept"
+    )
+    assert record["level"]["second_pass_adds_labels"] == kept_siblings
+    assert len(kept_siblings) == 1
+
+
+def test_a_lone_target_with_the_first_ellipse_kept_makes_no_pass() -> None:
+    shape = (121, 121)
+    image = _blob(shape, 60.2, 59.8, 50.0, 4.0)
+    image = image + np.random.default_rng(2).normal(0.0, 1.0, shape)
+    detection = detect(image)
+    label = int(detection.labels[60, 60])
+
+    release = release_segments(
+        detection, label, image, x0=60.2, y0=59.8, keep_first_ellipse=True
+    )
+    record = release.as_dict()
+
+    assert release.kept == () and release.released == ()
+    assert release.first_ellipse is release.ellipse
+    assert release.level_mask is None and release.sky_plane is None
+    assert release.kept_first_ellipse is True
+    assert record["level"]["second_pass_leaves_out"] == FIRST_PASS_MASKS_AND_KEPT
+    assert json.loads(json.dumps(record)) == record
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"passes": 1}, "so it needs 2 passes"),
+        ({"keep_first_ellipse": 1}, "keep_first_ellipse must be True or False"),
+        ({"keep_first_ellipse": "yes"}, "keep_first_ellipse must be True or False"),
+    ],
+)
+def test_the_first_ellipse_is_kept_only_where_the_release_can_keep_it(
+    scene, options, message
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        release_segments(
+            scene["detection"],
+            scene["label"],
+            scene["image"],
+            x0=CENTRE[0],
+            y0=CENTRE[1],
+            **{"keep_first_ellipse": True, **options},
+        )
+
+
+@pytest.mark.parametrize("options", [{"passes": 1}, {"passes": 2}])
+def test_the_first_ellipse_kept_off_changes_nothing(scene, options) -> None:
+    detection, image = scene["detection"], scene["image"]
+    calls = {
+        "x0": CENTRE[0],
+        "y0": CENTRE[1],
+        "level_masks": OTHER_DETECTIONS,
+        **options,
+    }
+    plain = release_segments(detection, scene["label"], image, **calls)
+    explicit = release_segments(
+        detection, scene["label"], image, keep_first_ellipse=False, **calls
+    )
+
+    for name in (
+        "kept",
+        "released",
+        "first_released",
+        "ellipse",
+        "first_ellipse",
+        "first_kept",
+        "sky_radius",
+        "sky_plane",
+        "second_level",
+        "second_level_adds",
+        "kept_first_ellipse",
+    ):
+        assert getattr(explicit, name) == getattr(plain, name), name
+
+    assert plain.kept_first_ellipse is False
+    assert np.array_equal(explicit.footprint, plain.footprint)
+    assert np.array_equal(explicit.level_mask, plain.level_mask)
+    assert explicit.as_dict() == plain.as_dict()

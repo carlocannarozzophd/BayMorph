@@ -3,13 +3,16 @@
 These tests check the pieces of the rule against answers they build: the
 ellipse of the annuli, the completeness of an annulus against an unbounded
 grid and against areas without data, the profile of a known radial function,
-the reference plane and its checks, among them the comparison of its halves
-without the angular sectors whose halves are lopsided, the non-increasing fit
-and the radius it reads.
+its scatter and the floor of the pixels of its sectors, the reference plane
+and its checks, among them the comparison of its halves without the angular
+sectors whose halves are lopsided and the floor of its own sectors, the
+non-increasing fit, the errors that weigh it under the median weight and
+under the calibrated pixel error, and the radius it reads.
 """
 
 from __future__ import annotations
 
+import json
 import math
 
 import numpy as np
@@ -18,16 +21,25 @@ from scipy.special import gammaincinv
 
 from baymorph.preparation.profile import (
     BIN_GROWTH,
+    CALIBRATED_ERROR,
+    CALIBRATED_SECTOR_PIXELS,
+    CALIBRATION_ANNULI,
     COMPLETE_FRACTION,
+    FAR_SKY_SECTOR_PIXELS,
     LINEAR_BINS_UNTIL,
+    MEDIAN_WEIGHT,
     MINIMUM_REFERENCE_PIXELS,
+    MINIMUM_SECTOR_PIXELS,
     SECTOR_HALF_SHARE,
+    WEIGHT_RULES,
     Ellipse,
     Profile,
+    _clipped,
     annulus_edges,
     complete_radius,
     ellipse_of_segment,
     elliptical_profile,
+    fit_errors,
     grown,
     monotone_fit,
     monotone_radius,
@@ -207,6 +219,80 @@ def test_the_error_of_an_annulus_follows_its_scatter() -> None:
     assert np.median(np.concatenate(errors)) == pytest.approx(1.0, rel=0.1)
 
 
+def test_a_sector_of_the_profile_counts_from_its_declared_floor() -> None:
+    # Each of the eight sectors of one annulus keeps 5 pixels, at the level
+    # of its number: with a floor of 3 they all enter its error, with the
+    # floor of the calibrated rule none does.
+    ellipse = Ellipse(x0=60.0, y0=60.0, q=1.0, theta=0.0)
+    shape = (121, 121)
+    radius, angle = ellipse.coordinates(shape)
+    sector = np.minimum(((angle + math.pi) / (2.0 * math.pi) * 8).astype(int), 7)
+    image = sector.astype(float)
+    masked = np.ones(shape, bool)
+
+    for number in range(8):
+        chosen = np.flatnonzero(
+            ((radius >= 30.0) & (radius < 31.0) & (sector == number)).ravel()
+        )[:5]
+        masked[np.unravel_index(chosen, shape)] = False
+
+    default = elliptical_profile(image, masked, ellipse)
+    three = elliptical_profile(image, masked, ellipse, sector_pixels=3)
+    ten = elliptical_profile(
+        image, masked, ellipse, sector_pixels=CALIBRATED_SECTOR_PIXELS
+    )
+
+    assert default.complete[30] and default.used[30] == 40
+    # The sector means are 0, 1, ..., 7.
+    assert three.error[30] == pytest.approx(
+        np.std(np.arange(8.0), ddof=1) / math.sqrt(8.0)
+    )
+    assert np.isnan(ten.error[30])
+    assert np.array_equal(default.error, three.error, equal_nan=True)
+    assert default.sector_pixels == MINIMUM_SECTOR_PIXELS == 3
+    assert (three.sector_pixels, ten.sector_pixels) == (3, CALIBRATED_SECTOR_PIXELS)
+
+    for key in ("value", "scatter"):
+        assert np.array_equal(getattr(three, key), getattr(ten, key), equal_nan=True)
+
+    for key in ("used", "in_image", "unbounded", "complete"):
+        assert np.array_equal(getattr(three, key), getattr(ten, key))
+
+    for floor in (0, -3, True, 2.5, 3.0):
+        with pytest.raises(ValueError, match="positive integer"):
+            elliptical_profile(image, masked, ellipse, sector_pixels=floor)
+
+
+def test_the_scatter_of_an_annulus_is_that_of_its_clipped_pixels() -> None:
+    ellipse = Ellipse(x0=80.3, y0=79.6, q=0.7, theta=0.4)
+    shape = (161, 161)
+    rng = np.random.default_rng(9)
+    image = rng.normal(0.0, 1.0, shape)
+    # Outliers for the clipping to remove.
+    image[rng.random(shape) < 0.01] += 40.0
+    masked = np.zeros(shape, bool)
+    masked[100:120, 20:60] = True
+
+    profile = elliptical_profile(image, masked, ellipse)
+    radius, _ = ellipse.coordinates(shape)
+    edges = np.append(profile.inner, profile.outer[-1])
+    index = np.searchsorted(edges, radius, side="right") - 1
+    counted = np.flatnonzero(profile.complete & (profile.used > 0))
+    clipped = 0
+
+    for number in counted:
+        pixels = image[(index == number) & ~masked]
+        keep = _clipped(pixels)
+        clipped += int(np.count_nonzero(~keep))
+
+        assert profile.used[number] == np.count_nonzero(keep)
+        assert profile.scatter[number] == np.std(pixels[keep])
+
+    assert clipped > 0
+    assert np.any(profile.used == 0)
+    assert np.all(np.isnan(profile.scatter[profile.used == 0]))
+
+
 # --- The reference sky -----------------------------------------------------------
 
 
@@ -305,6 +391,61 @@ def test_a_reference_sky_needs_enough_pixels() -> None:
         )
 
 
+def test_the_far_sky_keeps_its_floor_of_three_pixels_per_sector() -> None:
+    # The even sectors keep every pixel beyond the radius, more than the
+    # reference sky needs; the odd ones keep 3, 6, 8 and 9 pixels at 0.9,
+    # split between the inner half (101-115 pixels) and the outer half
+    # (beyond 250). Uniform noise leaves every pixel inside the clipping.
+    assert FAR_SKY_SECTOR_PIXELS == 3
+
+    ellipse = Ellipse(x0=200.0, y0=200.0, q=1.0, theta=0.0)
+    shape = (401, 401)
+    radius, angle = ellipse.coordinates(shape)
+    sector = np.minimum(((angle + math.pi) / (2.0 * math.pi) * 8).astype(int), 7)
+    image = np.random.default_rng(8).uniform(-1.0, 1.0, shape)
+    masked = np.zeros(shape, bool)
+
+    for number, (inner, outer) in {1: (3, 0), 3: (3, 3), 5: (4, 4), 7: (4, 5)}.items():
+        part = sector == number
+        masked |= part
+        near = np.flatnonzero((part & (radius >= 101.0) & (radius < 115.0)).ravel())
+        far = np.flatnonzero((part & (radius >= 250.0)).ravel())
+        chosen = np.unravel_index(np.concatenate([near[:inner], far[:outer]]), shape)
+        masked[chosen] = False
+        image[chosen] = 0.9
+
+    every = reference_sky(image, masked, ellipse, radius=100.0)
+    balanced = reference_sky(
+        image, masked, ellipse, radius=100.0, half_share=SECTOR_HALF_SHARE
+    )
+    rows, columns = np.nonzero((radius >= 100.0) & ~masked)
+    held = sector[rows, columns]
+    counts = np.bincount(held, minlength=8)
+
+    assert counts[[1, 3, 5, 7]].tolist() == [3, 6, 8, 9]
+    assert counts[[0, 2, 4, 6]].sum() >= MINIMUM_REFERENCE_PIXELS
+    # Nothing is clipped, so the error comes from the means of all eight.
+    assert every.pixels == rows.size
+    level, gradient_x, gradient_y = every.plane
+    residual = (
+        image[rows, columns]
+        - level
+        - gradient_x * (columns - ellipse.x0)
+        - gradient_y * (rows - ellipse.y0)
+    )
+    means = np.bincount(held, weights=residual, minlength=8) / counts
+    large = means[[0, 2, 4, 6]]
+
+    assert every.error == pytest.approx(
+        np.std(means, ddof=1) / math.sqrt(8.0), rel=1e-9
+    )
+    assert every.error > 10.0 * np.std(large, ddof=1) / 2.0
+    # Every sector with 3 pixels in each half enters the comparison, the one
+    # with all its 3 pixels in the inner half does not.
+    assert every.compared_sectors == balanced.compared_sectors == 7
+    assert balanced.error == every.error
+
+
 # --- The radius ------------------------------------------------------------------
 
 
@@ -374,6 +515,393 @@ def test_incomplete_annuli_never_enter_the_rules() -> None:
 
     assert monotone_radius(profile, values, 0.3) == 20.0
     assert np.isnan(monotone_fit(profile, values)[-1])
+
+
+# --- The weights of the fit ------------------------------------------------------
+
+
+def _known(errors, used, values=None, *, scatter=None) -> Profile:
+    """Return complete annuli 10 pixels wide with given errors and pixels."""
+    count = len(errors)
+    edges = np.arange(count + 1, dtype=float) * 10.0
+    pixels = np.asarray(used, dtype=np.int64)
+
+    return Profile(
+        inner=edges[:-1],
+        outer=edges[1:],
+        value=np.linspace(3.0, 0.1, count) if values is None else np.asarray(values),
+        error=np.asarray(errors, dtype=float),
+        used=pixels,
+        in_image=pixels,
+        unbounded=pixels,
+        complete=np.ones(count, dtype=bool),
+        scatter=None if scatter is None else np.asarray(scatter, dtype=float),
+        sector_pixels=CALIBRATED_SECTOR_PIXELS,
+    )
+
+
+def test_the_calibrated_rule_weighs_known_errors_by_their_inverse_square() -> None:
+    # The annuli with a sector error hold 1.5 per pixel, their error times
+    # the square root of their pixels (powers of 4, so exactly); the four
+    # without one, where the profile rises, take 1.5 / sqrt(n).
+    used = np.array([4, 16, 9, 64, 256, 25, 1024, 4096, 3, 16, 64, 50, 256, 4])
+    sigma = 1.5 / np.sqrt(used)
+    errors = sigma.copy()
+    errors[[2, 5, 8, 11]] = [np.nan, 0.0, -0.2, np.inf]
+    values = np.array(
+        [3.0, 2.0, 2.4, 1.5, 1.1, 1.3, 0.9, 0.5, 0.7, 0.4, 0.3, 0.35, 0.2, 0.1]
+    )
+    profile = _known(errors, used, values)
+
+    taken, record = fit_errors(profile, values, weights=CALIBRATED_ERROR)
+    fitted = monotone_fit(profile, values, weights=CALIBRATED_ERROR)
+    expected = nonincreasing_fit(values, 1.0 / sigma**2)
+
+    assert np.array_equal(taken, sigma)
+    assert np.array_equal(fitted, expected)
+    assert not np.array_equal(fitted, monotone_fit(profile, values))
+    assert (
+        monotone_radius(profile, values, 0.6, weights=CALIBRATED_ERROR)
+        == profile.inner[np.flatnonzero(expected < 0.6)[0]]
+    )
+    assert record == {
+        "rule": CALIBRATED_ERROR,
+        "annuli": 14,
+        "with_sector_error": 10,
+        "calibration_annuli": CALIBRATION_ANNULI,
+        "calibrated": 4,
+        "raised_to_calibrated": 0,
+        "white_noise": 0,
+        "white_noise_median": 0,
+        "equal_weights": False,
+        "sector_pixels": CALIBRATED_SECTOR_PIXELS,
+    }
+    assert json.loads(json.dumps(record)) == record
+
+
+def test_the_calibration_is_local_in_radius() -> None:
+    # Two blocks of twelve annuli hold 1 and 4 per pixel. An annulus without
+    # a sector error deep in a block is calibrated on its own block; the one
+    # at the boundary on five annuli of each, whose median is 2.5. A median
+    # over all the annuli would give each of them 1.
+    per_pixel = np.repeat([1.0, 4.0], 12)
+    used = np.full(24, 64)
+    errors = per_pixel / 8.0
+    errors[[5, 12, 18]] = np.nan
+    profile = _known(errors, used)
+
+    taken, record = fit_errors(profile, profile.value, weights=CALIBRATED_ERROR)
+
+    assert (taken[5], taken[12], taken[18]) == (1.0 / 8.0, 2.5 / 8.0, 4.0 / 8.0)
+    assert np.array_equal(np.delete(taken, [5, 12, 18]), np.delete(errors, [5, 12, 18]))
+    assert (record["calibrated"], record["raised_to_calibrated"]) == (3, 0)
+
+
+def test_the_window_is_nearest_in_radius_not_in_index() -> None:
+    # Fifteen annuli 1 pixel wide, at 1 per pixel, then fifteen 20 pixels
+    # wide, at 4. The first wide annulus, whose middle lies at 25 pixels, is
+    # nearer in radius to the ten narrow annuli 5-14 (10.5-19.5 pixels away)
+    # than to its wide neighbour (20 pixels); in index it would take five
+    # of each, and the median 2.5.
+    edges = np.concatenate([np.arange(16.0), 15.0 + 20.0 * np.arange(1, 16)])
+    errors = np.repeat([1.0, 4.0], 15) / 4.0
+    errors[15] = np.nan
+    profile = _known(errors, np.full(30, 16))
+    profile = Profile(**{**profile.__dict__, "inner": edges[:-1], "outer": edges[1:]})
+
+    taken, _ = fit_errors(profile, profile.value, weights=CALIBRATED_ERROR)
+
+    assert taken[15] == 1.0 / 4.0
+
+
+def test_a_tie_in_radius_goes_to_the_lower_index() -> None:
+    # Annuli 5 and 6 lack a sector error. The tenth annulus nearest to 6
+    # with one is 0 or 12, both six annuli away: 0, the lower index, holds
+    # 100 per pixel and the median of the window 7, 4, 8, 3, 9, 2, 10, 1,
+    # 11, 0 is 7.5; with 12, which holds 0.5, it would be 5.5.
+    per_pixel = np.array(
+        [100.0, 1.0, 2.0, 3.0, 4.0, np.nan, np.nan, 7.0, 8.0, 9.0, 10.0, 11.0, 0.5]
+    )
+    profile = _known(per_pixel / 4.0, np.full(13, 16))
+
+    taken, _ = fit_errors(profile, profile.value, weights=CALIBRATED_ERROR)
+
+    assert taken[6] == 7.5 / 4.0
+
+
+def test_with_fewer_calibrating_annuli_than_the_window_all_of_them_count() -> None:
+    # Five annuli hold 1 to 5 per pixel: every annulus is calibrated on the
+    # median of all five, 3, and the two below it are raised to it.
+    per_pixel = np.array([1.0, np.nan, 2.0, np.nan, 3.0, np.nan, 4.0, np.nan, 5.0, 0.0])
+    used = np.array([16, 9, 64, 25, 4, 49, 256, 2, 1024, 100])
+    errors = per_pixel / np.sqrt(used)
+    profile = _known(errors, used)
+
+    taken, record = fit_errors(profile, profile.value, weights=CALIBRATED_ERROR)
+
+    assert CALIBRATION_ANNULI > 5
+    assert np.array_equal(taken[[1, 3, 5, 7, 9]], 3.0 / np.sqrt(used[[1, 3, 5, 7, 9]]))
+    assert np.array_equal(taken[[0, 2]], 3.0 / np.sqrt(used[[0, 2]]))
+    assert np.array_equal(taken[[4, 6, 8]], errors[[4, 6, 8]])
+    assert (record["with_sector_error"], record["calibrated"]) == (5, 5)
+    assert record["raised_to_calibrated"] == 2
+
+
+def test_only_the_annuli_of_the_fit_calibrate() -> None:
+    # Two annuli of the fit hold 1 per pixel. Outside it, three without a
+    # profile and three incomplete hold 9: either three would carry the
+    # median of five.
+    per_pixel = np.array([1.0, np.nan, 1.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0])
+    values = np.array([3.0, 2.0, 1.0, np.nan, np.nan, np.nan, 0.3, 0.2, 0.1])
+    profile = _known(per_pixel / 4.0, np.full(9, 16), values)
+    complete = profile.complete.copy()
+    complete[6:] = False
+    profile = Profile(**{**profile.__dict__, "complete": complete})
+
+    taken, record = fit_errors(profile, values, weights=CALIBRATED_ERROR)
+
+    assert taken[1] == 1.0 / 4.0
+    assert np.all(np.isnan(taken[3:]))
+    assert (record["annuli"], record["with_sector_error"]) == (3, 2)
+
+
+def test_a_sector_error_below_the_calibrated_error_is_raised_to_it() -> None:
+    # Twelve annuli hold 1 per pixel, except annulus 6, whose few sectors
+    # happen to agree (0.25), and annulus 3 (4), which keeps its own.
+    per_pixel = np.ones(12)
+    per_pixel[6], per_pixel[3] = 0.25, 4.0
+    errors = per_pixel / 8.0
+    profile = _known(errors, np.full(12, 64))
+
+    taken, record = fit_errors(profile, profile.value, weights=CALIBRATED_ERROR)
+    expected = errors.copy()
+    expected[6] = 1.0 / 8.0
+
+    assert np.array_equal(taken, expected)
+    assert (record["raised_to_calibrated"], record["calibrated"]) == (1, 0)
+    # The median weight keeps it.
+    assert np.array_equal(fit_errors(profile, profile.value)[0], errors)
+
+
+def test_an_annulus_at_the_median_per_pixel_keeps_its_sector_error() -> None:
+    # Twelve annuli of 10 pixels hold a sector error of 0.1, so that each lies
+    # at the median of its window per pixel, except annulus 6 (0.05), which
+    # lies below it. Divided back by sqrt(10), that median rounds 0.1 up by
+    # one unit in the last place: compared after the division, every annulus
+    # would count as raised and take that error. Compared per pixel, only
+    # annulus 6 is raised, and the others keep 0.1 exactly.
+    root = math.sqrt(10.0)
+    calibrated = 0.1 * root / root
+    errors = np.full(12, 0.1)
+    errors[6] = 0.05
+    profile = _known(errors, np.full(12, 10))
+
+    assert calibrated == np.nextafter(0.1, 1.0)
+
+    taken, record = fit_errors(profile, profile.value, weights=CALIBRATED_ERROR)
+    expected = errors.copy()
+    expected[6] = calibrated
+
+    assert np.array_equal(taken, expected)
+    assert (record["raised_to_calibrated"], record["calibrated"]) == (1, 0)
+    # The median weight keeps every sector error.
+    assert np.array_equal(fit_errors(profile, profile.value)[0], errors)
+
+
+def test_without_any_sector_error_the_white_noise_error_is_taken() -> None:
+    used = np.array([16, 64, 4, 256, 9, 25])
+    scatter = np.array([2.0, 8.0, 0.0, 32.0, 12.0, np.nan])
+    values = np.array([3.0, 2.0, 2.5, 1.0, 1.2, 0.5])
+    profile = _known(np.full(6, np.nan), used, values, scatter=scatter)
+    # The white-noise errors are 0.5, 1, 0, 2, 4 and NaN: the zero and the
+    # NaN take the median of the others, 1.5.
+    expected = np.array([0.5, 1.0, 1.5, 2.0, 4.0, 1.5])
+
+    taken, record = fit_errors(profile, profile.value, weights=CALIBRATED_ERROR)
+
+    assert np.array_equal(taken, expected)
+    assert np.array_equal(
+        monotone_fit(profile, profile.value, weights=CALIBRATED_ERROR),
+        nonincreasing_fit(profile.value, 1.0 / expected**2),
+    )
+    assert record["with_sector_error"] == record["calibrated"] == 0
+    assert (record["white_noise"], record["white_noise_median"]) == (4, 2)
+    assert record["equal_weights"] is False
+
+    # Without any scatter every annulus weighs the same.
+    flat = Profile(**{**profile.__dict__, "scatter": np.zeros(6)})
+    taken, record = fit_errors(flat, flat.value, weights=CALIBRATED_ERROR)
+
+    assert np.array_equal(taken, np.ones(6))
+    assert record["equal_weights"] is True
+    assert (record["white_noise"], record["white_noise_median"]) == (0, 0)
+
+    # A profile built without its scatter cannot take the white-noise error,
+    # unless no annulus enters the fit.
+    blind = Profile(**{**profile.__dict__, "scatter": None})
+
+    with pytest.raises(ValueError, match="scatter"):
+        fit_errors(blind, blind.value, weights=CALIBRATED_ERROR)
+
+    nowhere = Profile(**{**blind.__dict__, "complete": np.zeros(6, bool)})
+    taken, record = fit_errors(nowhere, nowhere.value, weights=CALIBRATED_ERROR)
+
+    assert np.all(np.isnan(taken))
+    assert (record["annuli"], record["equal_weights"]) == (0, False)
+
+
+def test_the_calibrated_rule_needs_the_pixels_of_each_annulus() -> None:
+    values = [3.0, 2.0, 1.0]
+    profile = _known([0.25, 0.25, 0.25], [16, 0, 16], values)
+
+    with pytest.raises(ValueError, match="pixels each annulus uses"):
+        fit_errors(profile, values, weights=CALIBRATED_ERROR)
+
+    # The median weight never reads them.
+    assert np.array_equal(fit_errors(profile, values)[0], np.full(3, 0.25))
+
+
+def test_the_median_weight_is_the_default_and_unchanged() -> None:
+    rng = np.random.default_rng(12)
+    count = 40
+    values = np.sort(rng.exponential(1.0, count))[::-1] + rng.normal(0.0, 0.2, count)
+    values[14] = np.nan
+    errors = rng.uniform(0.01, 0.3, count)
+    errors[[3, 9, 17]] = np.nan
+    errors[[5, 22]] = 0.0
+    errors[11], errors[30] = -0.1, np.inf
+    profile = _profile(values, errors)
+    complete = profile.complete.copy()
+    complete[35:] = False
+    profile = Profile(**{**profile.__dict__, "complete": complete})
+
+    # The median weight, written out.
+    indices = np.flatnonzero(complete & np.isfinite(values))
+    own = errors[indices]
+    finite = np.isfinite(own) & (own > 0.0)
+    typical = float(np.median(own[finite]))
+    written = np.full(count, np.nan)
+    written[indices] = nonincreasing_fit(
+        values[indices], 1.0 / np.where(finite, own, typical) ** 2
+    )
+
+    assert np.array_equal(monotone_fit(profile, values), written, equal_nan=True)
+    assert np.array_equal(
+        monotone_fit(profile, values, weights=MEDIAN_WEIGHT), written, equal_nan=True
+    )
+
+    for level in (1.0, 0.3, 0.1):
+        assert monotone_radius(profile, values, level) == monotone_radius(
+            profile, values, level, weights=MEDIAN_WEIGHT
+        )
+
+    taken, record = fit_errors(profile, values)
+
+    assert np.array_equal(taken[indices], np.where(finite, own, typical))
+    assert np.all(np.isnan(np.delete(taken, indices)))
+    assert record == {
+        "rule": MEDIAN_WEIGHT,
+        "annuli": int(indices.size),
+        "with_sector_error": int(np.count_nonzero(finite)),
+        "median_weight": int(np.count_nonzero(~finite)),
+        "sector_pixels": MINIMUM_SECTOR_PIXELS,
+    }
+    assert json.loads(json.dumps(record)) == record
+
+    # With no sector error at all, every annulus weighs the same.
+    taken, record = fit_errors(_profile([2.0, 1.0], [np.nan, 0.0]), [2.0, 1.0])
+
+    assert np.array_equal(taken, np.ones(2))
+    assert (record["with_sector_error"], record["median_weight"]) == (0, 2)
+
+
+def _twelve_annuli(perturbed=None, excess=None) -> tuple[Profile, np.ndarray]:
+    """Return twelve complete annuli whose excess falls from 3 to 0.05.
+
+    Each annulus 10 pixels wide uses 5000 pixels with a sector error of 0.02
+    sky scales, except ``perturbed``, left with three pixels, no sector error
+    and the excess ``excess``.
+    """
+    inner = np.arange(12, dtype=float) * 10.0
+    values = np.array(
+        [3.0, 2.2, 1.6, 1.15, 0.8, 0.55, 0.38, 0.26, 0.18, 0.12, 0.08, 0.05]
+    )
+    error = np.full(12, 0.02)
+    used = np.full(12, 5000, dtype=np.int64)
+
+    if perturbed is not None:
+        values[perturbed], error[perturbed], used[perturbed] = excess, np.nan, 3
+
+    profile = Profile(
+        inner=inner,
+        outer=inner + 10.0,
+        value=values.copy(),
+        error=error,
+        used=used,
+        in_image=np.full(12, 6000, dtype=np.int64),
+        unbounded=np.full(12, 6000, dtype=np.int64),
+        complete=np.ones(12, dtype=bool),
+    )
+
+    return profile, values
+
+
+@pytest.mark.parametrize(
+    ("perturbed", "excess", "median_radius", "median_pool", "calibrated_pool"),
+    [
+        (8, 1.5, 90.0, (slice(5, 9), 0.6725), (slice(7, 9), 0.2607)),
+        (5, -0.5, 50.0, (slice(5, 10), 0.088), (slice(5, 7), 0.3795)),
+    ],
+)
+def test_an_annulus_of_three_pixels_moves_the_radius_only_under_the_median_weight(
+    perturbed, excess, median_radius, median_pool, calibrated_pool
+) -> None:
+    # The clean profile crosses 0.3 at 70 pixels. An annulus of three pixels
+    # at 1.5 beyond the crossing, or at -0.5 inside it, weighs as a full
+    # annulus under the median weight and pools with its neighbours until
+    # the crossing moves; its calibrated error, 0.02 sqrt(5000 / 3) = 0.8165,
+    # gives it 1 / 1667 of their weight, and the crossing stays.
+    clean, clean_values = _twelve_annuli()
+    profile, values = _twelve_annuli(perturbed, excess)
+
+    assert monotone_radius(clean, clean_values, 0.3) == 70.0
+    assert monotone_radius(clean, clean_values, 0.3, weights=CALIBRATED_ERROR) == 70.0
+    assert monotone_radius(profile, values, 0.3) == median_radius
+    assert monotone_radius(profile, values, 0.3, weights=CALIBRATED_ERROR) == 70.0
+
+    pooled, level = median_pool
+    assert monotone_fit(profile, values)[pooled] == pytest.approx(level, abs=1e-12)
+    pooled, level = calibrated_pool
+    fitted = monotone_fit(profile, values, weights=CALIBRATED_ERROR)
+    assert fitted[pooled] == pytest.approx(level, abs=1e-4)
+
+    taken, record = fit_errors(profile, values, weights=CALIBRATED_ERROR)
+
+    assert taken[perturbed] == 0.02 * math.sqrt(5000.0) / math.sqrt(3.0)
+    assert taken[perturbed] == pytest.approx(0.8165, abs=1e-4)
+    assert np.array_equal(np.delete(taken, perturbed), np.full(11, 0.02))
+    assert (record["annuli"], record["with_sector_error"]) == (12, 11)
+    assert (record["calibrated"], record["raised_to_calibrated"]) == (1, 0)
+
+
+@pytest.mark.parametrize("rule", ["the mean weight", "", None, 1.0, WEIGHT_RULES])
+def test_an_unknown_weight_rule_is_refused(rule) -> None:
+    values = [1.0, 2.0]
+    profile = _profile(values)
+
+    assert WEIGHT_RULES == (MEDIAN_WEIGHT, CALIBRATED_ERROR)
+
+    with pytest.raises(ValueError, match="rules"):
+        fit_errors(profile, values, weights=rule)
+
+    with pytest.raises(ValueError, match="rules"):
+        monotone_fit(profile, values, weights=rule)
+
+    with pytest.raises(ValueError, match="rules"):
+        monotone_radius(profile, values, 0.3, weights=rule)
+
+    with pytest.raises(ValueError, match="annuli"):
+        fit_errors(profile, [1.0, 2.0, 3.0])
 
 
 # --- Masks ---------------------------------------------------------------------

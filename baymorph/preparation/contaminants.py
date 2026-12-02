@@ -31,7 +31,11 @@ three options to the release:
   image cut, which follow the large-scale field of the sky in the corners;
 - a second pass: the ellipse is measured again on the target segment together
   with the released pieces of its own detection, the level again with only the
-  segments that the first pass kept, and the test is repeated once.
+  segments that the first pass kept, and the test is repeated once; or the
+  second pass keeps the first ellipse, and so its far sky, and its level
+  leaves out the masks of the first pass and the segments that the first pass
+  kept, so that the light of a source kept inside the detection of the target
+  does not lift the level about it.
 
 Every position is in pixels of the arrays the functions receive, ``x`` along
 the columns.
@@ -66,6 +70,12 @@ detections: the pieces of the target's own detection enter its medians."""
 LEVEL_MASKS = (EVERY_OTHER_SEGMENT, OTHER_DETECTIONS)
 """What the light level of the first pass may leave out, besides the excluded
 pixels."""
+
+FIRST_PASS_MASKS_AND_KEPT = "the masks of the first pass and the segments it kept"
+"""The light level of the second pass that keeps the first ellipse leaves out
+the masks of the first pass and the segments that the first pass kept, so that
+the light of a source kept inside the detection of the target does not lift the
+level about it."""
 
 
 # --- The light level -----------------------------------------------------------
@@ -353,6 +363,33 @@ class Release:
         The radius beyond which the light level of the last pass was the
         plane of the far sky; None when the level was the median of the
         annuli everywhere.
+    first_ellipse : Ellipse or None, default=None
+        The annuli of the light level of the first pass; ``ellipse`` itself
+        with one pass.
+    first_kept : tuple of int, default=()
+        The segments that the first pass kept, in increasing order.
+    second_level : str or None, default=None
+        What the light level of the second pass left out:
+        :data:`FIRST_PASS_MASKS_AND_KEPT` when the second pass kept the first
+        ellipse, and None otherwise.
+    second_level_adds : tuple of int, default=()
+        The segments that the light level of the second pass left out and
+        that of the first pass did not, in increasing order.
+    level_mask : ndarray of bool or None, default=None
+        The pixels that the light level of the last pass left out of its
+        medians, the excluded pixels included; None when no pass was made.
+        With ``ellipse``, ``sky_plane`` and ``sky_radius``,
+        :func:`light_level` on the smoothed image of the detection rebuilds
+        that level, and :func:`segments_above_level` the kept segments.
+    sky_plane : tuple of float or None, default=None
+        The plane of the far sky in the light level of the last pass, in the
+        units of the smoothed image, about the centre of ``ellipse``; None
+        when the level was the median of the annuli everywhere.
+    kept_first_ellipse : bool, default=False
+        With two passes, whether the second pass kept the first ellipse, and
+        so its far sky, and left out of its light level the masks of the
+        first pass and the segments that the first pass kept, instead of
+        measuring the ellipse again with the released siblings.
     """
 
     target: int
@@ -367,6 +404,13 @@ class Release:
     n_pixels: int
     level_masks: str = EVERY_OTHER_SEGMENT
     sky_radius: float | None = None
+    first_ellipse: Ellipse | None = None
+    first_kept: tuple[int, ...] = ()
+    second_level: str | None = None
+    second_level_adds: tuple[int, ...] = ()
+    level_mask: NDArray[np.bool_] | None = field(default=None, repr=False)
+    sky_plane: tuple[float, float, float] | None = None
+    kept_first_ellipse: bool = field(default=False, repr=False)
 
     @property
     def changed(self) -> bool:
@@ -386,6 +430,16 @@ class Release:
 
     def as_dict(self) -> dict[str, Any]:
         """Return the release for a record, JSON-serializable."""
+        if self.passes == 1:
+            source = "the target segment"
+            second = None
+        elif self.kept_first_ellipse:
+            source = "the target segment, kept in both passes"
+            second = self.second_level
+        else:
+            source = "the target segment and its released siblings"
+            second = "the segments that the first pass kept"
+
         return {
             "target": self.target,
             "kept": len(self.kept),
@@ -399,12 +453,14 @@ class Release:
             "ellipse": {
                 "q": self.ellipse.q,
                 "theta": self.ellipse.theta,
-                "from": (
-                    "the target segment"
-                    if self.passes == 1
-                    else "the target segment and its released siblings"
-                ),
+                "from": source,
             },
+            "first_ellipse": (
+                None
+                if self.first_ellipse is None
+                else {"q": self.first_ellipse.q, "theta": self.first_ellipse.theta}
+            ),
+            "first_pass_kept_labels": list(self.first_kept),
             "excess": self.excess,
             "n_pixels": self.n_pixels,
             "level": {
@@ -415,6 +471,8 @@ class Release:
                     else "the plane of the far sky"
                 ),
                 "sky_radius": self.sky_radius,
+                "second_pass_leaves_out": second,
+                "second_pass_adds_labels": list(self.second_level_adds),
             },
             "rule": (
                 "a segment holds a source when at least n_pixels of its pixels, "
@@ -434,17 +492,30 @@ def release_segments(
     passes: int = 2,
     level_masks: str = EVERY_OTHER_SEGMENT,
     far_sky: Callable[[Ellipse], ReferenceSky] | None = None,
+    keep_first_ellipse: bool = False,
 ) -> Release:
     """Test every segment but the target against the light of the target.
 
-    The first pass measures the ellipse on the target segment and the light
+    The first pass measures the ellipse of the target segment and the light
     level without the segments that ``level_masks`` names, and tests every
-    other segment. The second pass measures the ellipse on the target segment
-    together with the released segments of its own detection, the light level
-    with only the segments that the first pass kept masked, and tests every
-    other segment again; its result is final. With ``far_sky``, the level of
-    each pass is the plane of the far sky of its ellipse beyond the radius of
-    that far sky, the last complete annulus.
+    other segment. The second pass measures the ellipse and the light level
+    again and tests every other segment again; its result is final. Its
+    ellipse is that of the target segment together with the released segments
+    of its own detection, and its level leaves out only the segments that the
+    first pass kept, besides the excluded pixels.
+
+    With ``keep_first_ellipse``, the second pass instead keeps the first
+    ellipse, and so the far sky of the first pass, and its level leaves out
+    the masks of the first pass and the segments that the first pass kept
+    (:data:`FIRST_PASS_MASKS_AND_KEPT`), so that the light of a source kept
+    inside the detection of the target does not lift the level about it.
+    When the first pass keeps no segment that its level did not already leave
+    out, the second pass repeats it exactly.
+
+    With ``far_sky``, the level of each pass is the plane of the far sky of
+    its ellipse beyond the radius of that far sky, the last complete annulus.
+    A target segment without any other segment makes no pass: its ellipse is
+    the first.
 
     Parameters
     ----------
@@ -472,6 +543,12 @@ def release_segments(
         is unchanged by the smoothing of the detection, up to its edges, so
         the level beyond that radius is the plane less that of the
         detection.
+    keep_first_ellipse : bool, default=False
+        With two passes, whether the second pass keeps the first ellipse and
+        its far sky and leaves out of its level the masks of the first pass
+        and the segments that the first pass kept, instead of measuring the
+        ellipse again on the target segment with its released siblings and
+        leaving out only the kept segments.
 
     Returns
     -------
@@ -482,8 +559,9 @@ def release_segments(
     ------
     ValueError
         If ``passes`` is not 1 or 2, ``level_masks`` is not one of
-        :data:`LEVEL_MASKS`, the target label is not a segment, or the image
-        does not have the shape of the detection.
+        :data:`LEVEL_MASKS`, ``keep_first_ellipse`` is not a bool or is asked
+        with one pass, the target label is not a segment, or the image does
+        not have the shape of the detection.
     """
     if passes not in (1, 2) or isinstance(passes, bool):
         raise ValueError(f"The release makes 1 or 2 passes; got {passes!r}.")
@@ -494,6 +572,20 @@ def release_segments(
             f"got {level_masks!r}."
         )
 
+    if not isinstance(keep_first_ellipse, bool):
+        raise ValueError(
+            f"keep_first_ellipse must be True or False; got {keep_first_ellipse!r}."
+        )
+
+    if keep_first_ellipse and passes != 2:
+        raise ValueError(
+            "keep_first_ellipse keeps the ellipse of the first pass in the second "
+            f"pass, so it needs 2 passes; got passes={passes!r}."
+        )
+
+    # What the level of the second pass leaves out, as the release records it:
+    # fixed when the first ellipse is kept.
+    second_leaves_out = FIRST_PASS_MASKS_AND_KEPT if keep_first_ellipse else None
     data = np.asarray(image, dtype=float)
     labels = detection.labels
 
@@ -511,10 +603,10 @@ def release_segments(
     excess = float(detection.threshold)
     others = np.unique(labels[(labels > 0) & ~target]).astype(np.int64)
     parent = int(detection.parents[target][0])
-    siblings = np.unique(
-        labels[(detection.parents == parent) & (labels > 0) & ~target]
-    ).astype(np.int64)
+    detected = detection.parents == parent
+    siblings = np.unique(labels[detected & (labels > 0) & ~target]).astype(np.int64)
     ellipse = ellipse_of_segment(data, target, x0=x0, y0=y0)
+    first_ellipse = ellipse
 
     if others.size == 0:
         return Release(
@@ -530,6 +622,9 @@ def release_segments(
             n_pixels=n_pixels,
             level_masks=level_masks,
             sky_radius=None,
+            first_ellipse=first_ellipse,
+            second_level=second_leaves_out,
+            kept_first_ellipse=keep_first_ellipse,
         )
 
     if level_masks == EVERY_OTHER_SEGMENT:
@@ -549,13 +644,28 @@ def release_segments(
         excess=excess,
         n_pixels=n_pixels,
     )
+    first_kept = others[holds]
     first_released = others[~holds]
+    adds: tuple[int, ...] = ()
 
     if passes == 2:
-        body = target | np.isin(labels, np.intersect1d(siblings, first_released))
-        ellipse = ellipse_of_segment(data, body, x0=x0, y0=y0)
-        masked = np.isin(labels, others[holds]) | detection.excluded
-        sky, sky_radius = _sky_of(far_sky, ellipse, detection)
+        first_masks = masked
+
+        if keep_first_ellipse:
+            # The ellipse, and so the far sky, stay those of the first pass.
+            leaves_out = first_kept
+            masked = first_masks | np.isin(labels, leaves_out)
+        else:
+            body = target | np.isin(labels, np.intersect1d(siblings, first_released))
+            ellipse = ellipse_of_segment(data, body, x0=x0, y0=y0)
+            leaves_out = first_kept
+            masked = np.isin(labels, first_kept) | detection.excluded
+
+        adds = _left_in(labels, leaves_out, first_masks)
+
+        if not keep_first_ellipse:
+            sky, sky_radius = _sky_of(far_sky, ellipse, detection)
+
         level = light_level(
             detection.smoothed, ellipse, masked, sky=sky, sky_radius=sky_radius
         )
@@ -569,6 +679,7 @@ def release_segments(
         )
 
     footprint.flags.writeable = False
+    masked.flags.writeable = False
 
     return Release(
         target=int(target_label),
@@ -583,7 +694,30 @@ def release_segments(
         n_pixels=n_pixels,
         level_masks=level_masks,
         sky_radius=sky_radius,
+        first_ellipse=first_ellipse,
+        first_kept=tuple(int(number) for number in first_kept),
+        second_level=second_leaves_out,
+        second_level_adds=adds,
+        level_mask=masked,
+        sky_plane=(
+            None if sky is None else (float(sky[0]), float(sky[1]), float(sky[2]))
+        ),
+        kept_first_ellipse=keep_first_ellipse,
     )
+
+
+def _left_in(
+    labels: NDArray[np.integer],
+    numbers: NDArray[np.int64],
+    masked: NDArray[np.bool_],
+) -> tuple[int, ...]:
+    """Return the labels of ``numbers`` whose pixels ``masked`` leaves in."""
+    if numbers.size == 0:
+        return ()
+
+    free = np.unique(labels[~masked & np.isin(labels, numbers)])
+
+    return tuple(int(number) for number in free)
 
 
 def _sky_of(
@@ -624,6 +758,7 @@ def _sky_of(
 __all__ = [
     "CONNECTIVITY",
     "EVERY_OTHER_SEGMENT",
+    "FIRST_PASS_MASKS_AND_KEPT",
     "LEVEL_MASKS",
     "OTHER_DETECTIONS",
     "Release",

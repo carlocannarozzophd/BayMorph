@@ -17,8 +17,12 @@ of the sky scale ``s``. This module measures that light and that radius:
 - the profile is the clipped mean of each annulus less the reference plane,
   in units of the scale of the reference sky;
 - the radius at which the profile falls below a fraction ``f`` is where the
-  non-increasing least-squares fit of the profile, weighted by its errors,
-  crosses ``f``.
+  non-increasing least-squares fit of the profile crosses ``f``; the fit
+  weights each annulus by the inverse square of its error
+  (:func:`fit_errors`): by default its sector error, or the median of the
+  others where it has none; under the calibrated rule, at least the error of
+  a mean of its pixels, with the error per pixel calibrated on the sector
+  errors of the annuli nearest in radius.
 
 Under a large-scale field of the sky, galaxy light left on the reference sky
 at the level of the field is invisible to every check on the reference sky
@@ -32,7 +36,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from numbers import Real
+from numbers import Integral, Real
 from typing import Any
 
 import numpy as np
@@ -64,7 +68,23 @@ SECTORS = 8
 reference sky."""
 
 MINIMUM_SECTOR_PIXELS = 3
-"""Smallest number of pixels of a sector that enters an error."""
+"""Smallest number of pixels of a sector of the profile that enters the error
+of its annulus, by default: the floor of the profile used under the
+median-weight rule (:data:`MEDIAN_WEIGHT`). The calibrated rule is used with
+:data:`CALIBRATED_SECTOR_PIXELS`; the reference sky has its own floor,
+:data:`FAR_SKY_SECTOR_PIXELS`."""
+
+CALIBRATED_SECTOR_PIXELS = 10
+"""Smallest number of pixels of a sector of the profile that enters the error
+of its annulus under the calibrated rule (:data:`CALIBRATED_ERROR`). The
+scatter of the sector means weighs every sector alike, so sectors of a few
+pixels make it noisy. The value is a choice, not derived; it matters little,
+because under that rule every annulus also takes at least its calibrated
+pixel error."""
+
+FAR_SKY_SECTOR_PIXELS = 3
+"""Smallest number of pixels of a sector of the reference sky that enters the
+error of its level and the comparison of its halves."""
 
 MINIMUM_REFERENCE_PIXELS = 10_000
 """Smallest number of pixels of a reference sky."""
@@ -90,6 +110,27 @@ its halves, inner and outer, must hold for the sector to enter the comparison
 of the two halves. A sector whose outer half holds a few pixels against
 thousands in its inner one, as a nearly round ellipse can leave at the edge
 of an image, gives a noisy difference that would weigh as much as any other."""
+
+MEDIAN_WEIGHT = "the median weight"
+"""The rule of the weights of the non-increasing fit by which an annulus
+without a sector error takes the median of the sector errors of the others
+(:func:`fit_errors`); the default of the functions of this module."""
+
+CALIBRATED_ERROR = "the calibrated pixel error"
+"""The rule of the weights of the non-increasing fit by which every annulus
+takes at least the error of a mean of its pixels, with the error per pixel
+calibrated on the sector errors of the annuli nearest in radius
+(:func:`fit_errors`)."""
+
+WEIGHT_RULES = (MEDIAN_WEIGHT, CALIBRATED_ERROR)
+"""The rules of the weights of the non-increasing fit."""
+
+CALIBRATION_ANNULI = 10
+"""Number of annuli with a sector error, the nearest in radius, that calibrate
+the error per pixel of an annulus under :data:`CALIBRATED_ERROR`; all of them
+when fewer have one. The inflation of the variance of a mean by the
+correlation of the noise grows with the width of the annulus, so the
+calibration is local in radius."""
 
 
 # --- The ellipse of the annuli ------------------------------------------------
@@ -260,8 +301,9 @@ class Profile:
         The clipped mean of each annulus less the reference plane, in the
         units of the image; NaN where no pixel is used.
     error : ndarray
-        Its error, from the scatter of the means of the angular sectors; NaN
-        where fewer than four sectors hold pixels.
+        Its error, from the scatter of the means of the angular sectors that
+        hold at least ``sector_pixels`` pixels; NaN where fewer than four
+        sectors do.
     used : ndarray of int
         The pixels each mean uses, after the masks and the clipping.
     in_image, unbounded : ndarray of int
@@ -269,6 +311,12 @@ class Profile:
         unbounded grid.
     complete : ndarray of bool
         The annuli that count: complete, and inside every incomplete one.
+    scatter : ndarray or None, default=None
+        The standard deviation (``ddof=0``) of the pixels each mean uses,
+        after the masks and the clipping, in the units of the image; NaN where
+        no pixel is used. None when the profile was built without it.
+    sector_pixels : int, default=MINIMUM_SECTOR_PIXELS
+        The smallest number of pixels of a sector that entered the errors.
     """
 
     inner: NDArray[np.float64] = field(repr=False)
@@ -279,6 +327,8 @@ class Profile:
     in_image: NDArray[np.int64] = field(repr=False)
     unbounded: NDArray[np.int64] = field(repr=False)
     complete: NDArray[np.bool_] = field(repr=False)
+    scatter: NDArray[np.float64] | None = field(default=None, repr=False)
+    sector_pixels: int = MINIMUM_SECTOR_PIXELS
 
     @property
     def complete_radius(self) -> float:
@@ -295,6 +345,7 @@ def elliptical_profile(
     *,
     plane: tuple[float, float, float] = (0.0, 0.0, 0.0),
     no_data: ArrayLike | None = None,
+    sector_pixels: int = MINIMUM_SECTOR_PIXELS,
 ) -> Profile:
     """Return the profile of an image on complete elliptical annuli.
 
@@ -315,12 +366,33 @@ def elliptical_profile(
         as outside the image when the completeness of an annulus is
         measured, so an annulus that crosses an area without data stops the
         profile as an edge of the image does.
+    sector_pixels : int, default=MINIMUM_SECTOR_PIXELS
+        The smallest number of pixels of a sector that enters the error of an
+        annulus. The calibrated rule of :func:`fit_errors` is used with
+        :data:`CALIBRATED_SECTOR_PIXELS`.
 
     Returns
     -------
     Profile
         The profile out to the last annulus that holds pixels of the image.
+
+    Raises
+    ------
+    ValueError
+        If ``sector_pixels`` is not a positive integer, the mask or the pixels
+        without data do not have the shape of the image, or a pixel left in
+        the means is not finite.
     """
+    if (
+        isinstance(sector_pixels, bool)
+        or not isinstance(sector_pixels, Integral)
+        or sector_pixels < 1
+    ):
+        raise ValueError(
+            "The smallest number of pixels of a sector is a positive integer; "
+            f"got {sector_pixels!r}."
+        )
+
     data = np.asarray(image, dtype=float)
     out = np.asarray(masked, dtype=bool)
 
@@ -351,6 +423,7 @@ def elliptical_profile(
     sectors = _sector(angle[rows, columns])
     value = np.full(count, np.nan)
     error = np.full(count, np.nan)
+    scatter = np.full(count, np.nan)
     used = np.zeros(count, dtype=np.int64)
     order = np.argsort(bins, kind="stable")
     starts = np.searchsorted(bins[order], np.arange(count + 1))
@@ -364,8 +437,9 @@ def elliptical_profile(
         keep = _clipped(values[members])
         kept = values[members][keep]
         value[number] = float(np.mean(kept))
+        scatter[number] = float(np.std(kept))
         used[number] = int(kept.size)
-        error[number] = _sector_error(kept, sectors[members][keep])
+        error[number] = _sector_error(kept, sectors[members][keep], sector_pixels)
 
     return Profile(
         inner=edges[:-1].copy(),
@@ -376,6 +450,8 @@ def elliptical_profile(
         in_image=in_image.astype(np.int64),
         unbounded=unbounded.astype(np.int64),
         complete=complete,
+        scatter=scatter,
+        sector_pixels=int(sector_pixels),
     )
 
 
@@ -504,11 +580,17 @@ def _sector(angle: NDArray[np.float64]) -> NDArray[np.int64]:
     )
 
 
-def _sector_error(values: NDArray[np.float64], sectors: NDArray[np.int64]) -> float:
-    """Return the error of a mean from the scatter of its sector means."""
+def _sector_error(
+    values: NDArray[np.float64], sectors: NDArray[np.int64], minimum: int
+) -> float:
+    """Return the error of a mean from the scatter of its sector means.
+
+    Only the sectors that hold at least ``minimum`` values enter; with fewer
+    than four of them the error is NaN.
+    """
     counts = np.bincount(sectors, minlength=SECTORS)
     sums = np.bincount(sectors, weights=values, minlength=SECTORS)
-    held = counts >= MINIMUM_SECTOR_PIXELS
+    held = counts >= minimum
 
     if np.count_nonzero(held) < 4:
         return math.nan
@@ -534,7 +616,8 @@ class ReferenceSky:
         ellipse, in the units of the image.
     error : float
         The error of the level, from the scatter of the plane-subtracted
-        means of the angular sectors.
+        means of the angular sectors that hold at least
+        :data:`FAR_SKY_SECTOR_PIXELS` pixels.
     scale : float
         The scale of the sky about the plane, corrected for the clipping.
     pixels : int
@@ -634,7 +717,7 @@ def reference_sky(
     half_share : float, default=0.0
         A sector enters the comparison of the inner and outer halves only
         when each of its halves holds at least this share of its pixels, and
-        at least :data:`MINIMUM_SECTOR_PIXELS`; the cutout stage uses
+        at least :data:`FAR_SKY_SECTOR_PIXELS`; the cutout stage uses
         :data:`SECTOR_HALF_SHARE`. With 0 every sector with enough pixels
         enters, as in version 1 of the stage.
 
@@ -703,7 +786,7 @@ def reference_sky(
         inner_part = kept[(sectors == sector) & ~outer]
         outer_part = kept[(sectors == sector) & outer]
         smallest = max(
-            float(MINIMUM_SECTOR_PIXELS),
+            float(FAR_SKY_SECTOR_PIXELS),
             float(half_share) * (inner_part.size + outer_part.size),
         )
 
@@ -721,7 +804,7 @@ def reference_sky(
     return ReferenceSky(
         radius=float(radius),
         plane=(float(coefficients[0]), float(coefficients[1]), float(coefficients[2])),
-        error=_sector_error(kept, sectors),
+        error=_sector_error(kept, sectors, FAR_SKY_SECTOR_PIXELS),
         scale=float(truncated_gaussian_sigma(kept, threshold, center=0.0)),
         pixels=int(kept.size),
         inner_minus_outer=difference,
@@ -733,12 +816,35 @@ def reference_sky(
 # --- The radius at which the sky begins --------------------------------------
 
 
-def monotone_fit(profile: Profile, excess: ArrayLike) -> NDArray[np.float64]:
-    """Return the non-increasing fit of a profile on its complete annuli.
+def fit_errors(
+    profile: Profile, excess: ArrayLike, *, weights: str = MEDIAN_WEIGHT
+) -> tuple[NDArray[np.float64], dict[str, Any]]:
+    """Return the error each annulus takes in the non-increasing fit.
 
-    The fit is the weighted least-squares non-increasing sequence through the
-    complete annuli with a finite profile, with weights from their errors;
-    an annulus without a finite error takes the median weight.
+    The annuli that enter the fit are the complete annuli with a finite
+    profile; each weighs the inverse square of its error, which follows one of
+    the rules of :data:`WEIGHT_RULES`:
+
+    - :data:`MEDIAN_WEIGHT`, the default: an annulus keeps its sector error
+      when it is finite and positive; otherwise it takes the median of those
+      errors, or 1 when no annulus has one.
+    - :data:`CALIBRATED_ERROR`: the error per pixel is calibrated, for each
+      annulus ``k``, on the :data:`CALIBRATION_ANNULI` annuli with a finite
+      and positive sector error nearest to it in radius, all of them when
+      fewer have one, ties going to the lower index. Its calibrated error is
+      ``c_k = median_j(e_j sqrt(n_j)) / sqrt(n_k)``, where ``e_j`` is the
+      sector error, ``n_j`` the pixels the mean uses and the radius of an
+      annulus the middle of its edges. An annulus with a sector error takes
+      the larger of the two: from four independent Gaussian sector means, a
+      sector error falls below half the true error with probability 0.139
+      (the chi-squared distribution with three degrees of freedom). The two
+      are compared per pixel, ``e_k sqrt(n_k)`` against the median, so an
+      annulus at the median keeps ``e_k`` exactly. An annulus without one
+      takes ``c_k``. When no annulus has a sector error, each takes the
+      white-noise error of its pixels, their scatter over ``sqrt(n_k)``,
+      which ignores the correlation of the noise; an annulus whose
+      white-noise error is not finite and positive takes the median of the
+      others, and with none every annulus takes 1.
 
     Parameters
     ----------
@@ -746,6 +852,189 @@ def monotone_fit(profile: Profile, excess: ArrayLike) -> NDArray[np.float64]:
         The profile, whose complete annuli are read.
     excess : array-like
         The profile in units of the sky scale, one value per annulus.
+    weights : str, default=MEDIAN_WEIGHT
+        The rule, one of :data:`WEIGHT_RULES`.
+
+    Returns
+    -------
+    errors : ndarray
+        The error of each annulus in the units of the image, as the errors of
+        the profile, or 1 on every annulus when none is available; NaN on the
+        annuli that do not enter the fit. Only their ratios weigh in the fit.
+    record : dict
+        How the errors were set, serializable as JSON; every count is a
+        number of annuli. Both rules record ``rule``, ``annuli`` (those that
+        enter the fit), ``with_sector_error`` (those of them with a finite and
+        positive sector error) and ``sector_pixels`` (the floor of the
+        sectors of the profile). :data:`MEDIAN_WEIGHT` adds
+        ``median_weight``, the annuli that took the median.
+        :data:`CALIBRATED_ERROR` adds ``calibration_annuli``
+        (:data:`CALIBRATION_ANNULI`); ``calibrated``, the annuli without a
+        sector error that took their calibrated error; ``raised_to_calibrated``,
+        those whose error per pixel lay below the median of their window;
+        ``white_noise`` and ``white_noise_median``, the annuli that took their
+        white-noise error and those that took the median of the others; and
+        ``equal_weights``, whether every annulus took 1.
+
+    Raises
+    ------
+    ValueError
+        If the rule is unknown or ``excess`` does not hold one value per
+        annulus; under :data:`CALIBRATED_ERROR`, if an annulus that enters the
+        fit uses no pixel, or if no annulus has a sector error and the profile
+        holds no scatter.
+    """
+    if not isinstance(weights, str) or weights not in WEIGHT_RULES:
+        raise ValueError(
+            f"The weights of the fit follow one of the rules {WEIGHT_RULES}; got "
+            f"{weights!r}."
+        )
+
+    values = np.asarray(excess, dtype=float)
+
+    if values.shape != profile.value.shape:
+        raise ValueError(
+            f"The excess holds {values.size} values for {profile.value.size} annuli."
+        )
+
+    chosen = np.full(values.shape, np.nan)
+    indices = _usable(profile, values)
+    errors = profile.error[indices]
+    finite = np.isfinite(errors) & (errors > 0.0)
+    record: dict[str, Any] = {
+        "rule": weights,
+        "annuli": int(indices.size),
+        "with_sector_error": int(np.count_nonzero(finite)),
+    }
+
+    if weights == MEDIAN_WEIGHT:
+        typical = float(np.median(errors[finite])) if np.any(finite) else 1.0
+        chosen[indices] = np.where(finite, errors, typical)
+        record["median_weight"] = int(indices.size - np.count_nonzero(finite))
+    else:
+        chosen[indices], calibration = _calibrated_errors(
+            profile, indices, errors, finite
+        )
+        record.update(calibration)
+
+    record["sector_pixels"] = int(profile.sector_pixels)
+
+    return chosen, record
+
+
+def _calibrated_errors(
+    profile: Profile,
+    indices: NDArray[np.int64],
+    errors: NDArray[np.float64],
+    finite: NDArray[np.bool_],
+) -> tuple[NDArray[np.float64], dict[str, Any]]:
+    """Return the errors of the calibrated rule on the annuli of the fit.
+
+    ``indices`` are the annuli that enter the fit, ``errors`` their sector
+    errors and ``finite`` those that are finite and positive; the rule and
+    the record are those of :func:`fit_errors`.
+    """
+    record: dict[str, Any] = {
+        "calibration_annuli": CALIBRATION_ANNULI,
+        "calibrated": 0,
+        "raised_to_calibrated": 0,
+        "white_noise": 0,
+        "white_noise_median": 0,
+        "equal_weights": False,
+    }
+
+    if indices.size == 0:
+        return np.empty(0), record
+
+    used = np.asarray(profile.used, dtype=float)[indices]
+    empty = np.flatnonzero(~(used >= 1.0))
+
+    if empty.size:
+        raise ValueError(
+            "The calibrated pixel error divides by the pixels each annulus uses; "
+            f"annulus {int(indices[empty[0]])} enters the fit with "
+            f"{used[empty[0]]:g} pixels."
+        )
+
+    root = np.sqrt(used)
+    calibrating = np.flatnonzero(finite)
+
+    if calibrating.size:
+        middle = (profile.inner[indices] + profile.outer[indices]) / 2.0
+        per_pixel = errors[calibrating] * root[calibrating]
+        size = min(CALIBRATION_ANNULI, calibrating.size)
+        median = np.empty(indices.size)
+        calibrated = np.empty(indices.size)
+
+        for position in range(indices.size):
+            # A stable sort of the calibrating annuli, in the order of their
+            # index, gives a tie in radius to the lower index.
+            distance = np.abs(middle[calibrating] - middle[position])
+            window = np.argsort(distance, kind="stable")[:size]
+            median[position] = float(np.median(per_pixel[window]))
+            calibrated[position] = median[position] / root[position]
+
+        # An annulus is raised when its own error per pixel lies below the
+        # median of its window. Compared per pixel, an annulus at the median
+        # is not raised by the rounding of the division, and one that is not
+        # raised keeps its sector error exactly.
+        raised = np.zeros(indices.size, dtype=bool)
+        raised[calibrating] = per_pixel < median[calibrating]
+        chosen = calibrated.copy()
+        chosen[finite & ~raised] = errors[finite & ~raised]
+        record["calibrated"] = int(indices.size - calibrating.size)
+        record["raised_to_calibrated"] = int(np.count_nonzero(raised))
+
+        return chosen, record
+
+    if profile.scatter is None:
+        raise ValueError(
+            "No annulus that enters the fit has a sector error, so the calibrated "
+            "pixel error takes the white-noise error of each annulus, which needs "
+            "the scatter of its pixels (Profile.scatter, measured by "
+            "elliptical_profile); this profile holds none."
+        )
+
+    scatter = np.asarray(profile.scatter, dtype=float)
+
+    if scatter.shape != profile.value.shape:
+        raise ValueError(
+            f"The scatter of a profile holds {scatter.size} values for "
+            f"{profile.value.size} annuli."
+        )
+
+    white = scatter[indices] / root
+    positive = np.isfinite(white) & (white > 0.0)
+
+    if not np.any(positive):
+        record["equal_weights"] = True
+
+        return np.ones(indices.size), record
+
+    record["white_noise"] = int(np.count_nonzero(positive))
+    record["white_noise_median"] = int(indices.size - np.count_nonzero(positive))
+
+    return np.where(positive, white, float(np.median(white[positive]))), record
+
+
+def monotone_fit(
+    profile: Profile, excess: ArrayLike, *, weights: str = MEDIAN_WEIGHT
+) -> NDArray[np.float64]:
+    """Return the non-increasing fit of a profile on its complete annuli.
+
+    The fit is the weighted least-squares non-increasing sequence through the
+    complete annuli with a finite profile, each weighted by the inverse square
+    of the error :func:`fit_errors` gives it under the rule ``weights``; by
+    default an annulus without a finite error takes the median weight.
+
+    Parameters
+    ----------
+    profile : Profile
+        The profile, whose complete annuli are read.
+    excess : array-like
+        The profile in units of the sky scale, one value per annulus.
+    weights : str, default=MEDIAN_WEIGHT
+        The rule of the weights, one of :data:`WEIGHT_RULES`.
 
     Returns
     -------
@@ -755,31 +1044,29 @@ def monotone_fit(profile: Profile, excess: ArrayLike) -> NDArray[np.float64]:
     Raises
     ------
     ValueError
-        If ``excess`` does not hold one value per annulus.
+        As :func:`fit_errors`: if the rule is unknown, if ``excess`` does not
+        hold one value per annulus, or if the rule cannot set an error.
     """
+    errors, _ = fit_errors(profile, excess, weights=weights)
     values = np.asarray(excess, dtype=float)
-
-    if values.shape != profile.value.shape:
-        raise ValueError(
-            f"The excess holds {values.size} values for {profile.value.size} annuli."
-        )
-
     fitted = np.full(values.shape, np.nan)
     indices = _usable(profile, values)
 
     if indices.size == 0:
         return fitted
 
-    errors = profile.error[indices]
-    finite = np.isfinite(errors) & (errors > 0.0)
-    typical = float(np.median(errors[finite])) if np.any(finite) else 1.0
-    weights = 1.0 / np.where(finite, errors, typical) ** 2
-    fitted[indices] = nonincreasing_fit(values[indices], weights)
+    fitted[indices] = nonincreasing_fit(values[indices], 1.0 / errors[indices] ** 2)
 
     return fitted
 
 
-def monotone_radius(profile: Profile, excess: ArrayLike, level: float) -> float | None:
+def monotone_radius(
+    profile: Profile,
+    excess: ArrayLike,
+    level: float,
+    *,
+    weights: str = MEDIAN_WEIGHT,
+) -> float | None:
     """Return the radius at which the non-increasing fit crosses ``level``.
 
     Parameters
@@ -790,6 +1077,8 @@ def monotone_radius(profile: Profile, excess: ArrayLike, level: float) -> float 
         The profile in units of the sky scale.
     level : float
         The fraction of the sky scale.
+    weights : str, default=MEDIAN_WEIGHT
+        The rule of the weights of the fit, one of :data:`WEIGHT_RULES`.
 
     Returns
     -------
@@ -798,7 +1087,9 @@ def monotone_radius(profile: Profile, excess: ArrayLike, level: float) -> float 
         (:func:`monotone_fit`) lies below ``level``, or None when the fit at
         the last complete annulus does not.
     """
-    below = np.flatnonzero(monotone_fit(profile, excess) < float(level))
+    below = np.flatnonzero(
+        monotone_fit(profile, excess, weights=weights) < float(level)
+    )
 
     if below.size == 0:
         return None
@@ -854,15 +1145,21 @@ def grown(mask: ArrayLike, pixels: float) -> NDArray[np.bool_]:
 __all__ = [
     "AGREEMENT_SIGMA",
     "BIN_GROWTH",
+    "CALIBRATED_ERROR",
+    "CALIBRATED_SECTOR_PIXELS",
+    "CALIBRATION_ANNULI",
     "CLIP_ITERATIONS",
     "CLIP_SIGMA",
     "COMPLETE_FRACTION",
     "FAR_SKY_FLOOR",
+    "FAR_SKY_SECTOR_PIXELS",
     "LINEAR_BINS_UNTIL",
+    "MEDIAN_WEIGHT",
     "MINIMUM_REFERENCE_PIXELS",
     "MINIMUM_SECTOR_PIXELS",
     "SECTORS",
     "SECTOR_HALF_SHARE",
+    "WEIGHT_RULES",
     "Ellipse",
     "Profile",
     "ReferenceSky",
@@ -870,6 +1167,7 @@ __all__ = [
     "complete_radius",
     "elliptical_profile",
     "ellipse_of_segment",
+    "fit_errors",
     "grown",
     "monotone_fit",
     "monotone_radius",

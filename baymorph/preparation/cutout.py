@@ -23,12 +23,16 @@ The measurement is the same in both modes:
    :func:`baymorph.preparation.contaminants.release_segments`): a segment
    that holds no source above the light level of the target, a piece of the
    galaxy that the deblending split from it or a peak of the noise that its
-   wings lift above the threshold, is released. The level of the first pass
-   leaves out only the segments of the other detections
-   (:data:`RELEASE_LEVEL_MASKS`), so the pieces of the target's own detection
-   enter its medians, and beyond the last complete annulus it is the plane of
-   the far sky; the release takes one pass (:data:`RELEASE_PASSES`), with the
-   ellipse of the target segment;
+   wings lift above the threshold, is released. The release takes two passes
+   (:data:`RELEASE_KEPT_OUT`), both with the ellipse of the target segment.
+   The level of the first pass leaves out only the segments of the other
+   detections (:data:`RELEASE_LEVEL_MASKS`), so the pieces of the target's
+   own detection enter its medians; the second pass keeps the ellipse, and so
+   the far sky, of the first, leaves out of its level the masks of the first
+   pass and the segments that the first pass kept, so that a source kept
+   inside the detection of the target does not lift the level about it, and
+   tests every other segment again, finally. Beyond the last complete annulus
+   the level of each pass is the plane of the far sky;
 3. the annuli are ellipses about the target position, with the axis ratio and
    the position angle of the release;
 4. the far sky is the working region beyond the last complete annulus, with
@@ -43,9 +47,24 @@ The measurement is the same in both modes:
    warned. The far sky of the ellipse of each pass gives the level of that
    pass beyond its radius, and that of the last pass is checked;
 5. the profile is the clipped mean of each complete annulus less that plane,
-   with the segments that hold a source masked and grown, and each radius is
-   where the non-increasing fit of the profile crosses its threshold
-   (:mod:`baymorph.preparation.profile`).
+   with the segments that hold a source masked and grown, and the error of
+   each annulus from its sectors of at least
+   :data:`~baymorph.preparation.profile.CALIBRATED_SECTOR_PIXELS` pixels; each
+   radius is where the non-increasing fit of the profile crosses its
+   threshold, the fit weighing each annulus by the inverse square of its
+   error, which is at least the error of a mean of its pixels, with the error
+   per pixel calibrated on the sector errors of the annuli nearest in radius
+   (:data:`~baymorph.preparation.profile.CALIBRATED_ERROR`,
+   :mod:`baymorph.preparation.profile`).
+
+The rules of version 2 of the stage stay as alternatives, reachable through
+two keywords of :func:`resolve_cutout`, whose defaults are the rules above,
+and through no key of the configuration: the release may make one pass
+(:data:`RELEASE_ONE_PASS`), and the non-increasing fit may weigh each annulus
+by its sector error, with the median of the others where it has none
+(:data:`~baymorph.preparation.profile.MEDIAN_WEIGHT`), with sectors of at
+least :data:`~baymorph.preparation.profile.MINIMUM_SECTOR_PIXELS` pixels in
+the profile. A rule other than the stage's enters the identity and the record.
 
 The pixels of the curated mask are left out of the detection, of the profile,
 of the far sky and of the noise region, whatever ``data.mask_mode`` declares,
@@ -89,6 +108,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from baymorph.preparation.contaminants import (
+    FIRST_PASS_MASKS_AND_KEPT,
     OTHER_DETECTIONS,
     Release,
     release_segments,
@@ -107,20 +127,26 @@ from baymorph.preparation.opening import OpenedObservation
 from baymorph.preparation.profile import (
     AGREEMENT_SIGMA,
     BIN_GROWTH,
+    CALIBRATED_ERROR,
+    CALIBRATED_SECTOR_PIXELS,
+    CALIBRATION_ANNULI,
     CLIP_ITERATIONS,
     CLIP_SIGMA,
     COMPLETE_FRACTION,
     FAR_SKY_FLOOR,
+    FAR_SKY_SECTOR_PIXELS,
     LINEAR_BINS_UNTIL,
     MINIMUM_REFERENCE_PIXELS,
     MINIMUM_SECTOR_PIXELS,
     SECTOR_HALF_SHARE,
     SECTORS,
+    WEIGHT_RULES,
     Ellipse,
     Profile,
     ReferenceSky,
     complete_radius,
     elliptical_profile,
+    fit_errors,
     grown,
     monotone_fit,
     monotone_radius,
@@ -132,23 +158,53 @@ from baymorph.preparation.target import Target, TargetSegment, select_target_seg
 CUTOUT_STAGE = "cutout"
 """Name of the stage in the product store."""
 
-CUTOUT_VERSION = 2
+CUTOUT_VERSION = 3
 """Version of the rules of the stage; raising it changes every identity.
 Version 2 releases the segments that hold no source above the light of the
 target from the masks of the profile, and leaves the curated mask out of the
-detection."""
+detection. Version 3 adds to the release a second pass that keeps the ellipse
+of the first and leaves out of its level the segments that the first pass
+kept (:data:`RELEASE_KEPT_OUT`), and weighs the non-increasing fit by the
+calibrated pixel error, with sectors of at least
+:data:`~baymorph.preparation.profile.CALIBRATED_SECTOR_PIXELS` pixels in the
+profile (:data:`~baymorph.preparation.profile.CALIBRATED_ERROR`)."""
 
 RELEASE_PASSES = 1
-"""Passes of the release of the segments (AD-050): one, with the ellipse of the
-target segment. A second pass, which measures the ellipse and the light level
-again with the released pieces of the detection of the target, made the radii
-no more accurate on synthetic galaxies and cost about 1.4 times the first."""
+"""Passes of the release of the segments (AD-050) under :data:`RELEASE_ONE_PASS`,
+the rule of version 2: one, with the ellipse of the target segment. A second
+pass, which measures the ellipse and the light level again with the released
+pieces of the detection of the target (the second pass of
+:data:`RELEASE_KEPT_OUT` keeps the first ellipse instead), made the radii no
+more accurate on synthetic galaxies and cost about 1.4 times the first."""
+
+RELEASE_KEPT_OUT_PASSES = 2
+"""Passes of the release of the segments under :data:`RELEASE_KEPT_OUT`, the rule
+of the stage: the first, and a second that keeps the ellipse of the first."""
 
 RELEASE_LEVEL_MASKS = OTHER_DETECTIONS
 """What the light level of the first pass of the release leaves out: only the
 segments of the other detections. When the target segment is a small piece of
 the galaxy, masking its other pieces too leaves the annuli they cover empty,
 and the level interpolated across them falls below the light of the galaxy."""
+
+RELEASE_ONE_PASS = "one pass"
+"""The rule of the release of version 2, an alternative that
+:func:`resolve_cutout` takes: one pass (:data:`RELEASE_PASSES`), with the
+ellipse of the target segment and the light level of
+:data:`RELEASE_LEVEL_MASKS`."""
+
+RELEASE_KEPT_OUT = "two passes, the second with the kept segments out of its level"
+"""The rule of the release of the stage, the default of :func:`resolve_cutout`:
+the pass of :data:`RELEASE_ONE_PASS`, then a second pass that keeps its ellipse
+and its far sky, leaves out of its light level the masks of the first pass and
+the segments that the first pass kept, so that a source kept inside the
+detection of the target does not lift the level about it, and tests every
+other segment again, finally (:data:`RELEASE_KEPT_OUT_PASSES` passes,
+:func:`~baymorph.preparation.contaminants.release_segments` with
+``keep_first_ellipse``)."""
+
+RELEASE_RULES = (RELEASE_ONE_PASS, RELEASE_KEPT_OUT)
+"""The rules of the release that :func:`resolve_cutout` takes."""
 
 CUTOUT_LIGHT_THRESHOLD = 1.0
 """Default light of the galaxy at the edge of an automatic cutout, in sky
@@ -209,7 +265,13 @@ AUTOMATIC_CUTOUT_LIMITATION = (
 
 
 def rule() -> dict[str, Any]:
-    """Return the constants of the rule of the stage, as its records give them."""
+    """Return the constants of the rule of the stage, as its records give them.
+
+    The rule is that of version 3, the release of :data:`RELEASE_KEPT_OUT` and
+    the weights of :data:`~baymorph.preparation.profile.CALIBRATED_ERROR`,
+    whatever rules a call of :func:`resolve_cutout` takes; the record of a call
+    states the rules it took, ``release_rule`` and ``weight_rule``.
+    """
     return {
         "far_sky": "beyond the last complete annulus",
         "radius": "where the non-increasing fit of the profile crosses a threshold",
@@ -217,10 +279,13 @@ def rule() -> dict[str, Any]:
             "the segments that hold a source above the light level of the target, "
             "whole, grown; the curated mask"
         ),
-        "release_passes": RELEASE_PASSES,
+        "release_passes": RELEASE_KEPT_OUT_PASSES,
         "release_level_first_pass_leaves_out": RELEASE_LEVEL_MASKS,
+        "release_second_pass_keeps": "the ellipse of the first pass and its far sky",
+        "release_level_second_pass_leaves_out": FIRST_PASS_MASKS_AND_KEPT,
         "release_level_beyond_the_last_complete_annulus": "the plane of the far sky",
         "far_sky_sector_half_share": SECTOR_HALF_SHARE,
+        "far_sky_minimum_sector_pixels": FAR_SKY_SECTOR_PIXELS,
         "mask_growth_pixels": MASK_GROWTH_PIXELS,
         "minimum_noise_pixels": MINIMUM_NOISE_PIXELS,
         "minimum_far_sky_pixels": MINIMUM_REFERENCE_PIXELS,
@@ -232,7 +297,9 @@ def rule() -> dict[str, Any]:
         "clip_sigma": CLIP_SIGMA,
         "clip_iterations": CLIP_ITERATIONS,
         "sectors": SECTORS,
-        "minimum_sector_pixels": MINIMUM_SECTOR_PIXELS,
+        "minimum_sector_pixels": CALIBRATED_SECTOR_PIXELS,
+        "fit_weights": CALIBRATED_ERROR,
+        "calibration_annuli": CALIBRATION_ANNULI,
         "deblend_contrast": DEBLEND_CONTRAST,
         "smoothing_sigma": SMOOTHING_SIGMA,
         "plane_clip_sigma": PLANE_CLIP_SIGMA,
@@ -292,6 +359,13 @@ class Cutout:
         Identity of the product.
     record : Mapping
         What the stage measured and decided, JSON-serializable.
+    release_rule : str, default=RELEASE_KEPT_OUT
+        The rule of the release, one of :data:`RELEASE_RULES`; the default is
+        the stage's.
+    weight_rule : str, default=CALIBRATED_ERROR
+        The rule of the weights of the non-increasing fit, one of
+        :data:`~baymorph.preparation.profile.WEIGHT_RULES`; the default is the
+        stage's.
     """
 
     mode: str
@@ -315,6 +389,8 @@ class Cutout:
     warnings: tuple[str, ...]
     identity: str
     record: Mapping[str, Any] = field(repr=False)
+    release_rule: str = field(default=RELEASE_KEPT_OUT, repr=False)
+    weight_rule: str = field(default=CALIBRATED_ERROR, repr=False)
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -336,27 +412,33 @@ class Cutout:
 
         The profile is saved as arrays and the map of the sources of the
         working region as an image, ``segments``; the pixels follow from the
-        file, whose content the identity covers.
+        file, whose content the identity covers. Under the calibrated pixel
+        error, the arrays also hold the scatter of the pixels of each annulus,
+        ``profile_scatter``.
         """
         profile = self.profile
+        arrays = {
+            "profile_inner": profile.inner,
+            "profile_outer": profile.outer,
+            "profile_value": profile.value,
+            "profile_error": profile.error,
+            "profile_used": profile.used,
+            "profile_in_image": profile.in_image,
+            "profile_unbounded": profile.unbounded,
+            "profile_complete": profile.complete,
+            "profile_excess": self.excess,
+            "profile_fit": self.fitted,
+        }
+
+        if self.weight_rule == CALIBRATED_ERROR:
+            arrays["profile_scatter"] = profile.scatter
 
         return StageProduct(
             stage=CUTOUT_STAGE,
             version=CUTOUT_VERSION,
             identity=self.identity,
             record=dict(self.record),
-            arrays={
-                "profile_inner": profile.inner,
-                "profile_outer": profile.outer,
-                "profile_value": profile.value,
-                "profile_error": profile.error,
-                "profile_used": profile.used,
-                "profile_in_image": profile.in_image,
-                "profile_unbounded": profile.unbounded,
-                "profile_complete": profile.complete,
-                "profile_excess": self.excess,
-                "profile_fit": self.fitted,
-            },
+            arrays=arrays,
             images={"segments": self.detection.labels},
         )
 
@@ -454,6 +536,8 @@ def resolve_cutout(
     n_levels: int = 32,
     without_effect: Sequence[str] = (),
     curated: CuratedMask | None = None,
+    release_rule: str = RELEASE_KEPT_OUT,
+    weight_rule: str = CALIBRATED_ERROR,
 ) -> Cutout:
     """Measure where the sky begins and set the cutout, as the cutout stage.
 
@@ -486,12 +570,37 @@ def resolve_cutout(
     curated : CuratedMask, optional
         The curated mask of the observation, read on the same working region
         (:func:`baymorph.preparation.masks.read_curated_mask`).
+    release_rule : str, default=RELEASE_KEPT_OUT
+        The rule of the release, one of :data:`RELEASE_RULES`; the default is
+        the rule of the stage. :data:`RELEASE_KEPT_OUT` makes a first pass,
+        then a second pass that keeps its ellipse and its far sky and leaves
+        out of its level the masks of the first pass and the segments that
+        the first pass kept; :data:`RELEASE_ONE_PASS`, the rule of version 2,
+        makes the first pass alone. No key of the configuration sets it.
+    weight_rule : str, default=CALIBRATED_ERROR
+        The rule of the weights of the non-increasing fit of the profile, one
+        of :data:`~baymorph.preparation.profile.WEIGHT_RULES`
+        (:func:`~baymorph.preparation.profile.fit_errors`); the default is the
+        rule of the stage. Under
+        :data:`~baymorph.preparation.profile.CALIBRATED_ERROR`, the sectors of
+        the profile hold at least
+        :data:`~baymorph.preparation.profile.CALIBRATED_SECTOR_PIXELS` pixels,
+        the fit and both radii weigh each annulus by its calibrated pixel
+        error, and the product holds ``profile_scatter``. Under
+        :data:`~baymorph.preparation.profile.MEDIAN_WEIGHT`, the rule of
+        version 2, the sectors hold at least
+        :data:`~baymorph.preparation.profile.MINIMUM_SECTOR_PIXELS` pixels and
+        an annulus without a sector error takes the median of the others. The
+        far sky keeps its own floor under either rule. No key of the
+        configuration sets it.
 
     Returns
     -------
     Cutout
         The cutout, the two radii, the measurement behind them, the identity
-        and the record.
+        and the record. A rule other than the stage's enters the settings of
+        the identity by its name; the record states both rules and how the
+        weights of the fit were set.
 
     Raises
     ------
@@ -499,9 +608,9 @@ def resolve_cutout(
         If ``opened``, ``target`` or ``curated`` is not the product of its
         stage.
     ValueError
-        If a setting is not valid, the target or the curated mask was checked
-        against other pixels, no source lies at the target position, or the
-        stage stops (see the module docstring).
+        If a setting or a rule is not valid, the target or the curated mask
+        was checked against other pixels, no source lies at the target
+        position, or the stage stops (see the module docstring).
     """
     if not isinstance(opened, OpenedObservation):
         raise TypeError(
@@ -549,6 +658,7 @@ def resolve_cutout(
         n_levels=n_levels,
     )
     declared = _checked_without_effect(without_effect)
+    _check_rules(release_rule, weight_rule)
     image = opened.pixels
     no_data = opened.no_data
     region = opened.region
@@ -608,16 +718,33 @@ def resolve_cutout(
 
         return skies[ellipse][0]
 
-    release = release_segments(
-        detection,
-        selection.label,
-        image,
-        x0=target.x - origin[0],
-        y0=target.y - origin[1],
-        passes=RELEASE_PASSES,
-        level_masks=RELEASE_LEVEL_MASKS,
-        far_sky=far_sky,
-    )
+    if release_rule == RELEASE_ONE_PASS:
+        release = release_segments(
+            detection,
+            selection.label,
+            image,
+            x0=target.x - origin[0],
+            y0=target.y - origin[1],
+            passes=RELEASE_PASSES,
+            level_masks=RELEASE_LEVEL_MASKS,
+            far_sky=far_sky,
+        )
+    else:
+        # The rule of the stage: the first pass is that of RELEASE_ONE_PASS;
+        # the second keeps its ellipse, and so its far sky, and leaves the
+        # kept segments out of its level.
+        release = release_segments(
+            detection,
+            selection.label,
+            image,
+            x0=target.x - origin[0],
+            y0=target.y - origin[1],
+            passes=RELEASE_KEPT_OUT_PASSES,
+            level_masks=RELEASE_LEVEL_MASKS,
+            far_sky=far_sky,
+            keep_first_ellipse=True,
+        )
+
     ellipse = release.ellipse
     others = grown(release.kept_segments(labels), MASK_GROWTH_PIXELS)
 
@@ -628,11 +755,22 @@ def resolve_cutout(
     far_pixels = skies[ellipse][1]
     far_radius = reference.radius
     far_sky_warning = _check_far_sky(reference, far_radius, remedy)
+    # The far sky keeps its own floor of the sectors under either rule of the
+    # weights; the profile takes the floor of the rule.
     profile = elliptical_profile(
-        image, others, ellipse, plane=reference.plane, no_data=no_data
+        image,
+        others,
+        ellipse,
+        plane=reference.plane,
+        no_data=no_data,
+        sector_pixels=(
+            CALIBRATED_SECTOR_PIXELS
+            if weight_rule == CALIBRATED_ERROR
+            else MINIMUM_SECTOR_PIXELS
+        ),
     )
     excess = profile.value / reference.scale
-    fitted = monotone_fit(profile, excess)
+    fitted = monotone_fit(profile, excess, weights=weight_rule)
 
     if not np.any(np.isfinite(fitted)):
         raise ValueError(
@@ -647,8 +785,13 @@ def resolve_cutout(
             + f", cover them. {remedy}"
         )
 
-    cutout_radius = monotone_radius(profile, excess, settings["cutout_threshold"])
-    noise_radius = monotone_radius(profile, excess, settings["noise_threshold"])
+    _, weighting = fit_errors(profile, excess, weights=weight_rule)
+    cutout_radius = monotone_radius(
+        profile, excess, settings["cutout_threshold"], weights=weight_rule
+    )
+    noise_radius = monotone_radius(
+        profile, excess, settings["noise_threshold"], weights=weight_rule
+    )
 
     if noise_radius is None:
         raise ValueError(
@@ -756,10 +899,21 @@ def resolve_cutout(
     if curated is not None:
         upstream["curated_mask"] = curated.identity
 
+    identity_settings = {**settings, "rule": rule(), "without_effect": list(declared)}
+
+    # A rule other than the stage's enters the identity by its name, so that
+    # no two combinations of the rules share an identity; the rules of the
+    # stage add nothing to it.
+    if release_rule != RELEASE_KEPT_OUT:
+        identity_settings["release_rule"] = release_rule
+
+    if weight_rule != CALIBRATED_ERROR:
+        identity_settings["weight_rule"] = weight_rule
+
     identity = stage_identity(
         stage=CUTOUT_STAGE,
         version=CUTOUT_VERSION,
-        settings={**settings, "rule": rule(), "without_effect": list(declared)},
+        settings=identity_settings,
         upstream=upstream,
     )
     record = _record(
@@ -785,6 +939,9 @@ def resolve_cutout(
         noise_pixels=noise_pixels,
         far_pixels=far_pixels,
         warnings=warnings,
+        release_rule=release_rule,
+        weight_rule=weight_rule,
+        weighting=weighting,
     )
 
     for array in (excess, fitted):
@@ -812,6 +969,8 @@ def resolve_cutout(
         warnings=tuple(warnings),
         identity=identity,
         record=record,
+        release_rule=release_rule,
+        weight_rule=weight_rule,
     )
 
 
@@ -980,6 +1139,21 @@ def _checked_without_effect(keys: Sequence[str]) -> tuple[str, ...]:
         )
 
     return tuple(sorted(set(keys)))
+
+
+def _check_rules(release_rule: Any, weight_rule: Any) -> None:
+    """Refuse a rule of the release or of the weights that the stage lacks."""
+    if not isinstance(release_rule, str) or release_rule not in RELEASE_RULES:
+        raise ValueError(
+            f"The rule of the release is one of {RELEASE_RULES}; got "
+            f"{release_rule!r}."
+        )
+
+    if not isinstance(weight_rule, str) or weight_rule not in WEIGHT_RULES:
+        raise ValueError(
+            f"The rule of the weights of the fit is one of {WEIGHT_RULES}; got "
+            f"{weight_rule!r}."
+        )
 
 
 def _area(opened: OpenedObservation) -> str:
@@ -1246,6 +1420,9 @@ def _record(
     noise_pixels: int,
     far_pixels: int,
     warnings: Sequence[str],
+    release_rule: str,
+    weight_rule: str,
+    weighting: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Return the record of the stage."""
     counted = np.flatnonzero(np.isfinite(fitted))
@@ -1328,6 +1505,9 @@ def _record(
             "pixel": {"x": target.column, "y": target.row},
         },
         "rule": rule(),
+        "release_rule": release_rule,
+        "weight_rule": weight_rule,
+        "fit_errors": dict(weighting),
         "warnings": list(warnings),
         "limitations": limitations,
         "image_identity": opened.image_identity,
@@ -1345,8 +1525,12 @@ __all__ = [
     "MASK_GROWTH_PIXELS",
     "MINIMUM_NOISE_PIXELS",
     "NOISE_LIGHT_THRESHOLD",
+    "RELEASE_KEPT_OUT",
+    "RELEASE_KEPT_OUT_PASSES",
     "RELEASE_LIMITATION",
+    "RELEASE_ONE_PASS",
     "RELEASE_PASSES",
+    "RELEASE_RULES",
     "WITHOUT_EFFECT",
     "Cutout",
     "cutout_from_settings",

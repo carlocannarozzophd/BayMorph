@@ -5,10 +5,11 @@ falls below the sky, and sets from it the cutout, out to 1 sky scale plus the
 margin by default, and the noise region, beyond 0.3 sky scales. These tests
 check the radii against Sérsic galaxies whose radii they know, the sides and
 the bounds of automatic and fixed cutouts, every stop with its remedy, the
-warnings, the identity and the record, and the acceptance of the stage: on a
-galaxy of index 4 and axis ratio 0.67 on a sky gradient, the light at each
-radius lies near its threshold and the radii do not follow the side of the
-image.
+warnings, the identity and the record, the rules of version 3 of the stage and
+the rules of version 2 that stay as alternatives, and the acceptance of the
+stage: on a galaxy of index 4 and axis ratio 0.67 on a sky gradient, the light
+at each radius lies near its threshold and the radii do not follow the side of
+the image.
 """
 
 from __future__ import annotations
@@ -26,29 +27,45 @@ from scipy.special import gammaincinv
 
 import baymorph.preparation.cutout as cutout_module
 import baymorph.preparation.opening as opening
+from baymorph.preparation.contaminants import FIRST_PASS_MASKS_AND_KEPT
 from baymorph.preparation.cutout import (
     AUTOMATIC_CUTOUT_LIMITATION,
     CUTOUT_LIGHT_THRESHOLD,
     CUTOUT_STAGE,
+    CUTOUT_VERSION,
     FAR_SKY_LIMITATION,
     MINIMUM_NOISE_PIXELS,
     NOISE_LIGHT_THRESHOLD,
+    RELEASE_KEPT_OUT,
+    RELEASE_KEPT_OUT_PASSES,
     RELEASE_LIMITATION,
+    RELEASE_ONE_PASS,
+    RELEASE_RULES,
     cutout_from_settings,
     noise_region,
     resolve_cutout,
     rule,
     source_mask,
 )
+from baymorph.preparation.identity import stage_identity
 from baymorph.preparation.masks import read_curated_mask
 from baymorph.preparation.opening import open_image
 from baymorph.preparation.profile import (
+    CALIBRATED_ERROR,
+    CALIBRATED_SECTOR_PIXELS,
+    CALIBRATION_ANNULI,
     FAR_SKY_FLOOR,
+    FAR_SKY_SECTOR_PIXELS,
+    MEDIAN_WEIGHT,
     MINIMUM_REFERENCE_PIXELS,
+    MINIMUM_SECTOR_PIXELS,
     SECTOR_HALF_SHARE,
+    WEIGHT_RULES,
     Ellipse,
     ReferenceSky,
     elliptical_profile,
+    fit_errors,
+    monotone_fit,
 )
 from baymorph.preparation.schema import read_preparation_settings
 from baymorph.preparation.store import ProductStore
@@ -538,15 +555,22 @@ def test_a_target_on_the_edge_of_the_image_stops(tmp_path) -> None:
         resolve_cutout(opened, target, mode="auto")
 
 
-def _split_disc(tmp_path: Path):
-    """Return the cutout of a flat disc of 1.5 sky scales and 105 pixels, whose
+def _split_disc_inputs(tmp_path: Path):
+    """Write, open and check a flat disc of 1.5 sky scales and 105 pixels, whose
     noise the deblending splits into many segments."""
     shape = (601, 601)
     rows, columns = np.indices(shape)
     disc = np.where(np.hypot(columns - CENTRE[0], rows - CENTRE[1]) <= 105.0, 1.5, 0.0)
-    opened, target = _inputs(tmp_path, disc + _noise(shape, 3))
 
-    return resolve_cutout(opened, target, mode="auto")
+    return _inputs(tmp_path, disc + _noise(shape, 3))
+
+
+def _split_disc(tmp_path: Path, **rules):
+    """Return the cutout of that flat disc, with the rules of the stage unless
+    ``rules`` names others."""
+    opened, target = _split_disc_inputs(tmp_path)
+
+    return resolve_cutout(opened, target, mode="auto", **rules)
 
 
 def test_the_radii_of_a_split_galaxy_follow_its_light(tmp_path) -> None:
@@ -560,11 +584,12 @@ def test_the_radii_of_a_split_galaxy_follow_its_light(tmp_path) -> None:
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "A known limitation of the release, to be settled before the release "
-        "enters the mask of the likelihood: the ellipse of the annuli comes from "
-        "the small piece of the disc that the deblending keeps as the target "
-        "segment, q of about 0.51 for a round disc, and the level about it "
-        "releases only 67 of its 108 pieces."
+        "A known limitation of the release of version 3, to be settled before "
+        "the release enters the mask of the likelihood: the ellipse of the "
+        "annuli, kept in both passes, comes from the small piece of the disc "
+        "that the deblending keeps as the target segment, q of about 0.51 for "
+        "a round disc, and the second pass about it, with the pieces that the "
+        "first pass kept out of its level, releases only 57 of its 108 pieces."
     ),
 )
 def test_the_pieces_of_a_split_galaxy_stay_in_its_profile(tmp_path) -> None:
@@ -580,6 +605,8 @@ def test_the_release_reads_the_far_sky_beyond_the_last_complete_annulus(
 ) -> None:
     # The far sky of each ellipse is measured once: the release reads its
     # plane beyond the last complete annulus, the profile its plane and scale.
+    # The release of version 2, given explicitly, reads its passes when it is
+    # called; the record of the rule states the stage's, whatever the call.
     calls = []
     measure = cutout_module.reference_sky
 
@@ -594,7 +621,13 @@ def test_the_release_reads_the_far_sky_beyond_the_last_complete_annulus(
         monkeypatch.setattr(cutout_module, "RELEASE_PASSES", passes)
         opened, target = _inputs(tmp_path, _galaxy(), name=f"passes_{passes}.fits")
         calls.clear()
-        cutout = resolve_cutout(opened, target, mode="auto")
+        cutout = resolve_cutout(
+            opened,
+            target,
+            mode="auto",
+            release_rule=RELEASE_ONE_PASS,
+            weight_rule=MEDIAN_WEIGHT,
+        )
         ellipses = [ellipse for ellipse, _ in calls]
         level = cutout.record["release"]["level"]
 
@@ -607,7 +640,8 @@ def test_the_release_reads_the_far_sky_beyond_the_last_complete_annulus(
         assert level["first_pass_leaves_out"] == "the other detections"
         assert level["beyond_the_last_complete_annulus"] == "the plane of the far sky"
         assert cutout.record["far_sky"]["compared_sectors"] >= 4
-        assert cutout.record["rule"]["release_passes"] == passes
+        assert cutout.record["release"]["passes"] == passes
+        assert cutout.record["rule"] == rule()
 
     assert rule()["far_sky_sector_half_share"] == SECTOR_HALF_SHARE
     assert rule()["release_level_first_pass_leaves_out"] == "the other detections"
@@ -858,6 +892,307 @@ def test_the_record_is_json_and_the_product_round_trips(tmp_path) -> None:
     assert np.array_equal(loaded.images["segments"], cutout.detection.labels)
     assert np.array_equal(loaded.arrays["profile_fit"], cutout.fitted, equal_nan=True)
     assert np.array_equal(loaded.arrays["profile_complete"], cutout.profile.complete)
+
+
+def test_the_rules_of_the_stage_enter_the_identity_and_the_record(
+    tmp_path, monkeypatch
+) -> None:
+    # The rules of the stage, given or not, are the default. The galaxy has
+    # no sibling, so the second pass that keeps the first ellipse repeats the
+    # first pass, and one far sky is measured; each rule of version 2 still
+    # makes its own identity, and the record names both rules and how the
+    # weights of the fit were set. The fit and both radii take the rule of the
+    # weights of the call.
+    calls = []
+    measure = cutout_module.reference_sky
+
+    def counted(image, masked, ellipse, **keywords):
+        calls.append(ellipse)
+
+        return measure(image, masked, ellipse, **keywords)
+
+    monkeypatch.setattr(cutout_module, "reference_sky", counted)
+    weights = []
+    fit, radius = cutout_module.monotone_fit, cutout_module.monotone_radius
+
+    def weighed_fit(profile, excess, **keywords):
+        weights.append(keywords["weights"])
+
+        return fit(profile, excess, **keywords)
+
+    def weighed_radius(profile, excess, level, **keywords):
+        weights.append(keywords["weights"])
+
+        return radius(profile, excess, level, **keywords)
+
+    monkeypatch.setattr(cutout_module, "monotone_fit", weighed_fit)
+    monkeypatch.setattr(cutout_module, "monotone_radius", weighed_radius)
+    opened, target = _inputs(tmp_path, _galaxy())
+    plain = resolve_cutout(opened, target, mode="auto")
+    explicit = resolve_cutout(
+        opened,
+        target,
+        mode="auto",
+        release_rule=RELEASE_KEPT_OUT,
+        weight_rule=CALIBRATED_ERROR,
+    )
+
+    assert RELEASE_RULES == (RELEASE_ONE_PASS, RELEASE_KEPT_OUT)
+    assert explicit.bounds == plain.bounds
+    assert (explicit.cutout_radius, explicit.noise_radius) == (
+        plain.cutout_radius,
+        plain.noise_radius,
+    )
+    assert explicit.release.kept == plain.release.kept
+    assert explicit.release.released == plain.release.released
+    assert explicit.identity == plain.identity
+    assert explicit.record == plain.record
+    assert "profile_scatter" in plain.product().arrays
+
+    cutouts = {}
+
+    for release_rule in RELEASE_RULES:
+        for weight_rule in WEIGHT_RULES:
+            calls.clear()
+            weights.clear()
+            cutout = resolve_cutout(
+                opened,
+                target,
+                mode="auto",
+                release_rule=release_rule,
+                weight_rule=weight_rule,
+            )
+            cutouts[release_rule, weight_rule] = cutout
+
+            assert calls == [cutout.ellipse]
+            assert weights == [weight_rule] * 3
+
+    assert cutouts[RELEASE_KEPT_OUT, CALIBRATED_ERROR].identity == plain.identity
+    assert len({cutout.identity for cutout in cutouts.values()}) == 4
+    median = cutouts[RELEASE_ONE_PASS, MEDIAN_WEIGHT]
+
+    for (release_rule, weight_rule), cutout in cutouts.items():
+        record = json.loads(json.dumps(dict(cutout.record)))
+        _, weighting = fit_errors(cutout.profile, cutout.excess, weights=weight_rule)
+        calibrated = weight_rule == CALIBRATED_ERROR
+        kept_out = release_rule == RELEASE_KEPT_OUT
+        # Without siblings both rules of the release give the same release, so
+        # the combinations of one rule of the weights share the profile.
+        same_weights = plain if calibrated else median
+
+        assert (record["release_rule"], record["weight_rule"]) == (
+            release_rule,
+            weight_rule,
+        )
+        assert record["fit_errors"] == json.loads(json.dumps(weighting))
+        assert record["fit_errors"]["rule"] == weight_rule
+        assert record["rule"] == rule()
+        assert cutout.profile.sector_pixels == (
+            CALIBRATED_SECTOR_PIXELS if calibrated else MINIMUM_SECTOR_PIXELS
+        )
+        assert ("profile_scatter" in cutout.product().arrays) == calibrated
+        assert cutout.release.passes == (2 if kept_out else 1)
+        assert cutout.release.kept_first_ellipse == kept_out
+        assert record["release"]["level"]["second_pass_leaves_out"] == (
+            FIRST_PASS_MASKS_AND_KEPT if kept_out else None
+        )
+        assert cutout.ellipse == plain.ellipse
+        assert cutout.release.kept == plain.release.kept
+        assert cutout.release.released == plain.release.released
+        assert np.array_equal(cutout.release.footprint, plain.release.footprint)
+        assert np.array_equal(cutout.release.level_mask, plain.release.level_mask)
+        assert cutout.bounds == same_weights.bounds
+        assert cutout.cutout_radius == same_weights.cutout_radius
+        assert cutout.noise_radius == same_weights.noise_radius
+        assert np.array_equal(cutout.fitted, same_weights.fitted, equal_nan=True)
+        assert np.array_equal(
+            cutout.fitted,
+            monotone_fit(cutout.profile, cutout.excess, weights=weight_rule),
+            equal_nan=True,
+        )
+
+    # Under the calibrated pixel error the product holds the scatter of the
+    # pixels of each annulus.
+    cutout = cutouts[RELEASE_KEPT_OUT, CALIBRATED_ERROR]
+    store = ProductStore(tmp_path / "products")
+    store.save(cutout.product())
+    loaded = store.load(CUTOUT_STAGE, identity=cutout.identity)
+
+    assert set(loaded.arrays) == set(median.product().arrays) | {"profile_scatter"}
+    assert np.array_equal(
+        loaded.arrays["profile_scatter"], cutout.profile.scatter, equal_nan=True
+    )
+
+
+def test_the_stage_is_version_3_by_default(tmp_path, monkeypatch) -> None:
+    # Version 3: the release keeps the ellipse of the target segment in both
+    # passes and leaves out of the level of the second the masks of the first
+    # and the segments it kept, and the fit weighs each annulus by its
+    # calibrated pixel error. No rule name enters the identity, and the
+    # galaxy, without siblings, needs one far sky.
+    calls = []
+    measure = cutout_module.reference_sky
+
+    def counted(image, masked, ellipse, **keywords):
+        calls.append(ellipse)
+
+        return measure(image, masked, ellipse, **keywords)
+
+    monkeypatch.setattr(cutout_module, "reference_sky", counted)
+    opened, target = _inputs(tmp_path, _galaxy())
+
+    cutout = resolve_cutout(opened, target, mode="auto")
+    record = cutout.record
+    release = record["release"]
+    product = cutout.product()
+    stated = rule()
+
+    assert CUTOUT_VERSION == 3
+    assert product.version == 3
+    assert record["version"] == 3
+    assert cutout.identity == stage_identity(
+        stage=CUTOUT_STAGE,
+        version=3,
+        settings={**record["settings"], "rule": rule(), "without_effect": []},
+        upstream={"image": opened.image_identity, "target": target.identity},
+    )
+    assert (record["release_rule"], record["weight_rule"]) == (
+        RELEASE_KEPT_OUT,
+        CALIBRATED_ERROR,
+    )
+    assert release["passes"] == 2
+    assert release["ellipse"]["from"] == "the target segment, kept in both passes"
+    assert release["level"]["second_pass_leaves_out"] == FIRST_PASS_MASKS_AND_KEPT
+    assert cutout.release.kept_first_ellipse is True
+    assert cutout.profile.sector_pixels == CALIBRATED_SECTOR_PIXELS
+    assert np.array_equal(
+        product.arrays["profile_scatter"], cutout.profile.scatter, equal_nan=True
+    )
+    assert record["rule"] == stated
+    assert stated["release_passes"] == RELEASE_KEPT_OUT_PASSES == 2
+    assert stated["release_level_first_pass_leaves_out"] == "the other detections"
+    assert stated["release_second_pass_keeps"] == (
+        "the ellipse of the first pass and its far sky"
+    )
+    assert stated["release_level_second_pass_leaves_out"] == FIRST_PASS_MASKS_AND_KEPT
+    assert stated["fit_weights"] == CALIBRATED_ERROR
+    assert stated["minimum_sector_pixels"] == CALIBRATED_SECTOR_PIXELS
+    assert stated["far_sky_minimum_sector_pixels"] == FAR_SKY_SECTOR_PIXELS
+    assert stated["calibration_annuli"] == CALIBRATION_ANNULI
+    assert calls == [cutout.ellipse]
+
+
+def test_the_default_call_takes_the_rules_of_the_stage(tmp_path) -> None:
+    # On the split disc the rules change the release and the radii: the
+    # default call is the call with the rules of the stage, bit for bit, and
+    # the rules of version 2 release more of its pieces.
+    opened, target = _split_disc_inputs(tmp_path)
+
+    plain = resolve_cutout(opened, target, mode="auto")
+    explicit = resolve_cutout(
+        opened,
+        target,
+        mode="auto",
+        release_rule=RELEASE_KEPT_OUT,
+        weight_rule=CALIBRATED_ERROR,
+    )
+    version_2 = resolve_cutout(
+        opened,
+        target,
+        mode="auto",
+        release_rule=RELEASE_ONE_PASS,
+        weight_rule=MEDIAN_WEIGHT,
+    )
+    arrays = plain.product().arrays
+    explicit_arrays = explicit.product().arrays
+    released = len(plain.release.released_siblings)
+
+    assert explicit.bounds == plain.bounds
+    assert (explicit.cutout_radius, explicit.noise_radius) == (
+        plain.cutout_radius,
+        plain.noise_radius,
+    )
+    assert explicit.release.kept == plain.release.kept
+    assert explicit.release.released == plain.release.released
+    assert explicit.identity == plain.identity
+    assert explicit.record == plain.record
+    assert sorted(explicit_arrays) == sorted(arrays)
+
+    for key, value in arrays.items():
+        assert np.array_equal(explicit_arrays[key], value, equal_nan=True), key
+
+    assert len(version_2.release.released_siblings) > released
+    assert version_2.noise_radius != plain.noise_radius
+
+
+VERSION_2_NUMBERS = {
+    "galaxy": {
+        "bounds": {"xmin": 260, "xmax": 341, "ymin": 260, "ymax": 341},
+        "radii": (20.0, 28.0),
+        "kept": (1, 2, 4, 5),
+        "released": (),
+    },
+    "split disc": {
+        "bounds": {"xmin": 173, "xmax": 428, "ymin": 173, "ymax": 428},
+        "radii": (106.11493962009101, 108.23723841249283),
+        "kept": (*range(1, 18), 24, 25, 77, 84, 87, 90, 91, *range(93, 111)),
+        "released": (
+            *range(18, 24),
+            *range(26, 55),
+            *range(56, 77),
+            *range(78, 84),
+            85,
+            86,
+            88,
+            89,
+            92,
+        ),
+    },
+}
+"""What the rules of version 2 measure on the galaxy of ``_galaxy()`` and on the
+split disc of ``_split_disc``: the bounds, the radii of the cutout and of the
+noise region, and the kept and released segments."""
+
+
+@pytest.mark.parametrize("scene", sorted(VERSION_2_NUMBERS))
+def test_the_rules_of_version_2_keep_their_numbers(tmp_path, scene) -> None:
+    # The integers are exact. The radii are pinned to a relative 1e-9, not to
+    # the last bit, since another platform or library version may round them
+    # differently.
+    rules = {"release_rule": RELEASE_ONE_PASS, "weight_rule": MEDIAN_WEIGHT}
+
+    if scene == "galaxy":
+        opened, target = _inputs(tmp_path, _galaxy())
+        cutout = resolve_cutout(opened, target, mode="auto", **rules)
+    else:
+        cutout = _split_disc(tmp_path, **rules)
+
+    expected = VERSION_2_NUMBERS[scene]
+    cutout_radius, noise_radius = expected["radii"]
+
+    assert cutout.bounds == expected["bounds"]
+    assert cutout.cutout_radius == pytest.approx(cutout_radius, rel=1e-9, abs=0)
+    assert cutout.noise_radius == pytest.approx(noise_radius, rel=1e-9, abs=0)
+    assert cutout.release.kept == expected["kept"]
+    assert cutout.release.released == expected["released"]
+
+
+@pytest.mark.parametrize(
+    ("rules", "message"),
+    [
+        ({"release_rule": "two passes"}, "rule of the release is one of"),
+        ({"release_rule": None}, "rule of the release is one of"),
+        ({"release_rule": RELEASE_RULES}, "rule of the release is one of"),
+        ({"weight_rule": "the mean weight"}, "weights of the fit is one of"),
+        ({"weight_rule": RELEASE_ONE_PASS}, "weights of the fit is one of"),
+    ],
+)
+def test_an_unknown_rule_of_the_stage_is_refused(tmp_path, rules, message) -> None:
+    image = np.random.default_rng(0).normal(0.0, 1.0, (101, 101))
+    opened, target = _inputs(tmp_path, image, (50.0, 50.0))
+
+    with pytest.raises(ValueError, match=message):
+        resolve_cutout(opened, target, mode="auto", **rules)
 
 
 def test_the_stage_takes_the_products_of_the_opening_and_the_target(
