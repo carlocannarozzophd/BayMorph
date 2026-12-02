@@ -207,7 +207,8 @@ def set_plot_style(
     ------
     RuntimeError
         If LaTeX is selected and ``latex`` or ``dvipng`` is not on the
-        ``PATH``.
+        ``PATH``, or the installed Matplotlib is a release that drops the
+        minus sign from text typeset with LaTeX (3.11.0).
     """
     del fontsize
 
