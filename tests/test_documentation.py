@@ -78,9 +78,20 @@ def test_cli_page_lists_every_command_and_option() -> None:
         if isinstance(action, argparse._SubParsersAction)
     )
 
+    # A preview hidden from `baymorph --help` is documented when it is
+    # released. A command is hidden when it has no entry in the help list, so
+    # the hidden set is pinned: a command that loses its help by mistake fails.
+    listed = {action.dest for action in subparsers._choices_actions}
+    hidden = set(subparsers.choices) - listed
+
+    assert hidden == {"app"}
+
     missing = []
 
     for command, subparser in subparsers.choices.items():
+        if command in hidden:
+            continue
+
         if f"`baymorph {command}`" not in text:
             missing.append(command)
 

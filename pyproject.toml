@@ -94,6 +94,7 @@ where = ["."]
 include = ["baymorph*"]
 
 [tool.setuptools.package-data]
+"baymorph.app" = ["static/*", "static/**/*"]
 "baymorph.resources" = [
     "configs/*.yaml",
     "header_conventions/*.yaml",

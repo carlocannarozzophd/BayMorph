@@ -616,6 +616,33 @@ def _unreliable_fast_fits(fit_result) -> list[str]:
     return unreliable
 
 
+def _port_number(value: str) -> int:
+    """Return a TCP port number given on the command line, 0 to 65535."""
+    text = str(value).strip()
+
+    if not (text.isascii() and text.isdecimal()) or not 0 <= int(text) <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a port number: give an integer from 0 to 65535."
+        )
+
+    return int(text)
+
+
+def _command_app(args: argparse.Namespace) -> int:
+    """Start the browser application (preview) on a project folder."""
+    if sys.platform != "darwin" and not sys.platform.startswith("linux"):
+        raise RuntimeError("The BayMorph browser application runs on macOS and Linux.")
+
+    project = Path(args.project).expanduser()
+
+    if not project.is_dir():
+        raise NotADirectoryError(f"The project is not an existing folder: {project}")
+
+    from baymorph.app.server import serve
+
+    return serve(project, port=args.port, open_browser=not args.no_browser)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Build the BayMorph argument parser."""
     parser = argparse.ArgumentParser(
@@ -627,7 +654,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--version", action="version", version=f"%(prog)s {_package_version()}"
     )
 
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    # The metavar lists the public commands only: the preview command app has
+    # no help entry, so it shows in neither the list nor the usage line.
+    subparsers = parser.add_subparsers(
+        dest="command", required=True, metavar="{examples,init,config,run}"
+    )
 
     examples_parser = subparsers.add_parser(
         "examples", help="Copy packaged example YAML configurations."
@@ -994,6 +1025,39 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     run_parser.set_defaults(handler=_command_run, command_parser=run_parser)
+
+    app_parser = subparsers.add_parser(
+        "app",
+        description=(
+            "Start the browser application of BayMorph, a preview, on a project "
+            "folder. It serves a page on 127.0.0.1 only and prints its address, "
+            "which holds a random access token; on a remote machine, forward "
+            "the port with ssh. Ctrl-C stops the server and any fit it runs. "
+            "macOS and Linux only."
+        ),
+    )
+
+    app_parser.add_argument(
+        "project",
+        nargs="?",
+        default=".",
+        help="Project folder. Default: the current folder.",
+    )
+
+    app_parser.add_argument(
+        "--port",
+        type=_port_number,
+        default=0,
+        help="Port of the local server. Default: 0, a free port.",
+    )
+
+    app_parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Print the address without opening a browser.",
+    )
+
+    app_parser.set_defaults(handler=_command_app, command_parser=app_parser)
 
     return parser
 
