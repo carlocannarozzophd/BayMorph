@@ -9,9 +9,13 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
-These changes add a fast inference mode, which approximates the posterior in
+---
+
+## [0.7.0] - 2026-12-02
+
+This release adds a fast inference mode, which approximates the posterior in
 minutes without the evidence and flags an approximation that fails its
-checks. They also add `fit.sampler.seed`, one seed for the three nested
+checks. It also adds `fit.sampler.seed`, one seed for the three nested
 samplers. Many configurations that were accepted and then misread, or that
 failed only after the sampling, are now refused before any work. An
 interrupted run of several models continues, and reloads the models already
@@ -1565,7 +1569,8 @@ products of 0.3.0 must be updated: see "Upgrading from 0.3.0" below.
 
 ---
 
-[Unreleased]: https://github.com/carlocannarozzophd/BayMorph/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/carlocannarozzophd/BayMorph/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.7.0
 [0.6.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.6.0
 [0.5.1]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.5.1
 [0.5.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.5.0
