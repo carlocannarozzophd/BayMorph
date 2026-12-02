@@ -1,4 +1,4 @@
-"""The core scale of core_sersic stays at least 1e-2 px over the whole prior.
+"""The core scale of core_sersic stays at least 2e-2 px over the whole prior.
 
 A break radius above ``re`` with a low index and a soft transition gathers
 the light of the core into a spike far below a pixel. Configuration
@@ -79,9 +79,9 @@ def test_the_function_is_the_core_scale_of_the_component(re, n, rb, alpha):
     assert np.array_equal(vector, np.full(2, component.core_scale))
 
 
-def test_the_domain_is_ten_times_the_scale_of_the_renderer():
-    assert MINIMUM_CORE_SCALE == 1.0e-2
-    assert MINIMUM_CORE_SCALE == 10.0 * SPIKE_CORE_SCALE
+def test_the_domain_lies_above_the_scale_of_the_renderer():
+    assert MINIMUM_CORE_SCALE == 2.0e-2
+    assert MINIMUM_CORE_SCALE > SPIKE_CORE_SCALE
     assert CORE_SCALE_GRID_POINTS >= 9
 
 
@@ -98,7 +98,7 @@ def test_the_old_default_box_is_refused_at_its_smallest_core_scale():
 
     assert "core scale of 1.6e-05 px" in message
     assert "re = 1, n = 0.5, rb = 20, alpha = 0.5" in message
-    assert "below 0.01 px" in message
+    assert "below 0.02 px" in message
     assert "is validated" in message
     assert "lower bound of n, alpha or re, or lower the upper bound of rb" in (
         message
@@ -120,14 +120,18 @@ def test_the_new_default_box_passes_with_its_smallest_core_scale():
     ("changes", "passes"),
     [
         ({"n": _uniform(1.0, 6.0)}, False),
-        ({"rb": _uniform(0.5, 2.0)}, True),
+        ({"rb": _uniform(0.5, 2.0)}, False),
+        ({"rb": _uniform(0.5, 1.5)}, True),
         ({"re": _uniform(5.0, 120.0)}, False),
         ({"re": _uniform(10.0, 120.0)}, True),
         ({"alpha": _uniform(1.0, 2.0)}, True),
     ],
 )
 def test_each_bound_that_the_message_names_moves_the_core_scale(changes, passes):
-    """One change from the old default box: 4.4e-3, 1.3e-2, 9.5e-3, 0.12, 3.6e-2."""
+    """One change from the old default box.
+
+    Smallest core scales: 4.4e-3, 1.3e-2, 2.6e-2, 9.5e-3, 0.12 and 3.6e-2 px.
+    """
     config = _config(**{"n": _uniform(0.5, 6.0), **changes})
 
     if passes:

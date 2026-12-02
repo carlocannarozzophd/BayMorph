@@ -87,16 +87,20 @@ VALIDATED_DOMAINS: dict[str, dict[str, Bounds]] = {
     },
 }
 
-MINIMUM_CORE_SCALE = 1.0e-2
+MINIMUM_CORE_SCALE = 2.0e-2
 """Smallest core scale of ``core_sersic``, in pixels, over its whole prior.
 
 The core scale (:func:`baymorph.models.core_sersic.core_scale_radius`) is the
 radius about which the light of the core lies when the break radius exceeds
 ``re``. Below a pixel the profile is a spike, a point source once seen
-through the PSF rather than a core, and below about 1e-3 px the integration
-of the pixel about the centre can fail to converge. The bound is ten times
-that scale; it is distinct from ``SPIKE_CORE_SCALE`` of the renderer, the
-scale below which the cells about the centre are split."""
+through the PSF rather than a core. The pixel integrals stay accurate far
+below this bound, but the effective-PSF rendering places a spike smaller than
+a fine cell at the centre of its cell: at a core scale of 0.01 px the
+steepest spikes (``alpha`` 0.7 to 0.8, ``gamma`` 0.9) err by up to 1.4 percent
+of the peak, beyond the 1 percent the rendering of the families is validated
+to, and from 0.02 px they stay within it. The bound is distinct from
+``SPIKE_CORE_SCALE`` of the renderer, the scale below which the cells about
+the centre are split."""
 
 CORE_SCALE_PARAMETERS = ("re", "n", "rb", "alpha")
 """Parameters of ``core_sersic`` on which the core scale depends."""

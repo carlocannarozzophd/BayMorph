@@ -238,7 +238,7 @@ Such a spike lies outside the validated domain: the core scale
 $R_s = R_b [(1 + 1/K)^{\alpha n} - 1]^{1/\alpha}$, with
 $K = b_n (R_b/R_e)^{1/n}$, the radius at which the outer factor of the
 profile falls by a factor $e$ and about which the light of such a core lies,
-must stay at least 0.01 px over the whole prior, which the configuration
+must stay at least 0.02 px over the whole prior, which the configuration
 checks on a grid of the prior box of $R_e$, $n$, $R_b$ and $\alpha$.
 
 | Parameter | Meaning | Units | Domain |

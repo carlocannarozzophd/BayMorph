@@ -133,21 +133,25 @@ from 0.6.0" below.
   is therefore refused under an empirical PSF; declare lower: 0.2.
 * The observation advisor lowers the upper bound it proposes for the
   break radius of core_sersic, when needed, to the largest value that
-  keeps the core scale at least 0.01 px over the proposed priors, and
+  keeps the core scale at least 0.02 px over the proposed priors, and
   says so in the provenance of the prior. From 0.1 to 120 arcsec through
   the pixel scale, rb would otherwise reach a spike below the validated
-  domain at pixel scales between about 0.07 and 0.25 arcsec, and the
+  domain at pixel scales between about 0.04 and 2 arcsec, and the
   advisor refused its own proposal; at 0.2 arcsec per pixel the bound
-  falls from 600 to 485 px, about 97 arcsec. A declared rb is never
-  changed.
+  falls from 600 to 59.75 px, about 12 arcsec, and from 0.1 to 2 arcsec
+  per pixel it is 59.75 px wherever the proposed re starts at 1 px. A
+  declared rb is never changed.
 * A core_sersic prior is now refused when its core scale, the radius
-  about which the light of the core lies, falls below 0.01 px anywhere in
+  about which the light of the core lies, falls below 0.02 px anywhere in
   the prior box of re, n, rb and alpha. A break radius far above re,
   with a low index and a soft transition, gathers that light into a spike
   far below a pixel, outside the domain in which the rendering is
-  validated; the smallest core scale is found on a grid of nine values
-  per parameter, and the message names where it falls and the bounds to
-  move. The default prior of n for core_sersic is now uniform from 1.5 to
+  validated: at a core scale of 0.01 px the steepest spikes (alpha 0.7
+  to 0.8, gamma 0.9) err by up to 1.4 percent of their peak, beyond the
+  1 percent to which the rendering of the families is validated, and
+  from 0.02 px they stay within it. The smallest core scale is found on
+  a grid of nine values per parameter, and the message names where it
+  falls and the bounds to move. The default prior of n for core_sersic is now uniform from 1.5 to
   6 instead of 0.5 to 6: the smallest core scale of the default priors
   rises from 1.6e-5 px to 0.029 px, at re = 1, n = 1.5, rb = 20 and
   alpha = 0.5. A configuration that declares n from 0.5 is refused; its

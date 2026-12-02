@@ -310,7 +310,7 @@ single-observation fits within a rendering domain:
 | Model | Validated domain |
 | --- | --- |
 | `boxy_sersic` | `c0` −0.5–1 (provisional lower bound), `n` up to 6, `re` at least 1 |
-| `core_sersic` | `n` up to 6, `re` at least 1, `rb` at least 0.5, `gamma` 0–0.9, `alpha` 0.5–2, and a core scale of at least 0.01 over the whole prior |
+| `core_sersic` | `n` up to 6, `re` at least 1, `rb` at least 0.5, `gamma` 0–0.9, `alpha` 0.5–2, and a core scale of at least 0.02 over the whole prior |
 | `bulge_broken_disk` | `re_bulge` at least 1, `n_bulge` up to 6, `wb_disk` at least 0.5 |
 | `bulge_disk_bar` | `re_bulge` at least 1, `n_bulge` up to 6, `re_disk` at least 1, `a_bar` at least 5, `alpha_bar` at least 2, `c0_bar` 0–3.5, `q_bar` at least 0.3 (provisional) |
 | `bulge_disk_ring` | `re_bulge` at least 1, `n_bulge` up to 6, `re_disk` at least 1, `sigma_ring` at least 2, `q_ring` at least 0.5 |
@@ -322,7 +322,7 @@ multi-observation fit with any of these models. The core scale of
 $K = b_n (R_b/R_e)^{1/n}$, is the radius about which the light of the core
 lies when `rb` exceeds `re`; its smallest value over the prior box of `re`,
 `n`, `rb` and `alpha` is found on a grid of nine values per parameter, and
-a prior that reaches below 0.01 px is refused with the point where it does.
+a prior that reaches below 0.02 px is refused with the point where it does.
 The bounds that raise it are the lower bounds of `n`, `alpha` and `re`, and
 the upper bound of `rb`.
 

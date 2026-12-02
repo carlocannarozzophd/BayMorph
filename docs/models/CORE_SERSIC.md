@@ -57,10 +57,15 @@ enforces.
   $R_s = R_b [(1 + 1/K)^{\alpha n} - 1]^{1/\alpha}$, with
   $K = b_n (R_b/R_e)^{1/n}$. Far below a pixel the profile is a spike, a
   point source once seen through the PSF rather than a core. The rendering
-  is validated for $R_s$ of at least 0.01 px over the whole prior: a prior
+  is validated for $R_s$ of at least 0.02 px over the whole prior: a prior
   whose box of `re`, `n`, `rb` and `alpha` reaches below it is refused, with
-  the point where it does. The default lower bound of `n`, 1.5, keeps the
-  smallest core scale of the default priors at 0.029 px, at `re` = 1,
+  the point where it does. At 0.01 px the steepest spikes, with `alpha`
+  0.7 to 0.8 and `gamma` 0.9, err by up to 1.4 percent of their peak, beyond
+  the 1 percent to which the rendering is validated. The observation
+  advisor lowers the upper bound it proposes for `rb` when needed to keep
+  this scale, and says so; a declared `rb` is never changed. The default
+  lower bound of `n`, 1.5, keeps the smallest core scale of the default
+  priors at 0.029 px, at `re` = 1,
   `n` = 1.5, `rb` = 20 and `alpha` = 0.5; from `n` = 0.5 it fell to
   1.6e-5 px. A narrower prior also changes the evidence: when the posterior
   of `n` lies well inside both priors, the default from 1.5 to 6, against

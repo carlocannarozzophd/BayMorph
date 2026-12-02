@@ -363,7 +363,7 @@ DEFAULT_CONFIG = {
             },
             "core_sersic": {
                 "re": {"type": "uniform", "lower": 1.0, "upper": 120.0},
-                # The core scale must stay at least 0.01 px over the prior
+                # The core scale must stay at least 0.02 px over the prior
                 # (validated_domains.MINIMUM_CORE_SCALE). Its smallest value
                 # over these priors is 0.029 px, at re = 1, n = 1.5, rb = 20
                 # and alpha = 0.5; from n = 0.5 it fell to 1.6e-5 px.
