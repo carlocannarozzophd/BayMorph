@@ -82,6 +82,18 @@ GRADIENT_TOLERANCE = 1e-2
 CONVERGED_GRADIENT = 0.1
 HESSIAN_STEP = 0.1
 EIGENVALUE_FLOOR = 1e-8
+LARGEST_HESSIAN_STEP = 3.0
+"""Largest finite-difference step of the Laplace Hessian, in logit coordinates."""
+LOGIT_SUPPORT_EDGE = 36.0
+"""|z| below the float64 edge of the logit coordinates, where expit(z) rounds to
+exactly 1 (from z = 36.737); no finite-difference step reaches past it."""
+PARKED_LOGIT = 30.0
+"""|z| beyond which a local search is parked at the edge of the logit coordinates.
+
+A search that stalls there ran along flat directions of the posterior: a real
+mode so far out would need a derivative of the log-likelihood of about e^30
+with respect to the cube coordinate at a prior bound. Such a search is set
+aside, not given a covariance."""
 RESCALE_FACTOR = 3.0
 PROBE_ROUNDS = 8
 PROBE_LARGEST_STEP = 3.0
@@ -594,6 +606,27 @@ class _HessianOutsideSupport(RuntimeError):
     """A finite-difference point of the Hessian left the posterior support."""
 
 
+def _capped_steps(steps: FloatArray, z: FloatArray) -> FloatArray:
+    """Return finite-difference steps that keep every point inside the support.
+
+    Each step is at most ``LARGEST_HESSIAN_STEP`` and half the room left to
+    ``LOGIT_SUPPORT_EDGE``; a step that is not finite, from a degenerate
+    quasi-Newton inverse Hessian, becomes the largest step. For a search
+    within ``PARKED_LOGIT`` the room is at least that largest step, so no
+    point passes ``|z| = PARKED_LOGIT + LARGEST_HESSIAN_STEP``. Steps below
+    the cap, those of every ordinary mode, are returned unchanged.
+    """
+    room = 0.5 * (LOGIT_SUPPORT_EDGE - np.abs(z))
+    steps = np.where(np.isfinite(steps), steps, LARGEST_HESSIAN_STEP)
+
+    return np.minimum(steps, np.minimum(LARGEST_HESSIAN_STEP, room))
+
+
+def _parked(search: "_Search") -> bool:
+    """Return whether a search stalled beyond ``PARKED_LOGIT``."""
+    return bool(np.max(np.abs(search.z)) > PARKED_LOGIT)
+
+
 @dataclass
 class _Mode:
     """A distinct mode with its Laplace geometry."""
@@ -636,8 +669,9 @@ def _geometry(
     The third value is the largest relative change of the standard deviations
     between the two passes, whose steps differ: a check of the step size.
 
-    A pass whose finite-difference points leave the posterior support is
-    retried once with steps ten times smaller. When the retry leaves it too,
+    Every step is capped by :func:`_capped_steps`. A pass whose
+    finite-difference points leave the posterior support is retried once
+    with steps ten times smaller. When the retry leaves it too,
     the covariance of the first pass is kept, or, in the first pass, the
     inverse Hessian of the optimizer is used, and the fourth value is True:
     the mode then has a fallback covariance and the fit is flagged
@@ -659,6 +693,8 @@ def _geometry(
     positive_definite = False
 
     for _ in range(2):
+        steps = _capped_steps(steps, search.z)
+
         try:
             try:
                 hessian = _hessian(evaluate, search.z, steps)
@@ -969,6 +1005,7 @@ def run_fast_inference(
         # 2-4. Local maxima, merged into distinct modes with their geometry.
         modes: list[_Mode] = []
         merged = 0
+        parked: list[_Search] = []
         recentred = False
 
         for start_cube in start_cubes:
@@ -1002,6 +1039,10 @@ def run_fast_inference(
             if not np.isfinite(search.log_posterior):
                 continue
 
+            if _parked(search):
+                parked.append(search)
+                continue
+
             if not recentred and np.any(evaluate.cyclic):
                 # Move the cut of every cyclic coordinate half a period away
                 # from the first mode, then polish the mode in the new
@@ -1016,6 +1057,10 @@ def run_fast_inference(
                 )
 
                 if not np.isfinite(search.log_posterior):
+                    continue
+
+                if _parked(search):
+                    parked.append(search)
                     continue
 
             covariance, positive_definite, change, outside = _geometry(
@@ -1036,6 +1081,28 @@ def run_fast_inference(
             )
 
         counts["optimization"] = evaluate.count - counts["scan"]
+
+        if not modes and parked:
+            # Every search stalled at the edge, as on a posterior piled
+            # against a bound beyond what the logit coordinates represent:
+            # the best is kept with the optimizer's curvature, flagged.
+            search = max(parked, key=lambda item: item.log_posterior)
+            has_inverse = search.inverse_hessian is not None and (
+                search.inverse_hessian.shape == (search.z.size, search.z.size)
+            )
+            modes.append(
+                _Mode(
+                    z=search.z,
+                    log_posterior=search.log_posterior,
+                    covariance=_optimizer_covariance(search, has_inverse),
+                    positive_definite=False,
+                    converged=search.converged,
+                    iterations=search.iterations,
+                    message=search.message,
+                    hessian_step_change=None,
+                    hessian_outside_support=True,
+                )
+            )
 
         if not modes:
             raise RuntimeError("The fast backend found no finite posterior mode.")
@@ -1154,6 +1221,7 @@ def run_fast_inference(
         "ess": float(batch.effective_sample_size),
         "modes": mode_records,
         "starts_merged": int(merged),
+        "starts_parked": int(len(parked)),
         "cyclic_parameters": [
             problem.parameter_names[index] for index in problem.cyclic_coordinates
         ],

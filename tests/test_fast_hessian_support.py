@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from baymorph.fitting import make_sampler
 from baymorph.fitting.fast import (
@@ -59,24 +58,29 @@ def _wall(edge):
     return log_likelihood
 
 
-@pytest.mark.parametrize(
-    ("ndim", "log_likelihood"),
-    [
-        (2, _wall(0.3)),
-        (1, lambda theta: 1.0e14 * (theta[0] - 1.0)),
-    ],
-    ids=["hard_wall_at_the_mode", "extreme_pile_up_on_an_upper_bound"],
-)
-def test_curvature_outside_the_support_gives_a_flagged_unreliable_fit(
-    ndim, log_likelihood
-):
-    result = _fit(BoxProblem(ndim, log_likelihood))
+def test_curvature_outside_the_support_gives_a_flagged_unreliable_fit():
+    """A hard wall at the mode: the finite differences cross it."""
+    result = _fit(BoxProblem(2, _wall(0.3)))
     diagnostics = result.diagnostics
 
     assert FLAG_HESSIAN_SUPPORT in UNRELIABLE_FLAGS
     assert FLAG_HESSIAN_SUPPORT in diagnostics["flags"]
     assert diagnostics["reliable"] is False
     assert any(mode["hessian_outside_support"] for mode in diagnostics["modes"])
+    assert np.all(np.isfinite(result.samples))
+    assert np.sum(result.weights) > 0.0
+
+
+def test_an_extreme_pile_up_on_an_upper_bound_ends_unreliable():
+    """The curvature near the edge of the logit coordinates stays measurable.
+
+    The steps of the Hessian are capped inside the support, so the fit is
+    judged by its weights, which fail.
+    """
+    result = _fit(BoxProblem(1, lambda theta: 1.0e14 * (theta[0] - 1.0)))
+    diagnostics = result.diagnostics
+
+    assert diagnostics["reliable"] is False
     assert np.all(np.isfinite(result.samples))
     assert np.sum(result.weights) > 0.0
 

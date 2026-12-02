@@ -157,8 +157,16 @@ reliable, in `fit_summary.txt` and in the `inference` entry of
 The first three and `hessian_outside_support` make the fit unreliable: for
 that target, run the evidence mode. A mode whose curvature is a fallback
 raises `hessian_outside_support` even when it is then dropped for its
-small mass. An unreliable fit is still written, but it is marked so:
-`baymorph run` then ends with exit status 3, and `load_real_fit_products`
+small mass. A local search that stalls on a flat stretch of the posterior
+and drifts to the edge of the logit coordinates, where the cube coordinate
+rounds to a bound in double precision, is set aside before its curvature is
+measured, and counted in the diagnostics of the result as `starts_parked`;
+when every search stalls there, the best is kept with a fallback curvature
+and flagged `hessian_outside_support`. The finite-difference steps of the
+curvature are at most 3 in the logit coordinates, so none leaves the range
+that double precision represents. An unreliable fit is still written, but it
+is marked so: `baymorph run` then ends with exit status 3, and
+`load_real_fit_products`
 (from `baymorph.pipeline`) refuses to read it unless you pass
 `allow_unreliable=True`. The fast mode has been validated on
 single-component models such as `single_sersic`; for models with several

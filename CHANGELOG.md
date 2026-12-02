@@ -458,6 +458,18 @@ from 0.6.0" below.
   as on a posterior piled against a prior bound or a hard limit: the mode
   keeps a fallback covariance, and the fit is written with the flag
   `hessian_outside_support`, which makes it unreliable.
+* A local search of the fast mode that stalls on a flat stretch of the
+  posterior and drifts to the edge of the logit coordinates, where the cube
+  coordinate rounds to a bound in double precision, is now set aside before
+  its curvature is measured, and counted in the diagnostics as
+  `starts_parked`; the finite-difference steps of the curvature are capped
+  at 3 in the logit coordinates, so none leaves the range that double
+  precision represents. Such a search used to give a mode with a fallback
+  covariance, which flagged the fit `hessian_outside_support` although its
+  small mass then dropped it, or stopped an earlier version of the fast
+  mode. When every search stalls at the edge, the best is kept with a
+  fallback covariance and the fit is flagged as before. Ordinary modes are
+  unchanged, bit for bit.
 * A Dynesty fit stopped by `maxiter`, `maxcall`, `logl_max` or, in
   dynamic mode, `maxbatch` before reaching its convergence target now stops
   with an error and saves no result, as a Nautilus fit already did.
