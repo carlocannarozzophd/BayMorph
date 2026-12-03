@@ -53,6 +53,17 @@ and the project follows Semantic Versioning in spirit.
   (100, 100) and the target at (250, 100) was prepared, with the target 25
   pixels from the centre of the cutout. The output folders are now made
   only once the image is open and the target checked.
+* The corner plot now takes the median of a periodic parameter, a position
+  angle or the phase of the spiral arms whose prior is uniform over its
+  period, on the branch of its posterior, as its summary does. The dashed
+  median line, the median lines and marker of the two-dimensional panels
+  and the median and one-sigma interval written by `write_medians=True`
+  used linear quantiles, which put the median of an angle whose posterior
+  straddles the end of its range between the two ends, where the posterior
+  has no weight. `corner_plot` takes the periods as `periods`, one entry
+  per parameter; `fit.corner()` and the corner plot of the diagnostics
+  pass those that the fit records. The one- and two-dimensional marginals
+  are still drawn on the range of the prior.
 
 ### Upgrading from 0.7.0
 

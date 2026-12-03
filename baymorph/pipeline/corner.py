@@ -393,6 +393,10 @@ def run_corner_diagnostics(
     wavelength-coupled parameter is drawn as its value in each image,
     ``<name>__<image>``, with the weights of the joint posterior.
 
+    A drawn parameter recorded under ``diagnostics["periodic_parameters"]``
+    of the result has its median and its one-sigma interval taken on the
+    branch of its posterior; see :func:`baymorph.plotting.corner_plot`.
+
     Parameters
     ----------
     config : dict, str, or pathlib.Path
@@ -491,6 +495,33 @@ def run_corner_diagnostics(
                 corner_kwargs[
                     "truths"
                 ] = truths
+
+        # The result records the period and the range of each periodic
+        # parameter; a posterior without a result records none.
+        periodic = (
+            getattr(
+                fit.posterior,
+                "diagnostics",
+                None,
+            )
+            or {}
+        ).get(
+            "periodic_parameters"
+        ) or {}
+        periods = [
+            periodic.get(
+                name
+            )
+            for name in parameter_names
+        ]
+
+        if any(
+            period is not None
+            for period in periods
+        ):
+            corner_kwargs[
+                "periods"
+            ] = periods
 
         fig, _, _ = corner_plot(
             **corner_kwargs

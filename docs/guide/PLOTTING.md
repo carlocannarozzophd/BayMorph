@@ -90,7 +90,18 @@ The limits of every panel are set by the samples: a true value outside
 them is clipped and does not widen the panels, so each marginal lines up
 with the contours below it. `write_medians=True` writes the median and the
 one-sigma interval of each parameter in the title of its diagonal panel,
-and keeps the label given by `title`. For a simulated image, the corner
+and keeps the label given by `title`. For a periodic parameter, one whose
+prior is uniform over the period that the model declares (see
+[Results](RESULTS.md#parameter-estimates)), the median, its lines and the
+written interval are taken on the branch of the posterior, as in its
+summary: a position angle whose posterior straddles the end of the range
+has its median where the posterior lies, not between the two ends.
+`fit.corner()` and the corner plot of `diagnostics()` pass the periods
+that the fit records; `corner_plot` takes them as `periods`, one entry per
+parameter, either None or `{"period": ..., "lower": ...}`. The one- and
+two-dimensional marginals and their shaded credible regions are still
+drawn on the range of the prior, so a posterior that straddles its end
+appears at both ends. For a simulated image, the corner
 plot of `diagnostics()` marks the true values. For a parameter whose
 period the model declares, a position angle or the phase of the spiral arms
 (see [Fitting](FITTING.md#the-inference-mode)), a true value is moved onto

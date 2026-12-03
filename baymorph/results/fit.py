@@ -131,7 +131,11 @@ class RealFitProducts:
             background parameters.
         **kwargs
             Additional keyword arguments passed to
-            :func:`baymorph.plotting.corner_plot`.
+            :func:`baymorph.plotting.corner_plot`. Unless ``periods`` is
+            given, the periods recorded under
+            ``diagnostics["periodic_parameters"]`` of the posterior result
+            are passed, so that the median and the one-sigma interval of a
+            periodic parameter are taken on the branch of its posterior.
 
         Returns
         -------
@@ -149,6 +153,17 @@ class RealFitProducts:
         if parameter_labels is None:
             parameter_labels = [
                 latex_parameter_label(
+                    name
+                )
+                for name in posterior.parameter_names
+            ]
+
+        if "periods" not in kwargs:
+            periodic = self.posterior.diagnostics.get(
+                "periodic_parameters"
+            ) or {}
+            kwargs["periods"] = [
+                periodic.get(
                     name
                 )
                 for name in posterior.parameter_names

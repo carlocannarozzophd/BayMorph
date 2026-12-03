@@ -1,5 +1,7 @@
 """Corner-plot utilities for BayMorph."""
 
+from collections.abc import Mapping
+
 import matplotlib.pyplot as plt
 import numpy as np
 import scipy.special as ss
@@ -16,6 +18,7 @@ from scipy.ndimage import gaussian_filter, gaussian_filter1d
 from scipy.stats import gaussian_kde
 
 from baymorph.models.labels import latex_parameter_label
+from baymorph.stats.weighted import periodic_branch_values
 
 
 def erf_sigma_to_percentiles(
@@ -210,6 +213,79 @@ def _resolve_corner_grid(
     return fig, ax_grid
 
 
+def _resolve_periods(
+    periods,
+    n_params,
+):
+    """Return the period and the lower end of each column, or None."""
+    if periods is None:
+        return [None] * n_params
+
+    periods = list(periods)
+
+    if len(periods) != n_params:
+        raise ValueError(
+            "`periods` length must match "
+            "the number of parameters."
+        )
+
+    resolved = []
+
+    for entry in periods:
+        if entry is None:
+            resolved.append(None)
+            continue
+
+        if (
+            not isinstance(entry, Mapping)
+            or "period" not in entry
+            or "lower" not in entry
+        ):
+            raise ValueError(
+                "Each entry of `periods` must be None or a mapping "
+                "with 'period' and 'lower'."
+            )
+
+        period = float(entry["period"])
+        lower = float(entry["lower"])
+
+        if not (
+            np.isfinite(period)
+            and period > 0.0
+            and np.isfinite(lower)
+        ):
+            raise ValueError(
+                "Each period of `periods` must be finite and "
+                "positive, and its lower end finite."
+            )
+
+        resolved.append((period, lower))
+
+    return resolved
+
+
+def _summary_samples(
+    x,
+    period,
+):
+    """Return the samples on which the median of one column is taken.
+
+    The samples of a periodic column are moved by whole periods onto the
+    branch of their median, the branch of
+    :func:`baymorph.stats.posterior_summary`; those of a linear column are
+    returned as they are.
+    """
+    if period is None:
+        return x
+
+    return periodic_branch_values(
+        x,
+        np.ones_like(x),
+        period=period[0],
+        lower=period[1],
+    )
+
+
 def corner_plot(
     parameters,
     sigma=None,
@@ -237,6 +313,7 @@ def corner_plot(
     truths=None,
     truth_color="darkorange",
     truth_linewidth=3.0,
+    periods=None,
 ):
     """Create a publication-style corner plot.
 
@@ -303,12 +380,28 @@ def corner_plot(
         Color of the truth marker lines.
     truth_linewidth : float, default=3.0
         Line width of the truth marker lines.
+    periods : sequence, optional
+        For each parameter, ordered as ``parameter_labels``, None or a
+        mapping ``{"period": ..., "lower": ...}``, the form of
+        :func:`baymorph.fitting.parameters.periodic_parameter_ranges`, for a
+        periodic parameter whose prior is uniform over
+        ``[lower, lower + period)``. If None, every parameter is linear.
 
     Notes
     -----
     Smoothing affects only the displayed density estimates. Posterior
     summaries, median markers, credible-interval boundaries, and Bayesian
     evidence remain defined by the unsmoothed posterior samples.
+
+    The median of a periodic parameter, its median lines and marker, and the
+    median and one-sigma interval written by ``write_medians`` are taken on
+    the branch of its posterior, as in
+    :func:`baymorph.stats.posterior_summary`: a posterior that straddles the
+    end of the declared range has its median on the side of the range where
+    it lies, and its interval may extend beyond the range by less than one
+    period. Its one- and two-dimensional densities and their credible
+    regions are still drawn on the declared range. With several sample
+    sets, each set has its own branch.
 
     Truth markers are a visualization overlay drawn on top of the posterior.
     They do not enter any posterior summary, credible interval, median marker,
@@ -334,7 +427,8 @@ def corner_plot(
     ------
     ValueError
         If the input parameter array has an invalid shape, if the number of
-        labels does not match the number of parameters, or if incompatible
+        labels does not match the number of parameters, if ``periods`` does
+        not give one valid entry per parameter, or if incompatible
         figure/axis arguments are supplied.
     """
     from .style import computer_modern_text, set_plot_style
@@ -419,6 +513,22 @@ def corner_plot(
             else float(value)
             for value in truth_values
         ]
+
+    column_periods = _resolve_periods(
+        periods,
+        n_params,
+    )
+
+    summary_params = [
+        [
+            _summary_samples(
+                params[s, j],
+                column_periods[j],
+            )
+            for j in range(n_params)
+        ]
+        for s in range(n_sets)
+    ]
 
     parameter_names = [
         str(label)
@@ -528,8 +638,8 @@ def corner_plot(
                     )
 
                     if show_medians:
-                        xm = np.median(x)
-                        ym = np.median(y)
+                        xm = np.median(summary_params[s][j])
+                        ym = np.median(summary_params[s][i])
 
                         axis.axvline(
                             xm,
@@ -730,19 +840,20 @@ def corner_plot(
                                     edgecolor=None,
                                 )
 
-                    med = float(np.median(x))
+                    summary = summary_params[s][j]
+                    med = float(np.median(summary))
                     plo1, phi1 = erf_sigma_to_percentiles(
                         1.0
                     )
                     q16 = med - float(
                         np.percentile(
-                            x,
+                            summary,
                             100 * plo1,
                         )
                     )
                     q84 = float(
                         np.percentile(
-                            x,
+                            summary,
                             100 * phi1,
                         )
                     ) - med
