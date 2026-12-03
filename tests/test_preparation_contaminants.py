@@ -1150,7 +1150,7 @@ def test_the_target_segment_records_its_first_pass(scene) -> None:
     assert first.first_kept == first.kept
     assert second.first_ellipse == first.ellipse
     assert second.first_kept == first.kept
-    assert second.second_level is None
+    assert second.kept_first_ellipse is False
     assert np.array_equal(
         second.level_mask, np.isin(labels, first.kept) | detection.excluded
     )
@@ -1448,11 +1448,8 @@ def test_the_record_says_which_second_pass_was_made(scene) -> None:
     assert np.array_equal(
         kept.level_mask, first_masks | np.isin(labels, kept.first_kept)
     )
-    assert (kept.kept_first_ellipse, kept.second_level) == (
-        True,
-        FIRST_PASS_MASKS_AND_KEPT,
-    )
-    assert (measured.kept_first_ellipse, measured.second_level) == (False, None)
+    assert kept.kept_first_ellipse is True
+    assert measured.kept_first_ellipse is False
 
     record, other = kept.as_dict(), measured.as_dict()
     kept_siblings = [number for number in kept.first_kept if number in kept.siblings]
@@ -1488,7 +1485,7 @@ def test_a_lone_target_with_the_first_ellipse_kept_makes_no_pass() -> None:
     assert np.array_equal(release.level_mask, detection.excluded)
     assert not release.level_mask.flags.writeable
     assert release.sky_plane is None and release.sky_radius is None
-    assert release.kept_first_ellipse is False and release.second_level is None
+    assert release.kept_first_ellipse is False
     assert record["level"]["first_pass_leaves_out"].startswith(NO_PASS_MADE)
     assert record["level"]["second_pass_leaves_out"] is None
     assert json.loads(json.dumps(record)) == record
@@ -1539,7 +1536,6 @@ def test_the_first_ellipse_kept_off_changes_nothing(scene, options) -> None:
         "first_kept",
         "sky_radius",
         "sky_plane",
-        "second_level",
         "second_level_adds",
         "kept_first_ellipse",
     ):

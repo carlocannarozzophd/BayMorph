@@ -1053,10 +1053,6 @@ class Release:
         with one pass, or none.
     first_kept : tuple of int, default=()
         The segments that the first pass kept, in increasing order.
-    second_level : str or None, default=None
-        What the light level of the second pass left out:
-        :data:`FIRST_PASS_MASKS_AND_KEPT` when the second pass kept the first
-        ellipse, and None otherwise, or with fewer than two passes.
     second_level_adds : tuple of int, default=()
         The segments that the light level of the second pass left out and
         that of the first pass did not, in increasing order.
@@ -1101,7 +1097,6 @@ class Release:
     sky_radius: float | None = None
     first_ellipse: Ellipse | None = None
     first_kept: tuple[int, ...] = ()
-    second_level: str | None = None
     second_level_adds: tuple[int, ...] = ()
     level_mask: NDArray[np.bool_] | None = field(default=None, repr=False)
     sky_plane: tuple[float, float, float] | None = None
@@ -1145,7 +1140,7 @@ class Release:
             second = None
         elif self.kept_first_ellipse:
             source = "the target segment, kept in both passes"
-            second = self.second_level
+            second = FIRST_PASS_MASKS_AND_KEPT
         else:
             source = "the target segment and its released siblings"
             second = "the segments that the first pass kept"
@@ -1335,9 +1330,6 @@ def release_segments(
             f"{psf_fwhm!r}."
         )
 
-    # What the level of the second pass leaves out, as the release records it:
-    # fixed when the first ellipse is kept.
-    second_leaves_out = FIRST_PASS_MASKS_AND_KEPT if keep_first_ellipse else None
     data = np.asarray(image, dtype=float)
     labels = detection.labels
 
@@ -1422,7 +1414,6 @@ def release_segments(
             level_masks=level_masks,
             sky_radius=sky_radius,
             first_ellipse=first_ellipse,
-            second_level=None,
             level_mask=masked,
             sky_plane=(
                 None if sky is None else (float(sky[0]), float(sky[1]), float(sky[2]))
@@ -1497,7 +1488,6 @@ def release_segments(
         sky_radius=sky_radius,
         first_ellipse=first_ellipse,
         first_kept=tuple(int(number) for number in first_kept),
-        second_level=second_leaves_out,
         second_level_adds=adds,
         level_mask=masked,
         sky_plane=(
