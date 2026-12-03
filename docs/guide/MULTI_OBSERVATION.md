@@ -94,7 +94,11 @@ with no default, such as the flux, must have one, as must a shared
 `configs/joint/r.yaml` and `configs/joint/joint.yaml`. `joint_output_path`
 names another joint file. The joint file must not be the file of an image,
 as it would be for an image named `joint` with the default joint file: such
-a call is refused before any file is written.
+a call is refused before any file is written. A prior that the fit would
+refuse, such as an axis ratio below 0.25 in an image with an empirical PSF
+(see the [priors](../reference/CONFIGURATION.md#priors) of the configuration
+reference), is refused too, by `make_multi_observation_config` before any
+file is written and by the runner before any image is prepared.
 `observation_options` sets the PSF, the cutout or the likelihood of each
 image, for example
 `{"g": {"psf_type": "gaussian", "gaussian_fwhm_pixels": 3.0}}`.

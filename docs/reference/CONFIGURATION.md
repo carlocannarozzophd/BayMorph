@@ -353,9 +353,12 @@ priors of an axis ratio: a shared prior keeps it when any image has an
 empirical PSF, and an independent prior keeps it for each such image. A
 hierarchical or wavelength-coupled axis ratio takes in every image a value
 with the support of its prior, so that prior keeps the bound when any image
-has an empirical PSF, as a shared prior does. Within the domain, the rendering
-of a bright bar, or of a compact bright bulge, can still reach the noise of a
-very deep image; the page of each model states where.
+has an empirical PSF, as a shared prior does. A joint configuration that
+breaks the bound is refused when it is read, by every stage of the runner
+before any image is prepared, and `make_multi_observation_config` refuses it
+before writing any file. Within the domain, the rendering of a bright bar, or
+of a compact bright bulge, can still reach the noise of a very deep image; the
+page of each model states where.
 
 For `double_sersic`, a prior declared under `q` or `theta` applies to both
 components (`q_bulge` and `q_disk`, `theta_bulge` and `theta_disk`) unless a

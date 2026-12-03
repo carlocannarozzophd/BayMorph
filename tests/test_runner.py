@@ -698,8 +698,8 @@ def test_runner_prepares_all_multi_observation_images(
     }
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     def fake_prepare(config):
@@ -743,8 +743,8 @@ def test_runner_selects_psf_candidates_for_all_observations(
     }
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     def fake_select(config):
@@ -788,8 +788,8 @@ def test_runner_builds_psfs_for_all_observations(
     }
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     def fake_build(config):
@@ -824,8 +824,8 @@ def test_runner_runs_multi_observation_fit(
     )
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: {},
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: ({}, None),
     )
 
     def fake_fit(config):
@@ -863,8 +863,8 @@ def test_runner_multi_observation_fit_preserves_config_path(
     captured = {}
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: {},
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: ({}, None),
     )
 
     def fake_fit(config):
@@ -913,8 +913,8 @@ def test_runner_runs_multi_observation_workflow(
     calls = []
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     monkeypatch.setattr(
@@ -1004,8 +1004,8 @@ def test_runner_multi_observation_run_skips_gaussian_psf(
     built = []
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     monkeypatch.setattr(
@@ -1076,8 +1076,8 @@ def test_runner_multi_observation_select_psf_candidates_skips_gaussian_psf(
     selected = []
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     monkeypatch.setattr(
@@ -1126,8 +1126,8 @@ def test_runner_multi_observation_build_psf_skips_gaussian_psf(
     built = []
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     monkeypatch.setattr(
@@ -1167,8 +1167,8 @@ def test_runner_multi_observation_run_calls_fit_once(
     }
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     monkeypatch.setattr(
@@ -1214,8 +1214,8 @@ def test_runner_multi_observation_run_can_generate_diagnostics(
     }
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     monkeypatch.setattr(
@@ -1470,8 +1470,8 @@ def test_runner_preserves_arbitrary_observation_identifiers(
     }
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     seen = []
@@ -1731,8 +1731,8 @@ def test_runner_multi_observation_fit_builds_noise_artifacts(
     }
 
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     events = []
@@ -1834,8 +1834,8 @@ def test_a_stop_of_the_psf_star_screen_names_its_observation(monkeypatch):
         "r": {"object": {"name": "galaxy_r"}},
     }
     monkeypatch.setattr(
-        "baymorph.runner.resolve_multi_observation_observation_configs",
-        lambda config, base_dir=None: observation_configs,
+        "baymorph.runner.resolve_multi_observation_config",
+        lambda config, base_dir=None: (observation_configs, None),
     )
 
     def fake_select(config):

@@ -1149,7 +1149,17 @@ def make_multi_observation_config(
     joint_config = _python_scalars(joint_config)
 
     # Validate the complete statistical contract before creating any YAML file.
-    build_multi_observation_parameter_layout(joint_config)
+    layout = build_multi_observation_parameter_layout(joint_config)
+
+    # The priors must keep the validated domains of the PSF of each
+    # observation, as when the joint configuration is read.
+    from baymorph.pipeline.multi_observation_config import (
+        validate_multi_observation_psf_domains,
+    )
+
+    validate_multi_observation_psf_domains(
+        observation_configs, layout, model_name=model_name
+    )
 
     # Serialize every file before writing any, so a value that YAML cannot
     # write leaves no partial set of configurations.

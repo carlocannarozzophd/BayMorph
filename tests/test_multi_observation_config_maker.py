@@ -103,7 +103,7 @@ def _sky_parameters(
         "q": {
             "coupling": "shared",
             "prior": _uniform(
-                0.1,
+                0.25,
                 1.0,
             ),
         },

@@ -26,7 +26,7 @@ from baymorph.pipeline.image_preparation import (
     load_image_preparation_products,
 )
 from baymorph.pipeline.multi_observation_config import (
-    resolve_multi_observation_observation_configs,
+    resolve_multi_observation_config,
 )
 from baymorph.pipeline.multi_observation_fit import (
     run_multi_observation_fit_from_config,
@@ -459,6 +459,18 @@ class BayMorphRunner:
 
         return (run_image_preparation(config), False)
 
+    def _multi_observation_configs(self) -> dict[str, dict[str, Any]]:
+        """Return the resolved configuration of every observation.
+
+        The joint configuration is resolved as the fit resolves it, with the
+        coupling of every parameter and the validated domains of the PSF of
+        each observation, so that every joint stage refuses an invalid layout
+        or prior before it reads or writes any product.
+        """
+        return resolve_multi_observation_config(
+            self.config, base_dir=self.config_base_dir
+        )[0]
+
     def prepare_image(self) -> Any:
         """Run image preparation for the configured observations.
 
@@ -473,9 +485,7 @@ class BayMorphRunner:
             observation name to preparation products.
         """
         if self.is_multi_observation:
-            observation_configs = resolve_multi_observation_observation_configs(
-                self.config, base_dir=self.config_base_dir
-            )
+            observation_configs = self._multi_observation_configs()
 
             products = {}
 
@@ -585,9 +595,7 @@ class BayMorphRunner:
             name to candidate products.
         """
         if self.is_multi_observation:
-            observation_configs = resolve_multi_observation_observation_configs(
-                self.config, base_dir=self.config_base_dir
-            )
+            observation_configs = self._multi_observation_configs()
 
             empirical_configs = {
                 name: observation_config
@@ -661,9 +669,7 @@ class BayMorphRunner:
             name to PSF products.
         """
         if self.is_multi_observation:
-            observation_configs = resolve_multi_observation_observation_configs(
-                self.config, base_dir=self.config_base_dir
-            )
+            observation_configs = self._multi_observation_configs()
 
             empirical_configs = {
                 name: observation_config
@@ -754,9 +760,7 @@ class BayMorphRunner:
 
     def _ensure_multi_observation_noise_calibrations(self) -> None:
         """Build required noise calibrations for all observations."""
-        observation_configs = resolve_multi_observation_observation_configs(
-            self.config, base_dir=self.config_base_dir
-        )
+        observation_configs = self._multi_observation_configs()
 
         for observation_name, observation_config in observation_configs.items():
             self._ensure_observation_noise_calibration(

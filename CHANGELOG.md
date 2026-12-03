@@ -92,6 +92,14 @@ and the project follows Semantic Versioning in spirit.
   converge at its default depth raised `ValueError` whatever was asked. A
   control that is not given keeps the default of each part, so the
   rendering of a fit, which gives none, is unchanged.
+* A joint configuration whose priors leave the validated domain of the PSF
+  of an image, such as an axis-ratio prior below 0.25 in an image with an
+  empirical PSF, or whose model has no geometry contract, is now refused by
+  every stage of the runner before any image is prepared, and by
+  `make_multi_observation_config` before any file is written. Before,
+  `baymorph run` prepared every image, built the PSFs and measured the
+  noise, and only the fit refused the configuration; the configuration
+  maker wrote a joint configuration that the fit then refused.
 
 ### Upgrading from 0.7.0
 
