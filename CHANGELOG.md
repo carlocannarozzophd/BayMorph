@@ -85,6 +85,13 @@ and the project follows Semantic Versioning in spirit.
   only on the Sérsic components: a component of these families whose
   adaptive integration does not converge raises `ValueError` whatever it
   says. It must be True or False.
+* The disc with spiral arms of `bulge_disk_spiral` now renders its
+  exponential disc with the controls given to `render`. `integration_order`,
+  `rtol`, `atol`, `max_depth` and `allow_unconverged` reached only the arms,
+  so a disc whose centre the `adaptive` validation renderer could not
+  converge at its default depth raised `ValueError` whatever was asked. A
+  control that is not given keeps the default of each part, so the
+  rendering of a fit, which gives none, is unchanged.
 
 ### Upgrading from 0.7.0
 

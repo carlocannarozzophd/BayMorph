@@ -298,14 +298,25 @@ class LogSpiralDiskComponent:
     ) -> FloatArray:
         """Render the disc and its arms on the requested grid.
 
-        The exponential disc is rendered by the Sérsic rules with
-        ``renderer``; the modulation by the generic rules with the same
-        renderer and ``controls``.
+        The exponential disc is rendered by the Sérsic rules and the
+        modulation by the generic rules, both with ``renderer`` and the
+        same ``controls``: ``integration_order``, ``rtol``, ``atol``,
+        ``max_depth`` and ``allow_unconverged``. A control that is not
+        given keeps the default of each rule, and the defaults differ: see
+        :meth:`baymorph.models.SersicModel.render` and
+        :meth:`baymorph.models.profile.ProfileComponent.render`. The
+        default ``atol`` of the Sérsic rules is 1e-12 per pixel whatever
+        the flux; that of the generic rules is ``FLUX_ATOL`` times the flux
+        of the disc, so that it scales with the flux. A given ``atol`` is
+        the same absolute tolerance for both. ``allow_unconverged`` acts on
+        the disc; the modulation accepts it and still refuses a cell that
+        does not converge.
         """
         return self.exponential.render(
             shape,
             renderer=renderer,
             origin=origin,
+            **controls,
         ) + self.modulation.render(
             shape,
             renderer=renderer,
