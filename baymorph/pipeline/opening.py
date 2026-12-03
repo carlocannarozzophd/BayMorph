@@ -215,7 +215,9 @@ class SkyPosition:
         ------
         ValueError
             If the header has no celestial WCS, or declares one without its
-            pixel scale, or the target falls outside the image.
+            pixel scale, or the target falls outside the image, which covers
+            x from -0.5 to its width minus 0.5 and y likewise, as for a
+            target in pixels.
         """
         if metadata.wcs is None:
             if _wcs_without_scale(metadata):
@@ -238,11 +240,13 @@ class SkyPosition:
         x, y = float(x), float(y)
         width, height = int(metadata.width), int(metadata.height)
 
+        # The extent of a target in pixels, as the configuration maker and the
+        # working region take it: the centre of the first pixel is (0, 0).
         if not (
             math.isfinite(x)
             and math.isfinite(y)
-            and 0.0 <= x <= width - 1
-            and 0.0 <= y <= height - 1
+            and -0.5 <= x <= width - 0.5
+            and -0.5 <= y <= height - 0.5
         ):
             raise ValueError(
                 f"The target at RA {self.ra:.10g}, Dec {self.dec:.10g} (ICRS) falls "

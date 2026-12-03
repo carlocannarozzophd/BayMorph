@@ -95,11 +95,13 @@ class TargetSelector:
 
         height, width = self.image.shape
 
-        if not (0.0 <= x <= width - 1 and 0.0 <= y <= height - 1):
+        # The centre of the first pixel is (0, 0): the image covers x from
+        # -0.5 to its width minus 0.5, as for every target in pixels.
+        if not (-0.5 <= x <= width - 0.5 and -0.5 <= y <= height - 0.5):
             raise ValueError(
                 "Target coordinates must lie inside the image: "
-                f"0 <= x <= {width - 1} and "
-                f"0 <= y <= {height - 1}."
+                f"-0.5 <= x <= {width - 0.5:g} and "
+                f"-0.5 <= y <= {height - 0.5:g}."
             )
 
         return (x, y)
@@ -255,15 +257,15 @@ class TargetSelector:
 
         x_field = widgets.BoundedFloatText(
             value=self._candidate[0],
-            min=0.0,
-            max=float(width - 1),
+            min=-0.5,
+            max=float(width - 0.5),
             step=0.1,
             description="X:",
         )
         y_field = widgets.BoundedFloatText(
             value=self._candidate[1],
-            min=0.0,
-            max=float(height - 1),
+            min=-0.5,
+            max=float(height - 0.5),
             step=0.1,
             description="Y:",
         )

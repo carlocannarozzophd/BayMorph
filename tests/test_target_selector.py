@@ -111,7 +111,7 @@ def test_target_selector_reset_restores_initial_candidate() -> None:
     "position",
     [
         (
-            -0.1,
+            -0.6,
             2.0,
         ),
         (
@@ -120,7 +120,7 @@ def test_target_selector_reset_restores_initial_candidate() -> None:
         ),
         (
             2.0,
-            -0.1,
+            -0.6,
         ),
         (
             2.0,
@@ -278,7 +278,7 @@ def test_advisor_rejects_target_outside_fits_image(
 
     with pytest.raises(
         ValueError,
-        match="inside the FITS image",
+        match="lies outside the image",
     ):
         advisor.set_target_position(
             12.0,

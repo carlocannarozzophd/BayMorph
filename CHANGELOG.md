@@ -28,6 +28,14 @@ and the project follows Semantic Versioning in spirit.
   the sampler entries only when a fit of the evidence mode built its
   sampler. A `fit.likelihood` that is neither a mapping nor a string, the
   type, is refused alike.
+* A target given on the sky, to `baymorph config --target-ra
+  --target-dec`, `make_config_from_fits` or the observation advisor, and a
+  target in pixels given to the advisor by `set_target_position(x, y)` or
+  by clicking with `select_target()`, is now accepted over the same extent
+  as a target in pixels of `baymorph config`: x from -0.5 to the width
+  minus 0.5, and y likewise. They were accepted only from 0 to the width
+  minus 1, so a position on the outer half of an edge pixel was refused
+  there and accepted by `baymorph config`.
 
 ### Fixed
 

@@ -1208,14 +1208,13 @@ class ObservationAdvisor:
         if not np.all(np.isfinite([x, y])):
             raise ValueError("Target coordinates must be finite.")
 
-        height, width = metadata.height, metadata.width
-
-        if not (0.0 <= x <= width - 1 and 0.0 <= y <= height - 1):
-            raise ValueError(
-                "Target coordinates must lie inside the FITS image: "
-                f"0 <= x <= {width - 1} and "
-                f"0 <= y <= {height - 1}."
-            )
+        # The extent of every target in pixels: the centre of the first pixel
+        # is (0, 0), so the image covers x from -0.5 to its width minus 0.5.
+        _require_target_inside_image(
+            {"x": x, "y": y},
+            width=int(metadata.width),
+            height=int(metadata.height),
+        )
 
         position = (x, y)
 

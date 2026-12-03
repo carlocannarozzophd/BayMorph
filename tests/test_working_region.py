@@ -774,8 +774,9 @@ def test_the_advisor_inspects_the_region_about_its_target(tmp_path, monkeypatch)
     monkeypatch.setattr("baymorph.pipeline.advisor.open_observation", refuse_pixels)
 
     assert advisor.set_target_position(399.0, 0.0) == (399.0, 0.0)
+    assert advisor.set_target_position(399.5, -0.5) == (399.5, -0.5)
 
-    with pytest.raises(ValueError, match="inside the FITS image"):
+    with pytest.raises(ValueError, match="lies outside the image"):
         advisor.set_target_position(400.0, 0.0)
 
 
