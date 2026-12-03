@@ -20,7 +20,10 @@ and the project follows Semantic Versioning in spirit.
   `<name>__<image>`, against its declared prior. The verdict is recorded
   under `prior_boundary_diagnostics` in the diagnostics of the joint
   posterior, in `summary()` of the joint result, in `posterior.npz` and in
-  the joint `fit_summary.json`. Before, a joint fit ran neither check.
+  the joint `fit_summary.json`. A position angle or the phase of the spiral
+  arms whose prior is uniform over its period has no bound to touch and is
+  listed as not evaluated, in every coupling. Before, a joint fit ran
+  neither check.
 
 ### Changed
 
@@ -49,8 +52,8 @@ and the project follows Semantic Versioning in spirit.
   minus 0.5, and y likewise. They were accepted only from 0 to the width
   minus 1, so a position on the outer half of an edge pixel was refused
   there and accepted by `baymorph config`.
-* A finished fit is now reloaded after a change that cannot alter it. The
-  digest of the configuration that `COMPLETE.json` records, and that a
+* A finished fit of one image is now reloaded after a change that cannot
+  alter it. The digest of the configuration that `COMPLETE.json` records, and that a
   later run compares before it reuses the fit, no longer covers the
   `diagnostics` section, `outputs.overwrite`, the `progress` flags of
   `fit.sampler.execution` and `fit.fast.execution`, or the priors of the
@@ -60,7 +63,9 @@ and the project follows Semantic Versioning in spirit.
   `FileExistsError`; any other change of the configuration is still
   refused. A finished fit made by another BayMorph source or other library
   versions is refused, as before, and the error now gives that reason
-  rather than a change of configuration.
+  rather than a change of configuration. A joint fit is never reloaded:
+  with `outputs.overwrite: false` it still stops with `FileExistsError`,
+  and its `COMPLETE.json` still digests the whole joint configuration.
 * A joint configuration now refuses an unknown entry of its `fit.sampler`
   or of its `fit.likelihood` when it is read, by every stage of the runner
   and by the joint fit, before any image is prepared, with the rules of the
@@ -82,10 +87,13 @@ and the project follows Semantic Versioning in spirit.
 
 * A top-level section of a configuration written as a list, a number, a
   string, a boolean or `null`, such as a `fit:` line with nothing under
-  it, is refused before any work with the section and the type found.
-  `fit: []` stopped the reading of the configuration with an
-  `AttributeError`, and a `diagnostics` section that was not a mapping was
-  accepted and then stopped the first stage of the run.
+  it, is refused before any work with the section and the type found, and
+  so are a `fit.sampler` and a `fit.likelihood.factorization` that are not
+  mappings. `fit: []` stopped the reading of the configuration with an
+  `AttributeError`, a `diagnostics` section that was not a mapping was
+  accepted and then stopped the first stage of the run, `fit.sampler: []`
+  was replaced by the default sampler, and a factorization that was not a
+  mapping was refused only when the fit built the likelihood.
 * The preparation now refuses a `data.target_position` outside the image,
   written by hand in a configuration, before it writes any file, with the
   size of the image and the extent it covers, as `baymorph config` does.
@@ -110,12 +118,13 @@ and the project follows Semantic Versioning in spirit.
 * The models of `boxy_sersic`, `core_sersic`, `bulge_broken_disk`,
   `bulge_disk_bar`, `bulge_disk_ring` and `bulge_disk_spiral` now accept
   `allow_unconverged` in `render` and `render_components`, as the other
-  families did. They raised `TypeError` when it was given, so the image of
-  their Sérsic components with the `adaptive` validation renderer could
-  not be kept when some pixels were not converged. The keyword still acts
-  only on the Sérsic components: a component of these families whose
-  adaptive integration does not converge raises `ValueError` whatever it
-  says. It must be True or False.
+  families did; they raised `TypeError` when it was given. It acts on the
+  Sérsic bulge and the exponential discs, whose image with the `adaptive`
+  validation renderer can now be kept when some pixels were not converged.
+  The boxy and core-Sérsic profiles, the broken disc, the bar, the ring and
+  the arms accept it and still raise `ValueError` when their adaptive
+  integration does not converge, so it changes nothing for `boxy_sersic`
+  and `core_sersic`. It must be True or False.
 * The disc with spiral arms of `bulge_disk_spiral` now renders its
   exponential disc with the controls given to `render`. `integration_order`,
   `rtol`, `atol`, `max_depth` and `allow_unconverged` reached only the arms,
@@ -123,13 +132,17 @@ and the project follows Semantic Versioning in spirit.
   converge at its default depth raised `ValueError` whatever was asked. A
   control that is not given keeps the default of each part, so the
   rendering of a fit, which gives none, is unchanged.
-* A joint configuration whose priors leave the validated domain of the PSF
-  of an image, such as an axis-ratio prior below 0.25 in an image with an
-  empirical PSF, or whose model has no geometry contract, is now refused by
-  every stage of the runner before any image is prepared, and by
-  `make_multi_observation_config` before any file is written. Before,
+* Every stage of the runner, the preparation and the PSF included, now
+  resolves a joint configuration as the fit does, before any image is
+  prepared: a `fit.multi_observation.parameters` that does not declare
+  exactly the parameters of the model, an invalid coupling or prior, a
+  prior that leaves the validated domain of the PSF of an image, such as an
+  axis-ratio prior below 0.25 in an image with an empirical PSF, or a model
+  without a geometry contract, is refused there.
+  `make_multi_observation_config` also refuses a prior outside the
+  validated domain of the PSF before it writes any file. Before,
   `baymorph run` prepared every image, built the PSFs and measured the
-  noise, and only the fit refused the configuration; the configuration
+  noise, and only the fit refused such a configuration; the configuration
   maker wrote a joint configuration that the fit then refused.
 * In a joint fit of several images, the posterior summary of a shared or
   independent position angle whose prior is uniform over its period is now
@@ -151,10 +164,20 @@ and the project follows Semantic Versioning in spirit.
   `name` in `fit.sampler`, such as `nlive`, under `fit.sampler.init` or
   `fit.sampler.run`, and remove `correlation_logdet_fingerprint` from
   `fit.likelihood`, which 0.7.0 ignored: each is refused before any work,
-  also by a fit of the fast mode.
+  also by a fit of the fast mode. `make_likelihood` refuses
+  `correlation_logdet_fingerprint` too, which it dropped without a word.
 * In a joint configuration, move a native sampler option written beside
   `name` in `fit.sampler`, such as `nlive`, under `fit.sampler.init` or
-  `fit.sampler.run`, as in the configuration of one image.
+  `fit.sampler.run`, as in the configuration of one image, and remove an
+  unknown entry of the joint `fit.likelihood` block, which 0.7.0 ignored
+  when every image declared its own block.
+* In a joint configuration, declare the complete
+  `fit.multi_observation.parameters`, with valid couplings and priors,
+  before running any stage: the preparation, PSF and noise stages now
+  refuse a configuration that the fit would refuse, which 0.7.0 prepared.
+* Correct a `data.target_position` that lies outside the image, which 0.7.0
+  accepted by preparing the detected source nearest to it: the preparation
+  now refuses it before it writes any file.
 
 ---
 

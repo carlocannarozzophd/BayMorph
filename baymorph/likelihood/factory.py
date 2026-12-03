@@ -246,7 +246,6 @@ def _make_correlated_gaussian_likelihood(
             "correlated_gaussian no longer accepts calibration options: "
             "BayMorph fixes the sky-correlation estimator."
         )
-    config.pop("correlation_logdet_fingerprint", None)
 
     gaussian_noise = config.pop(
         "noise",

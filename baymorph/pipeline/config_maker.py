@@ -39,6 +39,7 @@ from baymorph.pipeline.psf_candidate_screen import (
 from baymorph.pipeline.multi_observation_config import (
     build_multi_observation_parameter_layout,
     resolve_multi_observation_observation_configs,
+    validate_multi_observation_psf_domains,
 )
 from baymorph.observation.background import background_parameter_names
 
@@ -1153,10 +1154,6 @@ def make_multi_observation_config(
 
     # The priors must keep the validated domains of the PSF of each
     # observation, as when the joint configuration is read.
-    from baymorph.pipeline.multi_observation_config import (
-        validate_multi_observation_psf_domains,
-    )
-
     validate_multi_observation_psf_domains(
         observation_configs, layout, model_name=model_name
     )

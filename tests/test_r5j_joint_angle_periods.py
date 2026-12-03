@@ -80,7 +80,12 @@ def _config(angle: dict, *, frame: str = "sky") -> dict:
         "fit": {
             "models": ["single_sersic"],
             "likelihood": {"type": "poisson_gaussian"},
-            "sampler": {"name": "dynesty", "nlive": 50, "seed": 4, "n_processes": 1},
+            "sampler": {
+                "name": "dynesty",
+                "seed": 4,
+                "init": {"nlive": 50},
+                "execution": {"processes": 1},
+            },
             "multi_observation": {"parameter_frame": frame, "parameters": parameters},
         },
     }

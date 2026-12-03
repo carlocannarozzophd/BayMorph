@@ -28,7 +28,8 @@ and `simulation`, nor the native sampler options of `fit.sampler.init` and
 `fit.sampler.run`, which BayMorph passes unchanged to the sampler. Every
 top-level section is a mapping of its entries: a section written as a list, a
 number, a string, a boolean or `null`, such as a `fit:` line with nothing
-under it, is rejected with the type found.
+under it, is rejected with the type found, and so are a `fit.sampler` and a
+`fit.likelihood.factorization` that are not mappings.
 
 The completion marker of a fit records a digest of its configuration, and
 the whole file is held to the rule of that digest: every key must be a
@@ -45,7 +46,7 @@ accepted.
 | --- | --- | --- |
 | `object.name`, `data.*` except `data.calibration`, `preparation.*` | the identity of the prepared products | the products of the namespace no longer match and are rejected; use a new namespace or `outputs.overwrite` |
 | `psf.empirical.*` | the identity of the empirical PSF | as above, for the PSF product |
-| `fit.*` | the signature of the fit checkpoint, and the digest of a completed fit except the `progress` flags and the priors of the other models | a checkpoint made with other settings is not resumed, and a completed fit is not reloaded |
+| `fit.*` | the signature of the fit checkpoint, and the digest of a completed fit except `fit.models`, `fit.comparison`, the `progress` flags and the priors of the other models | a checkpoint made with other settings is not resumed, and a completed fit is not reloaded |
 | `diagnostics.*` | nothing scientific | only how completed products are displayed |
 
 With `outputs.overwrite: false`, a completed fit is reloaded only when its

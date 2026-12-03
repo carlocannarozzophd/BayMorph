@@ -104,15 +104,18 @@ when the finished fit was made with another configuration, with other
 BayMorph source code, or with other versions of Python, NumPy, SciPy,
 Astropy or Photutils, or when its `COMPLETE.json` was written by an
 earlier BayMorph, which did not record them. The configuration it compares
-leaves out what cannot change the fit: `diagnostics`, `outputs.overwrite`,
-the `progress` flags of `fit.sampler.execution` and `fit.fast.execution`,
-and the priors of the other models (see
+leaves out what cannot change the fit: `fit.models`, `fit.comparison`,
+`diagnostics`, `outputs.overwrite`, the `progress` flags of
+`fit.sampler.execution` and `fit.fast.execution`, and the priors of the
+other models (see
 [What a change invalidates](../reference/CONFIGURATION.md#what-a-change-invalidates)).
 A fit made under `outputs.overwrite: true` is therefore reloaded by a later
 run under `false`, and so is a fit whose figures are asked in another
 format. To fit again, set
 `outputs.overwrite: true`, or, better, give the analysis a new
-`object.name`, so that the earlier results stay as they are.
+`object.name`, so that the earlier results stay as they are. A joint fit of
+several images is never reloaded: with `outputs.overwrite: false` it stops
+with `FileExistsError` whenever its `COMPLETE.json` exists.
 
 A fit interrupted before it finished resumes from its checkpoint when the
 sampler keeps one: set `fit.sampler.init.filepath: auto` for Nautilus, or

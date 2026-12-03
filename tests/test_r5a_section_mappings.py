@@ -89,3 +89,41 @@ def test_mappings_are_still_accepted():
 
     assert resolved["diagnostics"]["format"] == "png"
     assert resolved["fit"]["models"] == ["single_sersic"]
+
+
+@pytest.mark.parametrize(
+    ("value", "found"), [([], "list"), (None, "null"), ("nautilus", "str")]
+)
+def test_a_sampler_section_that_is_not_a_mapping_is_refused(value, found):
+    """A list was replaced by the defaults, null or a string stopped elsewhere."""
+    config = _minimal()
+    config["fit"] = {"sampler": value}
+    message = rf"Config section 'fit.sampler' must be a mapping, not {found}\."
+
+    with pytest.raises(TypeError, match=message):
+        resolve_config(config)
+
+
+@pytest.mark.parametrize("value", [[], "nngp", 24])
+def test_a_factorization_that_is_not_a_mapping_is_refused(value):
+    config = _minimal()
+    config["fit"] = {
+        "likelihood": {"type": "correlated_gaussian", "factorization": value}
+    }
+
+    with pytest.raises(
+        TypeError, match="fit.likelihood.factorization must be a mapping"
+    ):
+        resolve_config(config)
+
+
+def test_a_factorization_written_as_null_still_resolves():
+    """The likelihood reads a null factorization as none given."""
+    config = _minimal()
+    config["fit"] = {
+        "likelihood": {"type": "correlated_gaussian", "factorization": None}
+    }
+
+    resolved = resolve_config(config)
+
+    assert resolved["fit"]["likelihood"]["type"] == "correlated_gaussian"

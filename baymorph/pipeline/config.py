@@ -634,6 +634,18 @@ def validate_config(config: dict[str, Any]) -> None:
                 f"Config section '{section}' must be a mapping, not {found}."
             )
 
+    # The sampler section is closed too: a list was replaced by the defaults,
+    # and null or a string stopped the resolution with an unrelated error.
+    fit_section = config.get("fit") or {}
+
+    if "sampler" in fit_section and not isinstance(fit_section["sampler"], Mapping):
+        value = fit_section["sampler"]
+        found = "null" if value is None else type(value).__name__
+
+        raise TypeError(
+            f"Config section 'fit.sampler' must be a mapping, not {found}."
+        )
+
     missing = [key for key in REQUIRED_TOP_LEVEL_KEYS if key not in config]
 
     if missing:
@@ -1131,10 +1143,10 @@ def _refuse_unrecordable_values(value: Any, path: str) -> None:
     settings; the whole configuration is held to their rule. A YAML file can
     hold a date, a set, a non-finite number or a non-string key, which they
     cannot hash, so the run would stop only after the sampling; these are
-    refused here, before any work, with the key path. ``null`` stays legal. A Python object passed in
-    a dictionary configuration, such as a native sampler option, is not
-    judged here: the fit checks that it can record the configuration before
-    it samples.
+    refused here, before any work, with the key path. ``null`` stays legal.
+    A Python object passed in a dictionary configuration, such as a native
+    sampler option, is not judged here: the fit checks that it can record
+    the configuration before it samples.
     """
     where = path or "the top level"
 
@@ -1263,8 +1275,14 @@ def _refuse_unknown_likelihood_entries(likelihood: Any) -> None:
 
     factorization = likelihood.get("factorization")
 
-    if not isinstance(factorization, Mapping):
+    if factorization is None:
         return
+
+    if not isinstance(factorization, Mapping):
+        raise TypeError(
+            "Config fit.likelihood.factorization must be a mapping, not "
+            f"{type(factorization).__name__}."
+        )
 
     known = NEAREST_NEIGHBOR_FACTORIZATION_OPTIONS
     unknown = sorted(set(factorization) - set(known), key=str)
