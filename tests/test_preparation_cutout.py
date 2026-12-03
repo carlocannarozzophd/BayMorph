@@ -5,41 +5,51 @@ falls below the sky, and sets from it the cutout, out to 1 sky scale plus the
 margin by default, and the noise region, beyond 0.3 sky scales. These tests
 check the radii against Sérsic galaxies whose radii they know, the sides and
 the bounds of automatic and fixed cutouts, every stop with its remedy, the
-warnings, the identity and the record, the rules of version 3 of the stage and
-the rules of version 2 that stay as alternatives, and the acceptance of the
-stage: on a galaxy of index 4 and axis ratio 0.67 on a sky gradient, the light
-at each radius lies near its threshold and the radii do not follow the side of
-the image.
+warnings, the identity and the record, the rules of version 4 of the stage
+(the zeros, the target sources, the FWHM of the PSF of the header and the
+check that the image holds noise) and the rules of version 2 that stay as
+alternatives, and the acceptance of the stage: on a galaxy of index 4 and
+axis ratio 0.67 on a sky gradient, the light at each radius lies near its
+threshold and the radii do not follow the side of the image.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 from astropy.io import fits
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import correlate1d, gaussian_filter
 from scipy.special import gammaincinv
 
 import baymorph.preparation.cutout as cutout_module
 import baymorph.preparation.opening as opening
-from baymorph.preparation.contaminants import FIRST_PASS_MASKS_AND_KEPT
+from baymorph.preparation.contaminants import (
+    FIRST_PASS_MASKS_AND_KEPT,
+    NO_PASS_MADE,
+    TARGET_SOURCE_GROWTH_PIXELS,
+)
 from baymorph.preparation.cutout import (
     AUTOMATIC_CUTOUT_LIMITATION,
     CUTOUT_LIGHT_THRESHOLD,
     CUTOUT_STAGE,
     CUTOUT_VERSION,
+    DETECTION_THRESHOLD_PASSES,
     FAR_SKY_LIMITATION,
+    MASK_GROWTH_PIXELS,
     MINIMUM_NOISE_PIXELS,
+    NOISE_FREE_RATIO,
     NOISE_LIGHT_THRESHOLD,
     RELEASE_KEPT_OUT,
     RELEASE_KEPT_OUT_PASSES,
     RELEASE_LIMITATION,
     RELEASE_ONE_PASS,
+    RELEASE_PASSES,
     RELEASE_RULES,
     cutout_from_settings,
     noise_region,
@@ -47,8 +57,9 @@ from baymorph.preparation.cutout import (
     rule,
     source_mask,
 )
+from baymorph.preparation.detection import SMOOTHING_SIGMA
 from baymorph.preparation.identity import stage_identity
-from baymorph.preparation.masks import read_curated_mask
+from baymorph.preparation.masks import read_curated_mask, zero_pixels
 from baymorph.preparation.opening import open_image
 from baymorph.preparation.profile import (
     CALIBRATED_ERROR,
@@ -116,10 +127,43 @@ def _galaxy(seed=1):
     return _sersic(shape, *CENTRE) + _noise(shape, seed)
 
 
-def _inputs(tmp_path: Path, image, position=CENTRE, name="image.fits", **settings):
-    """Write ``image``, open it and check the target position."""
+SMOOTHED_KERNEL_SIGMA = 0.4963
+"""Width, in pixels, of the Gaussian kernel of the correlated noise of the
+sky tests, whose neighbours correlate by 0.254."""
+
+
+def _smoothing_kernel() -> np.ndarray:
+    """Return that kernel, sampled to 4 pixels each side, of unit sum of
+    squares, so that the smoothed noise keeps a unit pixel scale."""
+    offsets = np.arange(-4, 5)
+    kernel = np.exp(-0.5 * (offsets / SMOOTHED_KERNEL_SIGMA) ** 2)
+
+    return kernel / np.sqrt(np.sum(kernel**2))
+
+
+def _smoothed_noise(shape, seed):
+    """Return white noise smoothed by that kernel along both axes, cut from a
+    larger field so that no pixel is smoothed with the zeros beyond an edge."""
+    kernel = _smoothing_kernel()
+    white = _noise((shape[0] + 8, shape[1] + 8), seed)
+    smooth = correlate1d(white, kernel, axis=0, mode="constant")
+    smooth = correlate1d(smooth, kernel, axis=1, mode="constant")
+
+    return smooth[4:-4, 4:-4]
+
+
+def _inputs(
+    tmp_path: Path,
+    image,
+    position=CENTRE,
+    name="image.fits",
+    header=None,
+    **settings,
+):
+    """Write ``image``, with ``header`` if given, open it and check the target
+    position."""
     path = tmp_path / name
-    fits.PrimaryHDU(np.asarray(image, np.float32)).writeto(path)
+    fits.PrimaryHDU(np.asarray(image, np.float32), header=header).writeto(path)
     opened = open_image(path, project_root=tmp_path, **settings)
 
     return opened, resolve_target(opened, {"x": position[0], "y": position[1]})
@@ -584,12 +628,12 @@ def test_the_radii_of_a_split_galaxy_follow_its_light(tmp_path) -> None:
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "A known limitation of the release of version 3, to be settled before "
+        "A known limitation of the release of version 4, to be settled before "
         "the release enters the mask of the likelihood: the ellipse of the "
         "annuli, kept in both passes, comes from the small piece of the disc "
         "that the deblending keeps as the target segment, q of about 0.51 for "
         "a round disc, and the second pass about it, with the pieces that the "
-        "first pass kept out of its level, releases only 57 of its 108 pieces."
+        "first pass kept out of its level, releases only 67 of its 109 pieces."
     ),
 )
 def test_the_pieces_of_a_split_galaxy_stay_in_its_profile(tmp_path) -> None:
@@ -606,7 +650,7 @@ def test_the_release_reads_the_far_sky_beyond_the_last_complete_annulus(
     # The far sky of each ellipse is measured once: the release reads its
     # plane beyond the last complete annulus, the profile its plane and scale.
     # The release of version 2, given explicitly, reads its passes when it is
-    # called; the record of the rule states the stage's, whatever the call.
+    # called, and the record of the rule states the rules of that call.
     calls = []
     measure = cutout_module.reference_sky
 
@@ -641,7 +685,9 @@ def test_the_release_reads_the_far_sky_beyond_the_last_complete_annulus(
         assert level["beyond_the_last_complete_annulus"] == "the plane of the far sky"
         assert cutout.record["far_sky"]["compared_sectors"] >= 4
         assert cutout.record["release"]["passes"] == passes
-        assert cutout.record["rule"] == rule()
+        # Version 4: the rule describes the rules the call takes, not the defaults.
+        assert cutout.record["rule"] == rule(RELEASE_ONE_PASS, MEDIAN_WEIGHT)
+        assert cutout.record["rule"]["release_passes"] == passes
 
     assert rule()["far_sky_sector_half_share"] == SECTOR_HALF_SHARE
     assert rule()["release_level_first_pass_leaves_out"] == "the other detections"
@@ -765,6 +811,351 @@ def test_the_configuration_and_the_curated_mask_must_agree(tmp_path) -> None:
     assert cutout.record["curated_mask"]["excluded_pixels"] == int(mask.sum())
 
 
+# --- The noise, the zeros, the target sources and the PSF --------------------------
+
+
+def test_an_image_without_noise_stops_with_the_remedy(tmp_path) -> None:
+    # Mocks without noise. On a sky of zero the far sky holds the smooth wings
+    # of an exponential galaxy, which the check of the far sky sees. With a
+    # sky of 10 added, those wings fall below the precision of the pixels
+    # beyond about 90 pixels, and the detection finds no scatter at all, as
+    # on a flat image. The wings of a galaxy of index 4 reach the far sky.
+    shape = (601, 601)
+    exponential = _sersic(shape, *CENTRE)
+    index_4 = _sersic(shape, *CENTRE, re=50.0, n=4.0, q=0.67, theta=0.5)
+    remedy = re.escape("The image holds no noise: add noise to the mock.")
+    far_sky = (
+        f"^{remedy} In the far sky beyond .* pixels from the target position, the "
+        r"scatter between horizontally adjacent pixels.* below 0\.1: that scale "
+        "measures smooth light, not noise"
+    )
+    detection = f"^{remedy} The detection finds no scatter about the sky plane"
+
+    for name, image, message in (
+        ("exponential.fits", exponential, far_sky),
+        ("exponential_on_sky.fits", exponential + 10.0, detection),
+        ("flat.fits", np.full(shape, 10.0), detection),
+        ("index_4_on_sky.fits", index_4 + 10.0, far_sky),
+    ):
+        opened, target = _inputs(tmp_path, image, name=name)
+
+        with pytest.raises(ValueError, match=message):
+            resolve_cutout(opened, target, mode="auto")
+
+
+def test_white_and_correlated_noise_pass_the_check_of_the_noise(tmp_path) -> None:
+    # For stationary noise whose neighbours correlate by rho_1, the scatter
+    # between horizontally adjacent pixels over sqrt(2) is sqrt(1 - rho_1)
+    # times the scale: 1 for white noise, 0.86 for the correlated noise of
+    # the sky tests, far above the limit.
+    shape = (601, 601)
+    kernel = _smoothing_kernel()
+    rho_1 = float(np.sum(kernel[1:] * kernel[:-1]))
+
+    assert rho_1 == pytest.approx(0.254, abs=5e-4)
+
+    for name, noise, correlation in (
+        ("white.fits", _noise(shape, 1), 0.0),
+        ("correlated.fits", _smoothed_noise(shape, 11), rho_1),
+    ):
+        opened, target = _inputs(tmp_path, _sersic(shape, *CENTRE) + noise, name=name)
+
+        cutout = resolve_cutout(opened, target, mode="auto")
+        check = cutout.record["noise_free_check"]
+
+        assert check["ratio"] >= NOISE_FREE_RATIO
+        assert check["ratio"] == pytest.approx(math.sqrt(1.0 - correlation), rel=0.05)
+        assert check["ratio"] == pytest.approx(
+            check["neighbour_scale"] / check["sky_scale"]
+        )
+        assert check["sky_scale"] == cutout.reference.scale
+        assert check["pairs"] > 0
+
+
+def test_the_check_of_the_noise_stops_on_smooth_light_and_strong_smoothing() -> None:
+    # White noise smoothed by a Gaussian of 3 pixels keeps a ratio of about
+    # sqrt(1 - exp(-1/36)) = 0.17; of 8 pixels, about 0.06, below the limit.
+    # The gradient of a plane shifts every difference alike and changes
+    # nothing; a plane without noise leaves no scatter between neighbours.
+    shape = (400, 400)
+    region = np.ones(shape, dtype=bool)
+    white = _noise(shape, 12)
+    columns = np.indices(shape)[1]
+    check = cutout_module._check_noise(white, region, float(np.std(white)), 150.0)
+    tilted = cutout_module._check_noise(
+        white + 0.05 * columns, region, float(np.std(white)), 150.0
+    )
+
+    assert check["ratio"] == pytest.approx(1.0, abs=0.02)
+    assert check["limit"] == NOISE_FREE_RATIO
+    assert check["pairs"] == 400 * 399
+    assert tilted["ratio"] == pytest.approx(check["ratio"], rel=1e-9)
+
+    smooth = gaussian_filter(white, 3.0)
+    expected = math.sqrt(1.0 - math.exp(-1.0 / 36.0))
+
+    assert cutout_module._check_noise(smooth, region, float(np.std(smooth)), 150.0)[
+        "ratio"
+    ] == pytest.approx(expected, rel=0.1)
+
+    smoother = gaussian_filter(white, 8.0)
+
+    with pytest.raises(ValueError, match=r"below 0\.1: that scale measures smooth"):
+        cutout_module._check_noise(smoother, region, float(np.std(smoother)), 150.0)
+
+    with pytest.raises(ValueError, match="holds no noise.*below 0.1"):
+        cutout_module._check_noise(0.05 * columns, region, 1.0, 150.0)
+
+    for scale in (0.0, math.nan):
+        with pytest.raises(ValueError, match="holds no noise.*no scatter about"):
+            cutout_module._check_noise(white, region, scale, 150.0)
+
+    # A far sky of isolated pixels has no neighbours to compare.
+    checkerboard = np.indices(shape).sum(axis=0) % 2 == 0
+
+    with pytest.raises(ValueError, match="no two horizontally adjacent pixels"):
+        cutout_module._check_noise(white, checkerboard, 1.0, 150.0)
+
+
+def test_a_lone_target_makes_no_pass_through_the_stage(tmp_path) -> None:
+    # At four noise scales the detection finds the galaxy alone: the release
+    # has nothing to release, makes no pass and says so, the annuli take the
+    # ellipse of the target segment, and the stage measures the radii.
+    opened, target = _inputs(tmp_path, _galaxy())
+
+    cutout = resolve_cutout(opened, target, mode="auto", n_sigma=4.0)
+    release = cutout.record["release"]
+
+    assert cutout.detection.count == 1
+    assert cutout.release.passes == release["passes"] == 0
+    assert cutout.release.kept == cutout.release.released == ()
+    assert release["level"]["first_pass_leaves_out"].startswith(NO_PASS_MADE)
+    assert release["level"]["second_pass_leaves_out"] is None
+    assert release["ellipse"]["from"] == "the target segment"
+    assert cutout.release.target_sources is not None
+    # The rule of the stage still states its two passes, which a lone target
+    # does not need.
+    assert cutout.record["rule"]["release_passes"] == RELEASE_KEPT_OUT_PASSES
+    assert cutout.cutout_radius == pytest.approx(
+        _radius_at(CUTOUT_LIGHT_THRESHOLD), rel=0.1
+    )
+    assert cutout.noise_radius == pytest.approx(
+        _radius_at(NOISE_LIGHT_THRESHOLD), rel=0.1
+    )
+
+
+def test_the_zeros_are_left_out_and_count_as_masked(tmp_path, monkeypatch) -> None:
+    # Two blocks of 7 x 7 exact zeros in an image stored in floating point,
+    # one on the galaxy, 27 to 35 pixels from its centre, one in a corner of
+    # the far sky. The detection leaves them out; the far sky, the noise
+    # region and the profile leave them out without growing them; and the
+    # profile counts them as masked, not as outside the image, so that its
+    # annuli are as complete as without any mask.
+    image = _galaxy()
+    zeros = np.zeros(image.shape, dtype=bool)
+    zeros[297:304, 327:334] = True
+    zeros[20:27, 20:27] = True
+    image[zeros] = 0.0
+    calls = []
+    profile = cutout_module.elliptical_profile
+
+    def captured(pixels, masked, ellipse, **keywords):
+        calls.append((np.array(masked, dtype=bool), keywords))
+
+        return profile(pixels, masked, ellipse, **keywords)
+
+    monkeypatch.setattr(cutout_module, "elliptical_profile", captured)
+    opened, target = _inputs(tmp_path, image)
+
+    cutout = resolve_cutout(opened, target, mode="auto")
+    ((masked, keywords),) = calls
+    labels, ellipse = cutout.detection.labels, cutout.ellipse
+    left_out = source_mask(labels, opened.no_data, zeros)
+    far = noise_region(left_out, ellipse, cutout.reference.radius)
+    without = noise_region(
+        source_mask(labels, opened.no_data), ellipse, cutout.reference.radius
+    )
+    bare = profile(opened.pixels, np.zeros(image.shape, bool), ellipse, **keywords)
+    record = cutout.record["zeros"]
+
+    assert record["zeros"] == record["excluded_pixels"] == 98
+    assert record["excluded"] is True
+    assert np.array_equal(zero_pixels(opened).pixels, zeros)
+    assert not np.any(opened.no_data)
+    assert np.all(cutout.detection.excluded[zeros])
+    assert not np.any(labels[zeros])
+    # The far sky: the corner block would lie in it, and its neighbours do.
+    assert np.all(without[20:27, 20:27])
+    assert not np.any(far & zeros)
+    assert np.all(far[27, 20:27]) and np.all(far[20:27, 27])
+    assert np.count_nonzero(far) == cutout.record["far_sky"]["pixels_before_clipping"]
+    assert cutout.noise_pixels == np.count_nonzero(
+        noise_region(left_out, ellipse, cutout.noise_radius)
+    )
+    assert "the excluded zeros" in cutout.record["noise_region"]["masks"]
+    # The profile: the block on the galaxy masked, its neighbours not.
+    assert np.all(masked[zeros])
+    assert not np.any(masked[296, 327:334]) and not np.any(masked[304, 327:334])
+    assert not np.any(keywords["no_data"])
+    assert np.array_equal(cutout.profile.in_image, bare.in_image)
+    assert np.array_equal(cutout.profile.complete, bare.complete)
+    assert not np.any(cutout.profile.enclosed)
+    assert cutout.warnings == ()
+
+
+def test_compact_sources_on_the_target_enter_the_profile_masks(
+    tmp_path, monkeypatch
+) -> None:
+    # A star of 50 sky scales and a FWHM of 2.5 pixels on the disc of a
+    # galaxy, 130 pixels from its centre, beyond the inner radius: the star
+    # lies inside the target segment, the release finds it as a target
+    # source, and the profile leaves out its mask, grown like the masks of
+    # the other sources. With preparation.masking.target_sources false the
+    # star stays in the profile.
+    shape = (601, 601)
+    rows, columns = np.indices(shape)
+    x, y = CENTRE[0] + 130.0 * math.cos(1.0), CENTRE[1] + 130.0 * math.sin(1.0)
+    width = 2.5 / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+    star = 50.0 * np.exp(-0.5 * ((columns - x) ** 2 + (rows - y) ** 2) / width**2)
+    image = _sersic(shape, *CENTRE, level=50.0, re=40.0) + star + _noise(shape, 21)
+    masks = []
+    profile = cutout_module.elliptical_profile
+
+    def captured(pixels, masked, ellipse, **keywords):
+        masks.append(np.array(masked, dtype=bool))
+
+        return profile(pixels, masked, ellipse, **keywords)
+
+    monkeypatch.setattr(cutout_module, "elliptical_profile", captured)
+    opened, target = _inputs(tmp_path, image)
+
+    cutout = resolve_cutout(opened, target, mode="auto")
+    off = resolve_cutout(opened, target, mode="auto", target_sources=False)
+    sources = cutout.release.target_sources
+    (taken,) = [group for group in sources.groups if group["taken"]]
+    mask = sources.mask(TARGET_SOURCE_GROWTH_PIXELS)
+
+    assert TARGET_SOURCE_GROWTH_PIXELS == MASK_GROWTH_PIXELS
+    assert len(masks) == 2
+    assert cutout.detection.labels[round(y), round(x)] == cutout.release.target
+    assert sources.count == 1
+    assert math.hypot(taken["x"] - x, taken["y"] - y) <= 1.0
+    assert taken["radius"] > sources.r_in
+    assert np.count_nonzero(mask) > 0
+    assert np.all(masks[0][mask])
+    assert cutout.record["release"]["target_sources"]["count"] == 1
+    assert off.release.target_sources is None
+    assert off.record["release"]["target_sources"] is None
+    assert not np.any(masks[1][mask])
+    assert off.record["settings"]["target_sources"] is False
+    assert off.identity != cutout.identity
+
+
+def test_the_fwhm_of_the_psf_in_arcseconds_takes_the_pixel_scale(tmp_path) -> None:
+    # A FWHM of 0.8 arcsec in the header, over a declared pixel scale of 0.2
+    # arcsec, is 4 pixels, which the target sources combine with the width of
+    # the smoothing. The same file at another pixel scale gives another FWHM
+    # in pixels, and so another identity, with the same pixels and target.
+    header = fits.Header()
+    header["FWHM"] = (0.8, "FWHM of the PSF")
+    header["FWHMUNIT"] = "arcsec"
+    opened, target = _inputs(tmp_path, _galaxy(), header=header, pixel_scale=0.2)
+    coarse = open_image(tmp_path / "image.fits", project_root=tmp_path, pixel_scale=0.4)
+    coarse_target = resolve_target(coarse, {"x": CENTRE[0], "y": CENTRE[1]})
+
+    cutout = resolve_cutout(opened, target, mode="auto")
+    other = resolve_cutout(coarse, coarse_target, mode="auto")
+    psf = cutout.record["psf_fwhm"]
+    smoothing = 2.0 * math.sqrt(2.0 * math.log(2.0)) * SMOOTHING_SIGMA
+
+    assert psf["pixels"] == pytest.approx(4.0)
+    assert psf["pixel_scale"] == 0.2
+    assert psf["header"]["unit"] == "arcsec"
+    assert cutout.release.target_sources.w_header == pytest.approx(
+        math.hypot(4.0, smoothing)
+    )
+    assert other.record["psf_fwhm"]["pixels"] == pytest.approx(2.0)
+    assert coarse.image_identity == opened.image_identity
+    assert coarse_target.identity == target.identity
+    assert other.identity != cutout.identity
+    assert cutout.identity == _identity(cutout, opened, target)
+
+
+@pytest.mark.parametrize(
+    ("cards", "settings", "pixels", "why"),
+    [
+        ([("FWHM", 4.0, "FWHM of the PSF in pixels")], {}, 4.0, "in pixels."),
+        ([("FWHM", 0.8, "FWHM of the PSF")], {}, None, "its reading is ambiguous"),
+        ([], {}, None, "its reading is missing"),
+        (
+            [("FWHM", 0.8, "FWHM of the PSF"), ("FWHMUNIT", "arcsec", None)],
+            {},
+            None,
+            "no pixel scale to convert it: declare data.pixel_scale",
+        ),
+        (
+            [("FWHM", 0.0, "FWHM of the PSF in pixels")],
+            {},
+            None,
+            "not a finite positive number",
+        ),
+        (
+            [("FWHM", -0.8, "FWHM of the PSF"), ("FWHMUNIT", "arcsec", None)],
+            {"pixel_scale": 0.2},
+            None,
+            "not a finite positive number",
+        ),
+    ],
+)
+def test_the_fwhm_of_the_psf_is_taken_only_from_a_usable_reading(
+    tmp_path, cards, settings, pixels, why
+) -> None:
+    header = fits.Header()
+
+    for key, value, comment in cards:
+        header[key] = value if comment is None else (value, comment)
+
+    image = np.random.default_rng(0).normal(0.0, 1.0, (101, 101))
+    opened, _ = _inputs(tmp_path, image, (50.0, 50.0), header=header, **settings)
+
+    psf = cutout_module._psf_fwhm(opened)
+
+    assert psf["pixels"] == pixels
+    assert why in psf["why"]
+    assert psf["header"] == opened.reading["psf_fwhm"].as_dict()
+
+
+def test_the_warnings_of_the_threshold_and_of_the_zeros_are_kept(
+    tmp_path, monkeypatch
+) -> None:
+    # The detection warns when its threshold could not be measured on the
+    # sky alone, the zeros when they cannot be told from data: the stage
+    # keeps both, in that order, after those of the target segment.
+    find, zeros_of = cutout_module.detect, cutout_module.zero_pixels
+    monkeypatch.setattr(
+        cutout_module,
+        "detect",
+        lambda image, **keywords: replace(
+            find(image, **keywords), threshold_warning="The threshold warns."
+        ),
+    )
+    monkeypatch.setattr(
+        cutout_module,
+        "zero_pixels",
+        lambda opened: replace(zeros_of(opened), warning="The zeros warn."),
+    )
+    opened, target = _inputs(tmp_path, _galaxy())
+
+    cutout = resolve_cutout(opened, target, mode="auto")
+
+    assert cutout.warnings == ("The threshold warns.", "The zeros warn.")
+    assert cutout.record["warnings"] == list(cutout.warnings)
+    assert cutout.record["zeros"]["warning"] == "The zeros warn."
+    assert cutout.record["detection"]["threshold_measurement"]["warning"] == (
+        "The threshold warns."
+    )
+
+
 # --- Warnings, settings, identity and record ---------------------------------------
 
 
@@ -817,6 +1208,7 @@ def test_the_settings_of_a_configuration_reach_the_stage(tmp_path) -> None:
     config["preparation"] = {
         "noise": {"light_threshold": 1.0},
         "detection": {"n_sigma": 4.0},
+        "masking": {"target_sources": False},
     }
 
     cutout = cutout_from_settings(read_preparation_settings(config), opened, target)
@@ -828,13 +1220,16 @@ def test_the_settings_of_a_configuration_reach_the_stage(tmp_path) -> None:
         noise_threshold=1.0,
         sky_margin=10.0,
         n_sigma=4.0,
+        target_sources=False,
     )
 
     assert cutout.identity == direct.identity
     assert cutout.record["settings"]["cutout_threshold"] == 3.0
     assert cutout.record["settings"]["noise_threshold"] == 1.0
     assert cutout.record["settings"]["sky_margin"] == 10.0
+    assert cutout.record["settings"]["target_sources"] is False
     assert cutout.record["detection"]["settings"]["n_sigma"] == 4.0
+    assert cutout.release.target_sources is None
 
 
 def test_the_identity_follows_the_settings_the_target_and_the_pixels(
@@ -883,6 +1278,28 @@ def test_the_record_is_json_and_the_product_round_trips(tmp_path) -> None:
     assert record["curated_mask"] is None
     assert record["image_identity"] == opened.image_identity
     assert record["target_identity"] == target.identity
+    # The zeros, the FWHM of the PSF, the check that the image holds noise and
+    # the measurement of the threshold of the detection.
+    assert record["zeros"] == json.loads(json.dumps(zero_pixels(opened).as_dict()))
+    assert record["zeros"]["excluded_pixels"] == 0
+    assert record["psf_fwhm"]["pixels"] is None
+    assert "no usable FWHM" in record["psf_fwhm"]["why"]
+    assert set(record["noise_free_check"]) == {
+        "ratio",
+        "limit",
+        "neighbour_scale",
+        "sky_scale",
+        "pairs",
+        "rule",
+    }
+    assert record["noise_free_check"]["limit"] == NOISE_FREE_RATIO
+    assert record["noise_free_check"]["ratio"] >= NOISE_FREE_RATIO
+    assert record["detection"]["threshold_measurement"] == json.loads(
+        json.dumps(cutout.detection.threshold_record())
+    )
+    assert record["detection"]["settings"]["threshold_passes"] == (
+        DETECTION_THRESHOLD_PASSES
+    )
 
     store = ProductStore(tmp_path / "products")
     store.save(cutout.product())
@@ -894,15 +1311,47 @@ def test_the_record_is_json_and_the_product_round_trips(tmp_path) -> None:
     assert np.array_equal(loaded.arrays["profile_complete"], cutout.profile.complete)
 
 
+def _identity(
+    cutout,
+    opened,
+    target,
+    release_rule=RELEASE_KEPT_OUT,
+    weight_rule=CALIBRATED_ERROR,
+) -> str:
+    """Return the identity that the stage states for ``cutout``: its settings,
+    the rule of its call, the FWHM of the PSF it took, in pixels, and the name
+    of each rule of the call other than the stage's."""
+    record = cutout.record
+    settings = {
+        **record["settings"],
+        "rule": rule(release_rule, weight_rule),
+        "without_effect": list(record["without_effect"]),
+        "psf_fwhm_pixels": record["psf_fwhm"]["pixels"],
+    }
+
+    if release_rule != RELEASE_KEPT_OUT:
+        settings["release_rule"] = release_rule
+
+    if weight_rule != CALIBRATED_ERROR:
+        settings["weight_rule"] = weight_rule
+
+    return stage_identity(
+        stage=CUTOUT_STAGE,
+        version=CUTOUT_VERSION,
+        settings=settings,
+        upstream={"image": opened.image_identity, "target": target.identity},
+    )
+
+
 def test_the_rules_of_the_stage_enter_the_identity_and_the_record(
     tmp_path, monkeypatch
 ) -> None:
     # The rules of the stage, given or not, are the default. The galaxy has
     # no sibling, so the second pass that keeps the first ellipse repeats the
     # first pass, and one far sky is measured; each rule of version 2 still
-    # makes its own identity, and the record names both rules and how the
-    # weights of the fit were set. The fit and both radii take the rule of the
-    # weights of the call.
+    # makes its own identity, which names it, and the record names both rules,
+    # describes them in its rule and says how the weights of the fit were set.
+    # The fit and both radii take the rule of the weights of the call.
     calls = []
     measure = cutout_module.reference_sky
 
@@ -986,7 +1435,11 @@ def test_the_rules_of_the_stage_enter_the_identity_and_the_record(
         )
         assert record["fit_errors"] == json.loads(json.dumps(weighting))
         assert record["fit_errors"]["rule"] == weight_rule
-        assert record["rule"] == rule()
+        # Version 4: the rule describes the rules the call takes, not the defaults.
+        assert record["rule"] == json.loads(json.dumps(rule(release_rule, weight_rule)))
+        assert cutout.identity == _identity(
+            cutout, opened, target, release_rule, weight_rule
+        )
         assert cutout.profile.sector_pixels == (
             CALIBRATED_SECTOR_PIXELS if calibrated else MINIMUM_SECTOR_PIXELS
         )
@@ -1011,6 +1464,17 @@ def test_the_rules_of_the_stage_enter_the_identity_and_the_record(
             equal_nan=True,
         )
 
+    # The call with both rules of version 2 states them, not the stage's.
+    stated = median.record["rule"]
+
+    assert stated["release_passes"] == RELEASE_PASSES == 1
+    assert stated["release_second_pass_keeps"] is None
+    assert stated["release_level_second_pass_leaves_out"] is None
+    assert stated["fit_weights"] == MEDIAN_WEIGHT
+    assert stated["minimum_sector_pixels"] == MINIMUM_SECTOR_PIXELS
+    assert stated["calibration_annuli"] is None
+    assert stated != plain.record["rule"]
+
     # Under the calibrated pixel error the product holds the scatter of the
     # pixels of each annulus.
     cutout = cutouts[RELEASE_KEPT_OUT, CALIBRATED_ERROR]
@@ -1024,12 +1488,16 @@ def test_the_rules_of_the_stage_enter_the_identity_and_the_record(
     )
 
 
-def test_the_stage_is_version_3_by_default(tmp_path, monkeypatch) -> None:
-    # Version 3: the release keeps the ellipse of the target segment in both
+def test_the_stage_is_version_4_by_default(tmp_path, monkeypatch) -> None:
+    # Version 4: the detection measures its threshold on the sky alone and
+    # leaves out the zeros, the release reads the local excess and masks the
+    # compact sources on the target, and the far sky must hold noise. As in
+    # version 3, the release keeps the ellipse of the target segment in both
     # passes and leaves out of the level of the second the masks of the first
     # and the segments it kept, and the fit weighs each annulus by its
-    # calibrated pixel error. No rule name enters the identity, and the
-    # galaxy, without siblings, needs one far sky.
+    # calibrated pixel error. No rule name enters the identity, which holds
+    # the FWHM of the PSF taken, none here, and the galaxy, without siblings,
+    # needs one far sky.
     calls = []
     measure = cutout_module.reference_sky
 
@@ -1047,15 +1515,25 @@ def test_the_stage_is_version_3_by_default(tmp_path, monkeypatch) -> None:
     product = cutout.product()
     stated = rule()
 
-    assert CUTOUT_VERSION == 3
-    assert product.version == 3
-    assert record["version"] == 3
+    assert CUTOUT_VERSION == 4
+    assert product.version == 4
+    assert record["version"] == 4
     assert cutout.identity == stage_identity(
         stage=CUTOUT_STAGE,
-        version=3,
-        settings={**record["settings"], "rule": rule(), "without_effect": []},
+        version=4,
+        settings={
+            **record["settings"],
+            "rule": rule(),
+            "without_effect": [],
+            "psf_fwhm_pixels": None,
+        },
         upstream={"image": opened.image_identity, "target": target.identity},
     )
+    assert cutout.identity == _identity(cutout, opened, target)
+    assert record["settings"]["target_sources"] is True
+    assert cutout.release.target_sources is not None
+    assert release["target_sources"] == cutout.release.target_sources.as_dict()
+    assert record["detection"]["settings"]["threshold_passes"] == 2
     assert (record["release_rule"], record["weight_rule"]) == (
         RELEASE_KEPT_OUT,
         CALIBRATED_ERROR,
@@ -1079,6 +1557,13 @@ def test_the_stage_is_version_3_by_default(tmp_path, monkeypatch) -> None:
     assert stated["minimum_sector_pixels"] == CALIBRATED_SECTOR_PIXELS
     assert stated["far_sky_minimum_sector_pixels"] == FAR_SKY_SECTOR_PIXELS
     assert stated["calibration_annuli"] == CALIBRATION_ANNULI
+    assert stated["detection_threshold_passes"] == DETECTION_THRESHOLD_PASSES == 2
+    assert stated["target_source_growth_pixels"] == TARGET_SOURCE_GROWTH_PIXELS
+    assert stated["noise_free_ratio"] == NOISE_FREE_RATIO == 0.1
+    assert "zeros" in stated["detection_leaves_out"]
+    assert "target sources" in stated["profile_masks"]
+    assert "local excess" in stated["release_excess"]
+    assert stated == rule(RELEASE_KEPT_OUT, CALIBRATED_ERROR)
     assert calls == [cutout.ellipse]
 
 
@@ -1134,18 +1619,22 @@ VERSION_2_NUMBERS = {
     },
     "split disc": {
         "bounds": {"xmin": 173, "xmax": 428, "ymin": 173, "ymax": 428},
-        "radii": (106.11493962009101, 108.23723841249283),
-        "kept": (*range(1, 18), 24, 25, 77, 84, 87, 90, 91, *range(93, 111)),
+        # Version 4: the release reads the local excess, so the noise radius moves.
+        "radii": (106.11493962009101, 117.15946776726959),
+        # Version 4: the local excess and the threshold measured on the sky alone.
+        "kept": (*range(2, 12), 13, 15, 16, 26, 87, 94, 97, 99, *range(101, 113)),
         "released": (
-            *range(18, 24),
-            *range(26, 55),
-            *range(56, 77),
-            *range(78, 84),
-            85,
-            86,
-            88,
-            89,
-            92,
+            1,
+            12,
+            14,
+            *range(17, 26),
+            *range(27, 57),
+            *range(58, 87),
+            *range(88, 94),
+            95,
+            96,
+            98,
+            100,
         ),
     },
 }
@@ -1194,6 +1683,9 @@ def test_an_unknown_rule_of_the_stage_is_refused(tmp_path, rules, message) -> No
     with pytest.raises(ValueError, match=message):
         resolve_cutout(opened, target, mode="auto", **rules)
 
+    with pytest.raises(ValueError, match=message):
+        rule(**rules)
+
 
 def test_the_stage_takes_the_products_of_the_opening_and_the_target(
     tmp_path,
@@ -1227,6 +1719,8 @@ def test_the_stage_takes_the_products_of_the_opening_and_the_target(
         ({"mode": "auto", "noise_threshold": True}, "finite number"),
         ({"mode": "auto", "n_sigma": 0.0}, "n_sigma"),
         ({"mode": "auto", "n_pixels": 2.5}, "n_pixels"),
+        ({"mode": "auto", "target_sources": "yes"}, "target_sources must be true"),
+        ({"mode": "auto", "target_sources": None}, "target_sources must be true"),
         ({"mode": "auto", "without_effect": ("data.cutout.size",)}, "must be among"),
         ({"mode": "auto", "without_effect": "data.cutout.initial_factor"}, "string"),
     ],

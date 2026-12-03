@@ -161,6 +161,44 @@ maximum-likelihood estimate from the posterior median and returns its widths
 with the field and without it (see
 [Noise Models](../models/NOISE.md#widths-with-a-large-scale-sky-field)).
 
+## The stages of the new preparation
+
+The modules of `baymorph.preparation` hold the stages of a new preparation
+of the image: each stage is a function that takes the products of the
+stages before it and returns its own, with a record of what it measured and
+decided. The configuration, the runner and the command line still use the
+current preparation: these stages are reached only from a script.
+
+The script below runs them on one image, from the opening to the fitting
+mask and the sky. Positions are in pixels of the whole image, counted from
+0, `x` along the columns.
+
+```python
+from baymorph.preparation.cutout import resolve_cutout
+from baymorph.preparation.masks import excluded_pixels, fitting_mask
+from baymorph.preparation.opening import open_image
+from baymorph.preparation.sky import measure_sky
+from baymorph.preparation.target import resolve_target
+
+opened = open_image("galaxy.fits", project_root=".")
+target = resolve_target(opened, {"x": 300.0, "y": 300.0})
+cutout = resolve_cutout(opened, target, mode="auto")
+excluded = excluded_pixels(opened, cutout)
+sky = measure_sky(opened, cutout, excluded)
+mask = fitting_mask(cutout, excluded, sky)
+
+rows, columns = mask.slices
+data = opened.pixels[rows, columns] - sky.level
+excluded_from_fit = mask.pixels
+scale = sky.scale
+```
+
+A fit takes three things from it: `data`, the pixels of the cutout less the
+level of the sky at the target position; `excluded_from_fit`, the fitting
+mask on the same pixels, `True` = excluded; and `scale`, the scale `s` of
+the noise of the sky. The `record` of each stage's result says what it
+measured and decided, and `product()` returns it for the product store.
+
 ## Stability
 
 BayMorph is a work in progress (pre-1.0): the names on this page are its

@@ -15,24 +15,39 @@ the galaxy reaches, and reads two radii from it:
 The measurement is the same in both modes:
 
 1. the sources of the working region are detected on the image less a sky
-   plane (:func:`baymorph.preparation.detection.detect`), without the pixels
-   without data and those of the curated mask, ``data.mask_path``; the target
-   segment is selected, with its warnings
+   plane (:func:`baymorph.preparation.detection.detect`), with the threshold
+   measured on the sky alone: a second pass fits the plane and its scale
+   without the segments of the first, each grown in proportion to its size
+   (:data:`DETECTION_THRESHOLD_PASSES`). The detection leaves out the pixels
+   without data, those of the curated mask, ``data.mask_path``, and the exact
+   zeros of an image stored in floating point, which hold no data whatever
+   the size of their area (:func:`baymorph.preparation.masks.zero_pixels`).
+   The target segment is selected, with its warnings
    (:func:`baymorph.preparation.target.select_target_segment`);
 2. every other segment is tested against the light of the target (AD-050,
    :func:`baymorph.preparation.contaminants.release_segments`): a segment
-   that holds no source above the light level of the target, a piece of the
-   galaxy that the deblending split from it or a peak of the noise that its
-   wings lift above the threshold, is released. The release takes two passes
-   (:data:`RELEASE_KEPT_OUT`), both with the ellipse of the target segment.
-   The level of the first pass leaves out only the segments of the other
-   detections (:data:`RELEASE_LEVEL_MASKS`), so the pieces of the target's
-   own detection enter its medians; the second pass keeps the ellipse, and so
-   the far sky, of the first, leaves out of its level the masks of the first
-   pass and the segments that the first pass kept, so that a source kept
-   inside the detection of the target does not lift the level about it, and
-   tests every other segment again, finally. Beyond the last complete annulus
-   the level of each pass is the plane of the far sky;
+   that holds no source above the light level of the target by the local
+   excess, ``n_sigma`` times the larger of the noise of the detection and the
+   scatter of the smoothed image about the level in bins of radius, is
+   released: a piece of the galaxy that the deblending split from it, or a
+   peak of the noise that its wings lift above the threshold. The release
+   takes two passes (:data:`RELEASE_KEPT_OUT`), both with the ellipse of the
+   target segment. The level of the first pass leaves out only the segments
+   of the other detections (:data:`RELEASE_LEVEL_MASKS`), so the pieces of
+   the target's own detection enter its medians; the second pass keeps the
+   ellipse, and so the far sky, of the first, leaves out of its level the
+   masks of the first pass and the segments that the first pass kept, so that
+   a source kept inside the detection of the target does not lift the level
+   about it, and tests every other segment again, finally. Beyond the last
+   complete annulus the level of each pass is the plane of the far sky. A
+   target segment without any other segment makes no pass. With
+   ``preparation.masking.target_sources``, true by default, the last level
+   also gives the target sources: compact or bright sources inside the
+   target segment, beyond an inner radius about the target position of a few
+   widths of a point source in the smoothed image
+   (:class:`~baymorph.preparation.contaminants.TargetSources`); the width
+   takes the FWHM of the PSF of the header when the header gives a usable
+   one, in pixels, or in arcseconds with a pixel scale;
 3. the annuli are ellipses about the target position, with the axis ratio and
    the position angle of the release;
 4. the far sky is the working region beyond the last complete annulus, with
@@ -45,10 +60,15 @@ The measurement is the same in both modes:
    beyond :data:`~baymorph.preparation.profile.FAR_SKY_FLOOR` sky scales,
    and a difference beyond the errors that does not stop the stage is
    warned. The far sky of the ellipse of each pass gives the level of that
-   pass beyond its radius, and that of the last pass is checked;
+   pass beyond its radius, and that of the last pass is checked: it must
+   also hold noise, a scatter between horizontally adjacent pixels of at
+   least :data:`NOISE_FREE_RATIO` times its scale about the plane;
 5. the profile is the clipped mean of each complete annulus less that plane,
-   with the segments that hold a source masked and grown, and the error of
-   each annulus from its sectors of at least
+   with the segments that hold a source masked and grown, and the target
+   sources masked and grown by
+   :data:`~baymorph.preparation.contaminants.TARGET_SOURCE_GROWTH_PIXELS`
+   pixels, never inside their inner radius, and the error of each annulus
+   from its sectors of at least
    :data:`~baymorph.preparation.profile.CALIBRATED_SECTOR_PIXELS` pixels; each
    radius is where the non-increasing fit of the profile crosses its
    threshold, the fit weighing each annulus by the inverse square of its
@@ -64,24 +84,29 @@ and through no key of the configuration: the release may make one pass
 by its sector error, with the median of the others where it has none
 (:data:`~baymorph.preparation.profile.MEDIAN_WEIGHT`), with sectors of at
 least :data:`~baymorph.preparation.profile.MINIMUM_SECTOR_PIXELS` pixels in
-the profile. A rule other than the stage's enters the identity and the record.
+the profile. A rule other than the stage's enters the identity and the record,
+and :func:`rule` describes the rules that a call takes.
 
-The pixels of the curated mask are left out of the detection, of the profile,
-of the far sky and of the noise region, whatever ``data.mask_mode`` declares,
-since the modes govern the support of the likelihood; and the profile uses the
-release whatever ``preparation.masking.contaminant_rule`` declares, since that
-key, too, governs the support of the likelihood, while this stage measures
-where the light of the galaxy ends.
+The pixels of the curated mask and the exact zeros are left out of the
+detection, of the profile, of the far sky and of the noise region, not grown,
+whatever ``data.mask_mode`` declares, since the modes govern the support of
+the likelihood; in the completeness of the annuli they count as masked, not
+as outside the image. The profile uses the release whatever
+``preparation.masking.contaminant_rule`` declares, since that key, too,
+governs the support of the likelihood, while this stage measures where the
+light of the galaxy ends.
 
-The stage stops, with the remedy, when no annulus about the target is
-complete, when the far sky is too small or has no scatter, when its inner half
-is brighter than its outer half beyond both their errors and the floor, when
-the masks of the other sources leave the profile no pixel, when the light of
-the galaxy does not fall below a threshold within the last complete annulus
-(the sky is not reached), when the noise region holds fewer
-than :data:`MINIMUM_NOISE_PIXELS` pixels, or when the cutout, centred on the
-pixel of the target position, exceeds ``data.cutout.max_size`` or leaves the
-working region.
+The stage stops, with the remedy, when the image holds no noise (the
+detection finds no scatter about its sky plane, or the far sky no scatter
+between adjacent pixels: a mock needs noise added), when no annulus about the
+target is complete, when the far sky is too small or does not spread over
+enough directions, when its inner half is brighter than its outer half beyond
+both their errors and the floor, when the masks of the other sources leave
+the profile no pixel, when the light of the galaxy does not fall below a
+threshold within the last complete annulus (the sky is not reached), when the
+noise region holds fewer than :data:`MINIMUM_NOISE_PIXELS` pixels, or when the
+cutout, centred on the pixel of the target position, exceeds
+``data.cutout.max_size`` or leaves the working region.
 
 Two limitations follow from the rule, and every product records them. Under a
 large-scale field of the sky (AD-052) the far sky may hold galaxy light at the
@@ -108,12 +133,19 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from baymorph.preparation.contaminants import (
+    BRIGHT_EXCESS_FACTOR,
+    COMPACT_AREA_FACTOR,
+    EXCESS_BIN_PIXELS,
     FIRST_PASS_MASKS_AND_KEPT,
     OTHER_DETECTIONS,
+    R_IN_WIDTHS,
+    TARGET_SOURCE_GROWTH_PIXELS,
     Release,
     release_segments,
 )
 from baymorph.preparation.detection import (
+    MINIMUM_GROWTH_PIXELS,
+    MINIMUM_THRESHOLD_PIXELS,
     PLANE_CLIP_SIGMA,
     PLANE_MAX_ITERATIONS,
     SMOOTHING_SIGMA,
@@ -122,7 +154,7 @@ from baymorph.preparation.detection import (
     detect,
 )
 from baymorph.preparation.identity import stage_identity
-from baymorph.preparation.masks import CuratedMask
+from baymorph.preparation.masks import CuratedMask, ZeroPixels, zero_pixels
 from baymorph.preparation.opening import OpenedObservation
 from baymorph.preparation.profile import (
     AGREEMENT_SIGMA,
@@ -133,6 +165,7 @@ from baymorph.preparation.profile import (
     CLIP_ITERATIONS,
     CLIP_SIGMA,
     COMPLETE_FRACTION,
+    ENCLOSED_NO_DATA_SHARE,
     FAR_SKY_FLOOR,
     FAR_SKY_SECTOR_PIXELS,
     LINEAR_BINS_UNTIL,
@@ -154,11 +187,12 @@ from baymorph.preparation.profile import (
 )
 from baymorph.preparation.store import StageProduct
 from baymorph.preparation.target import Target, TargetSegment, select_target_segment
+from baymorph.stats.robust import robust_sigma
 
 CUTOUT_STAGE = "cutout"
 """Name of the stage in the product store."""
 
-CUTOUT_VERSION = 3
+CUTOUT_VERSION = 4
 """Version of the rules of the stage; raising it changes every identity.
 Version 2 releases the segments that hold no source above the light of the
 target from the masks of the profile, and leaves the curated mask out of the
@@ -167,7 +201,37 @@ of the first and leaves out of its level the segments that the first pass
 kept (:data:`RELEASE_KEPT_OUT`), and weighs the non-increasing fit by the
 calibrated pixel error, with sectors of at least
 :data:`~baymorph.preparation.profile.CALIBRATED_SECTOR_PIXELS` pixels in the
-profile (:data:`~baymorph.preparation.profile.CALIBRATED_ERROR`)."""
+profile (:data:`~baymorph.preparation.profile.CALIBRATED_ERROR`). Version 4
+measures the threshold of the detection on the sky alone
+(:data:`DETECTION_THRESHOLD_PASSES`), leaves the exact zeros of an image
+stored in floating point out of the detection, the far sky, the noise region
+and the profile, tests the segments with the local excess, masks the target
+sources in the profile, counts the areas without data that the data enclose
+as masked in the completeness of the annuli, and stops on an image that holds
+no noise (:data:`NOISE_FREE_RATIO`)."""
+
+DETECTION_THRESHOLD_PASSES = 2
+"""Passes of the threshold of the detection
+(:func:`~baymorph.preparation.detection.detect`): the second fits the sky
+plane and its scale without the segments of the first, each grown in
+proportion to its size, so that the light of a bright galaxy does not raise
+the threshold and hide the faint sources about it."""
+
+NOISE_FREE_RATIO = 0.1
+"""Smallest ratio of the scatter between neighbouring pixels of the far sky to
+its scale about its plane: the robust scale (1.4826 times the median absolute
+deviation) of the differences of horizontally adjacent pixels, over
+``sqrt(2)``, against the scale. Below it the image holds no noise and the
+stage stops. For stationary noise of correlation ``rho_1`` between
+neighbours the ratio is ``sqrt(1 - rho_1)``: 1 for white noise, 0.86 for a
+correlation of 0.254, and below 0.1 only for noise smoothed by a Gaussian
+of at least about 5 pixels (``rho_1 = exp(-1 / (4 sigma**2))``). A smooth
+image without noise gives a ratio near 0. Noise quantized so coarsely that
+more than half of the differences are zero, such as Poisson counts below
+about 0.44 per pixel, stops as well."""
+
+_HOLDS_NO_NOISE = "The image holds no noise: add noise to the mock."
+"""The start of the message of the stops of an image without noise."""
 
 RELEASE_PASSES = 1
 """Passes of the release of the segments (AD-050) under :data:`RELEASE_ONE_PASS`,
@@ -264,26 +328,85 @@ AUTOMATIC_CUTOUT_LIMITATION = (
 """The limitation that the products of an automatic cutout record."""
 
 
-def rule() -> dict[str, Any]:
-    """Return the constants of the rule of the stage, as its records give them.
+def rule(
+    release_rule: str = RELEASE_KEPT_OUT, weight_rule: str = CALIBRATED_ERROR
+) -> dict[str, Any]:
+    """Return the constants of the rules of the stage, as its records give them.
 
-    The rule is that of version 3, the release of :data:`RELEASE_KEPT_OUT` and
-    the weights of :data:`~baymorph.preparation.profile.CALIBRATED_ERROR`,
-    whatever rules a call of :func:`resolve_cutout` takes; the record of a call
-    states the rules it took, ``release_rule`` and ``weight_rule``.
+    Parameters
+    ----------
+    release_rule : str, default=RELEASE_KEPT_OUT
+        The rule of the release, one of :data:`RELEASE_RULES`.
+    weight_rule : str, default=CALIBRATED_ERROR
+        The rule of the weights of the non-increasing fit, one of
+        :data:`~baymorph.preparation.profile.WEIGHT_RULES`.
+
+    Returns
+    -------
+    dict
+        The rules that a call of :func:`resolve_cutout` with these rules
+        takes, which its record holds and its identity covers: with the
+        defaults, the rules of version 4 of the stage. A rule of version 2
+        changes the entries of its own rule: :data:`RELEASE_ONE_PASS` makes
+        :data:`RELEASE_PASSES` passes and no second pass, and
+        :data:`~baymorph.preparation.profile.MEDIAN_WEIGHT` takes sectors of
+        at least :data:`~baymorph.preparation.profile.MINIMUM_SECTOR_PIXELS`
+        pixels and no calibration.
+
+    Raises
+    ------
+    ValueError
+        If a rule is not one of the stage.
     """
+    _check_rules(release_rule, weight_rule)
+    kept_out = release_rule == RELEASE_KEPT_OUT
+    calibrated = weight_rule == CALIBRATED_ERROR
+
     return {
+        "detection_threshold": (
+            "measured on the sky alone: the second pass fits the plane and its "
+            "scale without the segments of the first, each grown by the larger "
+            "of the minimum growth and the radius of a circle of its area"
+        ),
+        "detection_threshold_passes": DETECTION_THRESHOLD_PASSES,
+        "detection_minimum_growth_pixels": MINIMUM_GROWTH_PIXELS,
+        "detection_minimum_threshold_pixels": MINIMUM_THRESHOLD_PIXELS,
+        "detection_leaves_out": (
+            "the pixels without data, the curated mask and the exact zeros of an "
+            "image stored in floating point"
+        ),
         "far_sky": "beyond the last complete annulus",
         "radius": "where the non-increasing fit of the profile crosses a threshold",
         "profile_masks": (
             "the segments that hold a source above the light level of the target, "
-            "whole, grown; the curated mask"
+            "whole, grown; the target sources, grown, never inside their inner "
+            "radius; the curated mask and the zeros, not grown"
         ),
-        "release_passes": RELEASE_KEPT_OUT_PASSES,
+        "release_passes": RELEASE_KEPT_OUT_PASSES if kept_out else RELEASE_PASSES,
         "release_level_first_pass_leaves_out": RELEASE_LEVEL_MASKS,
-        "release_second_pass_keeps": "the ellipse of the first pass and its far sky",
-        "release_level_second_pass_leaves_out": FIRST_PASS_MASKS_AND_KEPT,
+        "release_second_pass_keeps": (
+            "the ellipse of the first pass and its far sky" if kept_out else None
+        ),
+        "release_level_second_pass_leaves_out": (
+            FIRST_PASS_MASKS_AND_KEPT if kept_out else None
+        ),
         "release_level_beyond_the_last_complete_annulus": "the plane of the far sky",
+        "release_excess": (
+            "the local excess: n_sigma times the larger of the noise of the "
+            "detection and the robust scale of the smoothed image less the level, "
+            "in bins of radius, inside the radius of the far sky, and n_sigma times "
+            "the noise beyond it"
+        ),
+        "release_excess_bin_pixels": EXCESS_BIN_PIXELS,
+        "target_sources": (
+            "the compact or bright sources inside the target segment beyond an "
+            "inner radius about the target position, when "
+            "preparation.masking.target_sources is true"
+        ),
+        "target_source_inner_radius_widths": R_IN_WIDTHS,
+        "target_source_compact_area_factor": COMPACT_AREA_FACTOR,
+        "target_source_bright_excess_factor": BRIGHT_EXCESS_FACTOR,
+        "target_source_growth_pixels": TARGET_SOURCE_GROWTH_PIXELS,
         "far_sky_sector_half_share": SECTOR_HALF_SHARE,
         "far_sky_minimum_sector_pixels": FAR_SKY_SECTOR_PIXELS,
         "mask_growth_pixels": MASK_GROWTH_PIXELS,
@@ -291,15 +414,23 @@ def rule() -> dict[str, Any]:
         "minimum_far_sky_pixels": MINIMUM_REFERENCE_PIXELS,
         "agreement_sigma": AGREEMENT_SIGMA,
         "far_sky_floor_sky_scales": FAR_SKY_FLOOR,
+        "noise_free_check": (
+            "in the far sky, the robust scale of the differences of horizontally "
+            "adjacent pixels over sqrt(2), against the scale about its plane"
+        ),
+        "noise_free_ratio": NOISE_FREE_RATIO,
         "complete_fraction": COMPLETE_FRACTION,
+        "enclosed_no_data_share": ENCLOSED_NO_DATA_SHARE,
         "linear_bins_until": LINEAR_BINS_UNTIL,
         "bin_growth": BIN_GROWTH,
         "clip_sigma": CLIP_SIGMA,
         "clip_iterations": CLIP_ITERATIONS,
         "sectors": SECTORS,
-        "minimum_sector_pixels": CALIBRATED_SECTOR_PIXELS,
-        "fit_weights": CALIBRATED_ERROR,
-        "calibration_annuli": CALIBRATION_ANNULI,
+        "minimum_sector_pixels": (
+            CALIBRATED_SECTOR_PIXELS if calibrated else MINIMUM_SECTOR_PIXELS
+        ),
+        "fit_weights": weight_rule,
+        "calibration_annuli": CALIBRATION_ANNULI if calibrated else None,
         "deblend_contrast": DEBLEND_CONTRAST,
         "smoothing_sigma": SMOOTHING_SIGMA,
         "plane_clip_sigma": PLANE_CLIP_SIGMA,
@@ -332,7 +463,7 @@ class Cutout:
         The target segment and how it was selected.
     release : Release
         The segments that hold a source above the light of the target, which
-        the profile masks, and those it releases.
+        the profile masks, those it releases, and the target sources.
     curated : CuratedMask or None
         The curated mask on the working region, when one is declared.
     reference : ReferenceSky
@@ -458,14 +589,16 @@ def source_mask(
     no_data : array-like of bool
         The pixels without data, of the same shape.
     curated : array-like of bool, optional
-        The pixels of the curated mask, of the same shape.
+        The pixels left out like the curated mask, of the same shape: the
+        cutout stage passes the curated mask together with the exact zeros
+        (:func:`baymorph.preparation.masks.zero_pixels`).
 
     Returns
     -------
     ndarray of bool
         The pixels left out of the far sky and of the noise region: every
         segment grown by :data:`MASK_GROWTH_PIXELS`, and the pixels without
-        data and of the curated mask, which are not grown.
+        data and those of ``curated``, which are not grown.
     """
     sources = np.asarray(labels) > 0
     missing = np.asarray(no_data, dtype=bool)
@@ -538,6 +671,7 @@ def resolve_cutout(
     curated: CuratedMask | None = None,
     release_rule: str = RELEASE_KEPT_OUT,
     weight_rule: str = CALIBRATED_ERROR,
+    target_sources: bool = True,
 ) -> Cutout:
     """Measure where the sky begins and set the cutout, as the cutout stage.
 
@@ -593,14 +727,27 @@ def resolve_cutout(
         an annulus without a sector error takes the median of the others. The
         far sky keeps its own floor under either rule. No key of the
         configuration sets it.
+    target_sources : bool, default=True
+        ``preparation.masking.target_sources``: whether the release finds the
+        compact sources inside the target segment, beyond an inner radius
+        about the target position, which the profile masks
+        (:class:`~baymorph.preparation.contaminants.TargetSources`). The
+        width of a point source takes the FWHM of the PSF of the header,
+        ``psf_fwhm``, when it is usable and in pixels, or in arcseconds with a
+        pixel scale of the opening; otherwise the inner radius takes the width
+        of the peak of the target alone, and the compactness the width of the
+        smoothing.
 
     Returns
     -------
     Cutout
         The cutout, the two radii, the measurement behind them, the identity
-        and the record. A rule other than the stage's enters the settings of
-        the identity by its name; the record states both rules and how the
-        weights of the fit were set.
+        and the record. ``target_sources`` and the FWHM of the PSF in pixels
+        that the release took enter the identity; a rule other than the
+        stage's enters it by its name, besides its constants in :func:`rule`.
+        The record states both rules and how the weights of the fit were
+        set, the threshold of the detection, the zeros, the FWHM of the PSF
+        and why it was or was not taken, and the check of the noise.
 
     Raises
     ------
@@ -609,8 +756,9 @@ def resolve_cutout(
         stage.
     ValueError
         If a setting or a rule is not valid, the target or the curated mask
-        was checked against other pixels, no source lies at the target
-        position, or the stage stops (see the module docstring).
+        was checked against other pixels, the image holds no noise, no source
+        lies at the target position, or the stage stops (see the module
+        docstring).
     """
     if not isinstance(opened, OpenedObservation):
         raise TypeError(
@@ -656,6 +804,7 @@ def resolve_cutout(
         n_sigma=n_sigma,
         n_pixels=n_pixels,
         n_levels=n_levels,
+        target_sources=target_sources,
     )
     declared = _checked_without_effect(without_effect)
     _check_rules(release_rule, weight_rule)
@@ -671,15 +820,30 @@ def resolve_cutout(
         _check_inside(settings, settings["size"], None, target, opened)
 
     curated_pixels = None if curated is None else curated.pixels
-    excluded = no_data if curated_pixels is None else no_data | curated_pixels
+    zeros = zero_pixels(opened)
+    # The curated mask and the zeros are left out of the detection, the far
+    # sky, the noise region and the profile, not grown; in the completeness
+    # of the annuli they count as masked, not as outside the image.
+    left_out = zeros.pixels if curated_pixels is None else curated_pixels | zeros.pixels
     detection = detect(
         image,
-        excluded=excluded,
+        excluded=no_data | left_out,
         n_sigma=settings["detection"]["n_sigma"],
         n_pixels=settings["detection"]["n_pixels"],
         n_levels=settings["detection"]["n_levels"],
         contrast=DEBLEND_CONTRAST,
+        threshold_passes=DETECTION_THRESHOLD_PASSES,
     )
+
+    if not detection.noise > 0.0:
+        # Before the target segment is selected, so that a flat image without
+        # noise stops with the same message as a galaxy without noise.
+        raise ValueError(
+            f"{_HOLDS_NO_NOISE} The detection finds no scatter about the sky "
+            f"plane in {area}, and so no source, while a sky with noise always "
+            "scatters."
+        )
+
     on_curated = curated_pixels is not None and bool(
         curated_pixels[target.row - origin[1], target.column - origin[0]]
     )
@@ -705,8 +869,8 @@ def resolve_cutout(
         raise
 
     labels = detection.labels
-    masked = source_mask(labels, no_data, curated_pixels)
-    skies: dict[Ellipse, tuple[ReferenceSky, int]] = {}
+    masked = source_mask(labels, no_data, left_out)
+    skies: dict[Ellipse, tuple[ReferenceSky, NDArray[np.bool_]]] = {}
 
     def far_sky(ellipse: Ellipse) -> ReferenceSky:
         # The far sky of each ellipse is measured once: the release reads its
@@ -718,6 +882,8 @@ def resolve_cutout(
 
         return skies[ellipse][0]
 
+    psf = _psf_fwhm(opened)
+
     if release_rule == RELEASE_ONE_PASS:
         release = release_segments(
             detection,
@@ -728,6 +894,8 @@ def resolve_cutout(
             passes=RELEASE_PASSES,
             level_masks=RELEASE_LEVEL_MASKS,
             far_sky=far_sky,
+            target_sources=settings["target_sources"],
+            psf_fwhm=psf["pixels"],
         )
     else:
         # The rule of the stage: the first pass is that of RELEASE_ONE_PASS;
@@ -743,17 +911,25 @@ def resolve_cutout(
             level_masks=RELEASE_LEVEL_MASKS,
             far_sky=far_sky,
             keep_first_ellipse=True,
+            target_sources=settings["target_sources"],
+            psf_fwhm=psf["pixels"],
         )
 
     ellipse = release.ellipse
-    others = grown(release.kept_segments(labels), MASK_GROWTH_PIXELS)
+    others = grown(release.kept_segments(labels), MASK_GROWTH_PIXELS) | left_out
+    sources = 0 if release.target_sources is None else release.target_sources.count
 
-    if curated_pixels is not None:
-        others |= curated_pixels
+    if release.target_sources is not None:
+        # Grown, but never inside their inner radius.
+        others |= release.target_sources.mask(TARGET_SOURCE_GROWTH_PIXELS)
 
     reference = far_sky(ellipse)
-    far_pixels = skies[ellipse][1]
+    far_region = skies[ellipse][1]
+    far_pixels = int(np.count_nonzero(far_region))
     far_radius = reference.radius
+    # A far sky without noise stops here, before any check that its scale
+    # would mislead.
+    noise_check = _check_noise(image, far_region, reference.scale, far_radius)
     far_sky_warning = _check_far_sky(reference, far_radius, remedy)
     # The far sky keeps its own floor of the sectors under either rule of the
     # weights; the profile takes the floor of the rule.
@@ -777,6 +953,8 @@ def resolve_cutout(
             "The profile of the galaxy holds no pixel on its complete annuli: the "
             f"masks of the {len(release.kept)} segments that hold a source above "
             f"the light of the galaxy, grown by {MASK_GROWTH_PIXELS:g} pixels"
+            + ("" if sources == 0 else f", those of the {sources} target sources")
+            + ("" if not np.any(zeros.pixels) else ", the zeros")
             + (
                 ""
                 if curated_pixels is None
@@ -833,6 +1011,12 @@ def resolve_cutout(
         )
 
     warnings = list(selection.warnings)
+
+    if detection.threshold_warning is not None:
+        warnings.append(detection.threshold_warning)
+
+    if zeros.warning is not None:
+        warnings.append(zeros.warning)
 
     if curated is not None:
         warnings.extend(curated.warnings)
@@ -899,11 +1083,19 @@ def resolve_cutout(
     if curated is not None:
         upstream["curated_mask"] = curated.identity
 
-    identity_settings = {**settings, "rule": rule(), "without_effect": list(declared)}
+    # The FWHM of the PSF that the release took follows from the header, the
+    # header conventions and the pixel scale, which the identity of the
+    # pixels does not cover.
+    identity_settings = {
+        **settings,
+        "rule": rule(release_rule, weight_rule),
+        "without_effect": list(declared),
+        "psf_fwhm_pixels": psf["pixels"],
+    }
 
-    # A rule other than the stage's enters the identity by its name, so that
-    # no two combinations of the rules share an identity; the rules of the
-    # stage add nothing to it.
+    # A rule other than the stage's enters the identity by its name too, so
+    # that no two combinations of the rules share an identity; the rules of
+    # the stage add no name to it.
     if release_rule != RELEASE_KEPT_OUT:
         identity_settings["release_rule"] = release_rule
 
@@ -942,6 +1134,9 @@ def resolve_cutout(
         release_rule=release_rule,
         weight_rule=weight_rule,
         weighting=weighting,
+        zeros=zeros,
+        psf=psf,
+        noise_check=noise_check,
     )
 
     for array in (excess, fitted):
@@ -1040,6 +1235,7 @@ def cutout_from_settings(
         n_levels=settings.get("preparation.detection.n_levels"),
         without_effect=declared,
         curated=curated,
+        target_sources=settings.get("preparation.masking.target_sources"),
     )
 
 
@@ -1058,6 +1254,7 @@ def _checked_settings(
     n_sigma: Any,
     n_pixels: Any,
     n_levels: Any,
+    target_sources: Any,
 ) -> dict[str, Any]:
     """Return the settings of the stage, checked, in canonical form."""
     if mode not in ("auto", "fixed"):
@@ -1097,6 +1294,12 @@ def _checked_settings(
 
     check_detection_settings(n_sigma, n_pixels, n_levels, DEBLEND_CONTRAST)
 
+    if not isinstance(target_sources, bool):
+        raise ValueError(
+            "preparation.masking.target_sources must be true or false; got "
+            f"{target_sources!r}."
+        )
+
     return {
         "mode": mode,
         **{
@@ -1110,6 +1313,7 @@ def _checked_settings(
             "n_pixels": int(n_pixels),
             "n_levels": int(n_levels),
         },
+        "target_sources": target_sources,
     }
 
 
@@ -1190,7 +1394,7 @@ def _far_sky(
     target: Target,
     area: str,
     remedy: str,
-) -> tuple[ReferenceSky, int]:
+) -> tuple[ReferenceSky, NDArray[np.bool_]]:
     """Return the far sky of an ellipse and its pixels before the clipping, or
     stop when it cannot be measured."""
     far_radius = complete_radius(image.shape, ellipse, no_data=no_data)
@@ -1202,7 +1406,8 @@ def _far_sky(
             f"pixels without data, to measure the light of the galaxy. {remedy}"
         )
 
-    far_pixels = int(np.count_nonzero(noise_region(masked, ellipse, far_radius)))
+    region = noise_region(masked, ellipse, far_radius)
+    far_pixels = int(np.count_nonzero(region))
 
     if far_pixels < MINIMUM_REFERENCE_PIXELS:
         raise ValueError(
@@ -1217,7 +1422,126 @@ def _far_sky(
         image, masked, ellipse, radius=far_radius, half_share=SECTOR_HALF_SHARE
     )
 
-    return reference, far_pixels
+    return reference, region
+
+
+def _check_noise(
+    image: NDArray[np.float64],
+    region: NDArray[np.bool_],
+    scale: float,
+    far_radius: float,
+) -> dict[str, Any]:
+    """Return the check of the noise of the far sky, or stop when it holds none.
+
+    The scatter between neighbouring pixels is the robust scale of the
+    differences of the horizontally adjacent pixels of the far sky, over
+    ``sqrt(2)``; the image holds no noise when it falls below
+    :data:`NOISE_FREE_RATIO` times the scale of the far sky about its plane,
+    or when that scale is not positive. The differences leave out the
+    gradient of the plane, a constant offset that the median absolute
+    deviation does not see.
+    """
+    data = np.asarray(image, dtype=float)
+    pairs = region[:, 1:] & region[:, :-1]
+    differences = (data[:, 1:] - data[:, :-1])[pairs]
+
+    if differences.size == 0:
+        raise ValueError(
+            f"The far sky beyond {far_radius:.0f} pixels from the target position "
+            "holds no two horizontally adjacent pixels, so the stage cannot check "
+            "that the image holds noise."
+        )
+
+    neighbours = float(robust_sigma(differences)) / math.sqrt(2.0)
+    measured = math.isfinite(scale) and scale > 0.0
+    ratio = neighbours / scale if measured else None
+
+    if ratio is None:
+        raise ValueError(
+            f"{_HOLDS_NO_NOISE} The far sky beyond {far_radius:.0f} pixels from the "
+            "target position has no scatter about its plane."
+        )
+
+    if not ratio >= NOISE_FREE_RATIO:
+        raise ValueError(
+            f"{_HOLDS_NO_NOISE} In the far sky beyond {far_radius:.0f} pixels from "
+            "the target position, the scatter between horizontally adjacent "
+            "pixels, the robust scale of their differences over sqrt(2), is "
+            f"{ratio:.3g} times the scale about its plane, below "
+            f"{NOISE_FREE_RATIO:g}: that scale measures smooth light, not noise."
+        )
+
+    return {
+        "ratio": ratio,
+        "limit": NOISE_FREE_RATIO,
+        "neighbour_scale": neighbours,
+        "sky_scale": float(scale),
+        "pairs": int(differences.size),
+        "rule": (
+            "the robust scale of the differences of horizontally adjacent pixels "
+            "of the far sky, over sqrt(2), against the scale of the far sky about "
+            "its plane; below the limit the image holds no noise"
+        ),
+    }
+
+
+def _psf_fwhm(opened: OpenedObservation) -> dict[str, Any]:
+    """Return the FWHM of the PSF of the header in pixels, or None, and why.
+
+    A usable reading in pixels is taken as it is; one in arcseconds is divided
+    by the pixel scale of the opening, when it has one. Any other reading
+    gives None, and the target sources take the widths of the image and of
+    the smoothing.
+    """
+    quantity = opened.reading["psf_fwhm"]
+    value = quantity.value
+    scale = opened.pixel_scale.value
+    pixels = None
+    used_scale = None
+
+    if not quantity.usable:
+        why = (
+            "The header gives no usable FWHM of the PSF: its reading is "
+            f"{quantity.status}."
+        )
+    elif (
+        isinstance(value, bool)
+        or not isinstance(value, Real)
+        or not (math.isfinite(value) and value > 0.0)
+    ):
+        why = (
+            f"The FWHM of the PSF of the header, {value!r}, is not a finite "
+            "positive number."
+        )
+    elif quantity.unit == "pixels":
+        pixels = float(value)
+        why = "The FWHM of the PSF of the header, in pixels."
+    elif quantity.unit != "arcsec":
+        why = (
+            f"The FWHM of the PSF of the header is in {quantity.unit!r}, neither "
+            "in arcsec nor in pixels."
+        )
+    elif scale is None or not (math.isfinite(scale) and scale > 0.0):
+        why = (
+            "The FWHM of the PSF of the header is in arcseconds, and the "
+            "observation has no pixel scale to convert it: declare "
+            "data.pixel_scale, or use a header with a celestial WCS."
+        )
+    else:
+        used_scale = float(scale)
+        pixels = float(value) / used_scale
+        why = (
+            f"The FWHM of the PSF of the header, {float(value):g} arcsec, over the "
+            f"pixel scale, {used_scale:g} arcsec per pixel "
+            f"({opened.pixel_scale.source})."
+        )
+
+    return {
+        "pixels": pixels,
+        "header": quantity.as_dict(),
+        "pixel_scale": used_scale,
+        "why": why,
+    }
 
 
 def _check_far_sky(
@@ -1423,6 +1747,9 @@ def _record(
     release_rule: str,
     weight_rule: str,
     weighting: Mapping[str, Any],
+    zeros: ZeroPixels,
+    psf: Mapping[str, Any],
+    noise_check: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Return the record of the stage."""
     counted = np.flatnonzero(np.isfinite(fitted))
@@ -1438,7 +1765,11 @@ def _record(
     if settings["mode"] == "auto":
         limitations.append(AUTOMATIC_CUTOUT_LIMITATION)
 
-    masks = f"every source grown by {MASK_GROWTH_PIXELS:g} pixels, and the pixels "
+    masks = f"every source grown by {MASK_GROWTH_PIXELS:g} pixels and, not grown, " + (
+        "the pixels without data and the excluded zeros"
+        if curated is None
+        else "the pixels without data, the excluded zeros and the curated mask"
+    )
 
     return {
         "stage": CUTOUT_STAGE,
@@ -1470,11 +1801,12 @@ def _record(
             "radius": noise_radius,
             "pixels": noise_pixels,
             "minimum": MINIMUM_NOISE_PIXELS,
-            "masks": masks
-            + ("without data" if curated is None else "without data or curated"),
+            "masks": masks,
         },
         "release": release.as_dict(),
         "curated_mask": None if curated is None else dict(curated.record),
+        "zeros": zeros.as_dict(),
+        "psf_fwhm": dict(psf),
         "ellipse": {
             "x0": ellipse.x0 + origin[0],
             "y0": ellipse.y0 + origin[1],
@@ -1483,6 +1815,7 @@ def _record(
             "centre": "the target position, in pixels of the whole image",
         },
         "far_sky": far_sky,
+        "noise_free_check": dict(noise_check),
         "profile": {
             "annuli": int(np.count_nonzero(profile.complete)),
             "complete_radius": profile.complete_radius,
@@ -1495,6 +1828,7 @@ def _record(
             "noise": _finite(detection.noise),
             "threshold": _finite(detection.threshold),
             "settings": dict(detection.settings),
+            "threshold_measurement": detection.threshold_record(),
             "map": "segments image of the product, on the working region",
         },
         "target_segment": selection.as_dict(),
@@ -1504,7 +1838,7 @@ def _record(
             "position": {"x": target.x, "y": target.y},
             "pixel": {"x": target.column, "y": target.row},
         },
-        "rule": rule(),
+        "rule": rule(release_rule, weight_rule),
         "release_rule": release_rule,
         "weight_rule": weight_rule,
         "fit_errors": dict(weighting),
@@ -1521,9 +1855,11 @@ __all__ = [
     "CUTOUT_STAGE",
     "CUTOUT_VERSION",
     "DEBLEND_CONTRAST",
+    "DETECTION_THRESHOLD_PASSES",
     "FAR_SKY_LIMITATION",
     "MASK_GROWTH_PIXELS",
     "MINIMUM_NOISE_PIXELS",
+    "NOISE_FREE_RATIO",
     "NOISE_LIGHT_THRESHOLD",
     "RELEASE_KEPT_OUT",
     "RELEASE_KEPT_OUT_PASSES",

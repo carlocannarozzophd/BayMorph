@@ -18,23 +18,49 @@ These tests check each estimator against answers they build:
 The correlated noise is white noise smoothed by a sampled Gaussian kernel;
 its lag-1 correlation, 0.254, and its unit pixel scale follow from the kernel
 and are checked below.
+
+The sky stage runs after the opening, the target, the cutout and the excluded
+pixels, on synthetic images written to FITS files:
+
+- the sky region, rebuilt from the products of the stages before it, and the
+  square of the sky, doubled at the stage;
+- the scale and the level of the same five skies about a galaxy, against
+  their truth and against the far sky of the cutout stage, and the record;
+- a tilted sky without artefact and a deep strip, a negative column, a sky
+  without noise, pixels without data in the sky, an integer image, the light
+  of a large galaxy left in the sky, a tilted sky about a target off the
+  centre, the FWHM that the rule of the spikes assumes, and a sky region that
+  the excluded pixels leave too small.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.ndimage import correlate1d
-from scipy.special import erf, gammaincinv
+from astropy.io import fits
+from scipy.ndimage import correlate1d, gaussian_filter
+from scipy.special import erf, gamma, gammaincinv
 
+import baymorph.preparation.opening as opening
+import baymorph.preparation.sky as sky_stage
 from baymorph.core.correlated_noise import (
     calibrate_correlated_gaussian_noise,
     masked_sky_correlation,
 )
+from baymorph.preparation.cutout import (
+    MINIMUM_NOISE_PIXELS,
+    noise_region,
+    resolve_cutout,
+    source_mask,
+)
 from baymorph.preparation.detection import fit_sky_plane
+from baymorph.preparation.masks import excluded_pixels, fitting_mask
+from baymorph.preparation.opening import open_image
 from baymorph.preparation.profile import (
     AGREEMENT_SIGMA,
     MINIMUM_REFERENCE_PIXELS,
@@ -50,16 +76,20 @@ from baymorph.preparation.profile import (
 from baymorph.preparation.sky import (
     LIGHT_LEFT_LIMIT,
     SKY_BOX_SIDE,
+    SKY_STAGE,
     SPIKE_MINIMUM_FWHM,
     SPIKE_NEIGHBOUR_SHARE,
+    Sky,
     SkyBox,
     light_left,
+    measure_sky,
     negative_outliers,
     positive_spikes,
     preliminary_sky,
     sky_box,
     sky_scale,
 )
+from baymorph.preparation.target import resolve_target
 
 SCALE_TOLERANCE = 0.02
 """Largest relative error of the sky scale on pure sky."""
@@ -639,3 +669,547 @@ def test_the_sky_box_refuses_invalid_settings(
 
     with pytest.raises(TypeError, match="boolean"):
         sky_box(region.astype(float), 10, 10, minimum=10, side=8)
+
+
+# --- The sky stage: scenes ---------------------------------------------------------
+
+
+@pytest.fixture
+def _fresh_headers():
+    """Start and end a test of the stages without headers kept for reuse."""
+    opening.forget_kept_headers()
+    yield
+    opening.forget_kept_headers()
+
+
+CENTRE = (300.27, 299.87)
+"""The target position of the 601-pixel scenes, near the pixel (300, 300)."""
+
+SCENE = (601, 601)
+"""The shape of the scenes of the sky stage."""
+
+
+def _light(shape, x0, y0, *, level=15.0, re=8.0, n=1.0, q=0.8, theta=0.4):
+    """Return a Sérsic galaxy of ``level`` at ``re``, noise-free."""
+    radius, _ = Ellipse(x0=x0, y0=y0, q=q, theta=theta).coordinates(shape)
+    b = gammaincinv(2.0 * n, 0.5)
+
+    return level * np.exp(-b * ((radius / re) ** (1.0 / n) - 1.0))
+
+
+def _sersic_flux(shape, *, x0, y0, flux, re, n, q=1.0, theta=0.0) -> np.ndarray:
+    """Return a Sérsic galaxy of total flux ``flux``, averaged over 3 x 3
+    subpixels of each pixel."""
+    factor = 3
+    rows, columns = np.indices((shape[0] * factor, shape[1] * factor), dtype=float)
+    x = (columns + 0.5) / factor - 0.5 - x0
+    y = (rows + 0.5) / factor - 0.5 - y0
+    major = x * math.cos(theta) + y * math.sin(theta)
+    minor = -x * math.sin(theta) + y * math.cos(theta)
+    radius = np.hypot(major, minor / q)
+    b = float(gammaincinv(2.0 * n, 0.5))
+    total = (
+        2.0 * math.pi * q * n * re**2 * math.exp(b) * b ** (-2.0 * n) * gamma(2.0 * n)
+    )
+    image = flux / total * np.exp(-b * ((radius / re) ** (1.0 / n) - 1.0))
+
+    return image.reshape(shape[0], factor, shape[1], factor).mean(axis=(1, 3))
+
+
+def _stages(
+    tmp_path: Path,
+    image,
+    position=CENTRE,
+    *,
+    name: str = "image.fits",
+    dtype=np.float32,
+    header: fits.Header | None = None,
+    pixel_scale: float | None = None,
+    negative_threshold_sigma: float | None = 5.0,
+    **cutout,
+):
+    """Write ``image`` and run the stages up to the sky; return the opening,
+    the cutout, the excluded pixels and the sky."""
+    opening.forget_kept_headers()
+    path = tmp_path / name
+    fits.PrimaryHDU(np.asarray(image, dtype), header=header).writeto(path)
+    opened = open_image(path, project_root=tmp_path, pixel_scale=pixel_scale)
+    target = resolve_target(opened, {"x": position[0], "y": position[1]})
+    made = resolve_cutout(opened, target, **{"mode": "auto", **cutout})
+    excluded = excluded_pixels(opened, made)
+    sky = measure_sky(
+        opened, made, excluded, negative_threshold_sigma=negative_threshold_sigma
+    )
+
+    return opened, made, excluded, sky
+
+
+def _galaxy(seed: int = 5) -> np.ndarray:
+    """Return the exponential galaxy of 15 sky scales at its R_e of 8 pixels
+    at the target position, in unit noise."""
+    return _light(SCENE, *CENTRE) + np.random.default_rng(seed).normal(0.0, 1.0, SCENE)
+
+
+# --- The sky stage: the region, the square and the record -----------------------
+
+
+SPIKES = 40
+"""Single pixels of 8 sky scales added to the sky, too faint to be detected."""
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+def test_the_sky_region_is_the_noise_region_of_the_cutout_less_the_excluded_pixels(
+    tmp_path,
+) -> None:
+    rng = np.random.default_rng(717)
+    image = _light(SCENE, *CENTRE) + rng.normal(0.0, 1.0, SCENE)
+    spikes = np.zeros(SCENE, dtype=bool)
+    spikes[rng.integers(0, 601, SPIKES), rng.integers(0, 601, SPIKES)] = True
+    image[spikes] += 8.0
+    # A zeroed area of 49 pixels, a pixel without data and a negative pixel
+    # in the sky, and a spike of 500 on the body of the galaxy.
+    image[100:107, 500:507] = 0.0
+    image[550, 50] = np.nan
+    image[40, 40] = -50.0
+    image[300, 303] += 500.0
+
+    opened, made, excluded, sky = _stages(tmp_path, image)
+
+    # The noise region of the cutout stage, rebuilt from its product, less the
+    # excluded pixels, on the square of the sky.
+    noise = noise_region(
+        source_mask(made.detection.labels, opened.no_data, excluded.zeros),
+        made.ellipse,
+        made.noise_radius,
+    )
+    region = (noise & ~excluded.pixels)[sky.box.slices]
+    taken = sky.region_negative_outliers | sky.spikes
+
+    assert isinstance(sky, Sky)
+    assert np.count_nonzero(noise) == made.noise_pixels
+    assert np.array_equal(region, sky.region | taken)
+    assert not np.any(sky.region & taken)
+    assert not np.any(sky.region_negative_outliers & sky.spikes)
+    assert not np.any(sky.region[100:107, 500:507]) and not sky.region[550, 50]
+    assert sky.region_negative_outliers[40, 40]
+
+    pixels = sky.record["pixels"]
+
+    assert pixels["noise_region"] == made.noise_pixels
+    assert pixels["region"] == np.count_nonzero(region) == sky.box.pixels
+    assert pixels["negative_outliers"] == np.count_nonzero(sky.region_negative_outliers)
+    assert pixels["spikes"] == np.count_nonzero(sky.spikes)
+    assert pixels["final"] == np.count_nonzero(sky.region)
+
+    # The spikes leave the sky region only: every pixel taken is one of those
+    # added, and the spike on the galaxy is counted in the target support and
+    # left to the fit, since no component of the fitting mask holds spikes.
+    mask = fitting_mask(made, excluded, sky)
+    rows, columns = mask.slices
+
+    assert 0 < np.count_nonzero(sky.spikes) <= SPIKES
+    assert np.all(spikes[sky.box.slices][sky.spikes])
+    assert sky.record["spikes"]["target_support"] == 1
+    assert mask.target_support[300 - rows.start, 303 - columns.start]
+    assert "spikes" not in mask.components
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+def test_the_square_of_the_sky_stage_doubles_until_the_region_holds_enough_sky(
+    tmp_path, monkeypatch
+) -> None:
+    image = _galaxy()
+    *_, whole = _stages(tmp_path, image)
+    # A square of 128 and 256 pixels holds fewer than the 100 000 pixels of
+    # sky; 512 holds enough. The square of 1024 pixels is cut at the edges of
+    # the image.
+    monkeypatch.setattr(sky_stage, "SKY_BOX_SIDE", 128)
+    *_, doubled = _stages(tmp_path, image, name="doubled.fits")
+
+    assert whole.box.side == SKY_BOX_SIDE == 1024
+    assert whole.box.slices == (slice(0, 601), slice(0, 601))
+    assert doubled.box.side == 512
+    assert doubled.box.slices == (slice(44, 556), slice(44, 556))
+    assert doubled.box.pixels >= MINIMUM_NOISE_PIXELS > 256**2
+    assert doubled.record["box"]["side"] == 512
+    assert doubled.record["settings"]["rule"]["sky_box_side"] == 128
+    assert doubled.identity != whole.identity
+
+    for sky in (whole, doubled):
+        assert sky.scale == pytest.approx(1.0, rel=SCALE_TOLERANCE)
+        assert sky.level == pytest.approx(0.0, abs=LEVEL_TOLERANCE)
+
+
+def _sky_about_a_galaxy(kind: str) -> tuple[np.ndarray, float, float, type]:
+    """Return a sky of ``kind`` with the galaxy at the target position, its
+    level at the target, its scale and the type of its pixels."""
+    rng = np.random.default_rng(77)
+    galaxy = _light(SCENE, *CENTRE)
+
+    if kind == "white":
+        return 10.0 + galaxy + rng.normal(0.0, 1.0, SCENE), 10.0, 1.0, np.float32
+
+    if kind == "plane":
+        rows, columns = np.indices(SCENE, dtype=float)
+        level, gradient_x, gradient_y = PLANE
+        plane = level + gradient_x * (columns - 300.0) + gradient_y * (rows - 300.0)
+        at_target = (
+            level + gradient_x * (CENTRE[0] - 300.0) + gradient_y * (CENTRE[1] - 300.0)
+        )
+
+        return plane + galaxy + rng.normal(0.0, 1.0, SCENE), at_target, 1.0, np.float64
+
+    if kind == "correlated":
+        return galaxy + _correlated(rng, SCENE), 0.0, 1.0, np.float32
+
+    # Counts are written as integers, as an image in counts is, so that its
+    # zeros stay data.
+    counts = float(kind.removeprefix("poisson "))
+    scale = math.sqrt(counts)
+
+    return rng.poisson(counts + galaxy * scale), counts, scale, np.int32
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+@pytest.mark.parametrize(
+    "kind", ["white", "plane", "correlated", "poisson 3", "poisson 10"]
+)
+def test_the_level_and_the_scale_of_the_sky_stage_are_the_truth(tmp_path, kind) -> None:
+    image, level, scale, dtype = _sky_about_a_galaxy(kind)
+
+    _, made, _, sky = _stages(tmp_path, image, dtype=dtype)
+    record = sky.record["level"]
+
+    assert sky.scale == pytest.approx(scale, rel=SCALE_TOLERANCE)
+    assert sky.level == pytest.approx(level, abs=LEVEL_TOLERANCE * scale)
+    # The level against the far sky of the cutout stage at the target.
+    assert record["far_sky"] == made.reference.plane[0]
+    assert record["minus_far_sky"] == pytest.approx(
+        (sky.level - made.reference.plane[0]) / sky.scale, rel=1e-12
+    )
+    assert abs(record["minus_far_sky"]) <= (
+        AGREEMENT_SIGMA * record["far_sky_error_in_sky_scales"]
+    )
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+def test_the_record_of_the_sky_stage_holds_each_step(tmp_path) -> None:
+    opened, made, excluded, sky = _stages(tmp_path, _galaxy())
+    record = dict(sky.record)
+    product = sky.product()
+
+    assert json.loads(json.dumps(record)) == record
+    assert (product.stage, product.identity) == (SKY_STAGE, sky.identity)
+    assert dict(product.record) == record
+    assert record["identity"] == sky.identity
+    assert record["cutout_identity"] == made.identity == sky.cutout_identity
+    assert record["excluded_identity"] == excluded.identity == sky.excluded_identity
+    assert record["level"]["value"] == sky.level == sky.plane[0]
+    assert record["final"]["plane"] == list(sky.plane)
+    assert record["final"]["scale"] == sky.scale
+    assert record["final"]["gradient"] == list(sky.gradient)
+    assert record["preliminary"]["scale"] > 0.0
+    assert record["box"] == {
+        **sky.box.as_dict(),
+        "frame": "pixels of the working region",
+        "origin": {"x": 0, "y": 0},
+        "target_pixel": {"x": 300, "y": 300},
+    }
+    assert record["level"]["at"]["x"] == pytest.approx(CENTRE[0])
+    assert record["level"]["at"]["y"] == pytest.approx(CENTRE[1])
+    assert record["light_left"]["subtracted"] is False
+    assert record["light_left"]["lower_bound"]["region_pixels"] == np.count_nonzero(
+        sky.region
+    )
+    assert (
+        record["light_left"]["model_free"]["value"] == record["level"]["minus_far_sky"]
+    )
+    assert set(record["gradient"]) == {"sky", "far_sky", "unit", "note"}
+    assert record["settings"]["negative_threshold_sigma"] == 5.0
+    assert sky.warnings == () and record["warnings"] == []
+
+    # Without the threshold no negative outlier is sought, under another
+    # identity; a threshold that is not a positive number is refused.
+    unsought = measure_sky(opened, made, excluded, negative_threshold_sigma=None)
+
+    assert unsought.record["negative_outliers"]["sought"] is False
+    assert not np.any(unsought.negative_outliers)
+    assert not np.any(unsought.region_negative_outliers)
+    assert unsought.identity != sky.identity
+
+    for threshold in (0.0, -5.0, math.nan, True):
+        with pytest.raises(ValueError, match="negative_threshold_sigma"):
+            measure_sky(opened, made, excluded, negative_threshold_sigma=threshold)
+
+
+# --- The sky stage: negative outliers -------------------------------------------
+
+
+VST_SCALE = 2.598
+"""The scale of the noise of the VST-like scenes, in the unit of the image."""
+
+
+def _vst_galaxy() -> np.ndarray:
+    """Return the galaxy of the VST-like scene of 600 x 600 pixels: index 4,
+    R_e 20 pixels, flux 2e5, seen through a Gaussian PSF of FWHM 2.74
+    pixels."""
+    galaxy = _sersic_flux(
+        (600, 600), x0=300.0, y0=300.0, flux=2.0e5, re=20.0, n=4.0, q=0.8, theta=0.2
+    )
+
+    return gaussian_filter(galaxy, 2.74 / 2.3548, mode="nearest")
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+@pytest.mark.parametrize("amplitude", [0.0, 2.0, 4.0, 8.0, 16.0])
+def test_a_tilted_sky_gives_no_negative_outlier_at_the_stage(
+    tmp_path, amplitude
+) -> None:
+    rows, columns = np.indices((600, 600), dtype=float)
+    noise = np.random.default_rng(404).normal(0.0, VST_SCALE, (600, 600))
+    # A plane that rises by ``amplitude`` sky scales across the 500 pixels of
+    # the cutout.
+    gradient = amplitude * VST_SCALE / 500.0
+    image = _vst_galaxy() - 0.461 + gradient * (columns - 299.5) + noise
+
+    _, _, _, sky = _stages(tmp_path, image, (300.0, 300.0), mode="fixed", size=500)
+
+    # At most one pixel per 250 000, where 0.07 are expected.
+    assert sky.negative_outliers.size == 250_000
+    assert np.count_nonzero(sky.negative_outliers) <= 1
+    assert np.count_nonzero(sky.region_negative_outliers) <= (
+        sky.record["pixels"]["region"] / 250_000
+    )
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+def test_a_deep_strip_is_excluded_whole_at_the_stage(tmp_path) -> None:
+    noise = np.random.default_rng(405).normal(0.0, VST_SCALE, (600, 600))
+    image = _vst_galaxy() - 0.461 + noise
+    # A strip of 2 x 9 pixels at -800 in the unit of the image, about -308
+    # sky scales, inside the cutout and the sky region.
+    strip = np.zeros(image.shape, dtype=bool)
+    strip[150:152, 400:409] = True
+    image[strip] = -800.0
+
+    _, made, excluded, sky = _stages(
+        tmp_path, image, (300.0, 300.0), mode="fixed", size=500
+    )
+
+    mask = fitting_mask(made, excluded, sky)
+    rows, columns = mask.slices
+
+    assert np.all(sky.negative_outliers[strip[rows, columns]])
+    assert np.all(mask.components["negative_outliers"][strip[rows, columns]])
+    assert np.all(sky.region_negative_outliers[strip[sky.box.slices]])
+    assert np.count_nonzero(sky.negative_outliers) - 18 <= 1
+    assert sky.record["negative_outliers"]["cutout"] == np.count_nonzero(
+        sky.negative_outliers
+    )
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+def test_a_negative_column_leaves_the_sky_and_enters_the_fitting_mask(
+    tmp_path,
+) -> None:
+    clean = _galaxy(seed=719)
+    image = clean.copy()
+    # A column at -8 sky scales through the cutout and the sky.
+    image[:, 330] -= 8.0
+
+    _, made, excluded, sky = _stages(tmp_path, image)
+    *_, clean_sky = _stages(tmp_path, clean, name="clean.fits")
+    mask = fitting_mask(made, excluded, sky)
+    rows, columns = mask.slices
+    below = image < -5.0
+    column = np.zeros(SCENE, dtype=bool)
+    column[:, 330] = True
+    box = sky.box.slices
+
+    # No pixel below -5 sky scales stays in the sky region, and every one in
+    # the cutout is excluded from the fit; the record counts the pixels taken
+    # out, so that those of the column left in the region, which the noise
+    # lifts above the threshold (about 0.13 %), follow from it.
+    assert not np.any(sky.region & below[box])
+    assert np.all(mask.components["negative_outliers"][below[rows, columns]])
+    assert np.any(below[rows, columns])
+    assert np.count_nonzero(sky.region_negative_outliers[column[box]]) > 0
+    assert sky.record["negative_outliers"]["region"] == np.count_nonzero(
+        sky.region_negative_outliers
+    )
+    assert sky.record["negative_outliers"]["cutout"] == np.count_nonzero(
+        sky.negative_outliers
+    )
+
+    def along_y(region_sky: Sky, values: np.ndarray) -> np.ndarray:
+        calibration = calibrate_correlated_gaussian_noise(
+            values[region_sky.box.slices], region_sky.region
+        )
+
+        return np.asarray(calibration.metadata["correlation_along_y"][1:4])
+
+    assert np.allclose(
+        along_y(sky, image), along_y(clean_sky, clean), rtol=0.0, atol=0.02
+    )
+
+
+# --- The sky stage: edge cases ---------------------------------------------------
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+def test_a_sky_without_noise_stops_the_sky_stage(tmp_path) -> None:
+    opened, made, excluded, _ = _stages(tmp_path, _galaxy())
+    # The pixels of the opening outside every segment made flat, under the
+    # same identity: the cutout stage would stop on such an image, so the
+    # sky stage is reached with the pixels of a noisy one.
+    pixels = np.where(made.detection.labels > 0, opened.pixels, 3.0)
+    pixels.flags.writeable = False
+    flat = dataclasses.replace(opened, pixels=pixels)
+
+    with pytest.raises(ValueError, match="holds no noise") as stop:
+        measure_sky(flat, made, excluded)
+
+    assert "Add noise to a mock image" in str(stop.value)
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+def test_pixels_without_data_in_the_sky_leave_the_level_and_the_scale(
+    tmp_path,
+) -> None:
+    clean = _galaxy()
+    image = clean.copy()
+    # Five per cent of the pixels without data, scattered over the image.
+    missing = np.random.default_rng(6).uniform(size=SCENE) < 0.05
+    image[missing] = np.nan
+
+    *_, reference = _stages(tmp_path, clean, name="clean.fits")
+    *_, sky = _stages(tmp_path, image)
+
+    assert not np.any(sky.region[missing[sky.box.slices]])
+    assert sky.scale == pytest.approx(reference.scale, rel=SCALE_TOLERANCE)
+    assert sky.level == pytest.approx(
+        reference.level, abs=LEVEL_TOLERANCE * reference.scale
+    )
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+def test_an_integer_image_gives_the_scale_of_its_rounded_noise(tmp_path) -> None:
+    rng = np.random.default_rng(5)
+    image = 1000.0 + VST_SCALE * _light(SCENE, *CENTRE)
+    image = np.round(image + rng.normal(0.0, VST_SCALE, SCENE)).astype(np.int16)
+    # Rounding to integers adds the variance 1/12 of a uniform step.
+    scale = math.sqrt(VST_SCALE**2 + 1.0 / 12.0)
+
+    *_, sky = _stages(tmp_path, image, dtype=np.int16)
+
+    assert sky.scale == pytest.approx(scale, rel=SCALE_TOLERANCE)
+    assert sky.level == pytest.approx(1000.0, abs=LEVEL_TOLERANCE * scale)
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+@pytest.mark.parametrize("re, level", [(40.0, 2.0), (60.0, 1.0)])
+def test_the_light_left_in_the_sky_region_is_recorded_and_not_subtracted(
+    tmp_path, re, level
+) -> None:
+    # A galaxy of index 4 whose light reaches the sky region, on a sky of 0.
+    galaxy = _light(SCENE, *CENTRE, level=level, re=re, n=4.0)
+    image = galaxy + np.random.default_rng(9).normal(0.0, 1.0, SCENE)
+
+    *_, sky = _stages(tmp_path, image)
+    light = sky.record["light_left"]
+    lower = light["lower_bound"]["lower_bound"]
+    # The light of the galaxy in the final sky region, from its model.
+    truth = float(np.mean(galaxy[sky.box.slices][sky.region]))
+
+    # The lower bound does not exceed the light left, within the 5 % of the
+    # noise-free test of the bound; the level keeps that light, which is
+    # recorded and never subtracted.
+    assert 0.0 < lower <= 1.05 * truth
+    assert light["subtracted"] is False
+    assert sky.level == pytest.approx(truth, abs=LEVEL_TOLERANCE * sky.scale)
+    assert light["model_free"]["value"] == sky.record["level"]["minus_far_sky"]
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+def test_the_level_is_the_plane_at_the_target_off_the_centre_of_a_tilted_sky(
+    tmp_path,
+) -> None:
+    # A target 100 pixels left of the centre and 80 below it, on a sky tilted
+    # by 0.01 and -0.006 sky scales per pixel: the square of the sky, cut at
+    # the edges, is not centred on the target, and the mean of the region
+    # differs from the plane at the target.
+    position = (200.4, 380.6)
+    rows, columns = np.indices(SCENE, dtype=float)
+
+    def plane(x, y):
+        return 5.0 + 0.01 * (x - 300.0) - 0.006 * (y - 300.0)
+
+    image = plane(columns, rows) + _light(SCENE, *position)
+    image += np.random.default_rng(11).normal(0.0, 1.0, SCENE)
+
+    *_, sky = _stages(tmp_path, image, position)
+    truth = plane(*position)
+    mean = float(np.mean(plane(columns, rows)[sky.box.slices][sky.region]))
+
+    assert sky.level == pytest.approx(truth, abs=LEVEL_TOLERANCE)
+    assert sky.record["level"]["minus_region_mean"] == pytest.approx(
+        truth - mean, abs=LEVEL_TOLERANCE
+    )
+    assert abs(truth - mean) > 1.0
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+@pytest.mark.parametrize(
+    "cards, pixel_scale, pixels",
+    [
+        ({"FWHM": 1.4, "FWHMUNIT": "pixels"}, None, 1.4),
+        ({"FWHM": 0.28, "FWHMUNIT": "arcsec"}, 0.2, 1.4),
+        ({"FWHM": 3.0, "FWHMUNIT": "pixels"}, None, 3.0),
+        ({}, None, None),
+    ],
+    ids=["1.4_pixels", "0.28_arcsec", "3_pixels", "none"],
+)
+def test_a_psf_narrower_than_the_rule_of_the_spikes_assumes_is_warned_about(
+    tmp_path, cards, pixel_scale, pixels
+) -> None:
+    header = fits.Header()
+
+    for key, value in cards.items():
+        header[key] = value
+
+    *_, sky = _stages(tmp_path, _galaxy(), header=header, pixel_scale=pixel_scale)
+    record = sky.record["spikes"]["psf_fwhm"]
+
+    if pixels is None:
+        assert record["pixels"] is None
+        assert "no usable PSF FWHM" in sky.record["spikes"]["fwhm_note"]
+    else:
+        assert record["pixels"] == pytest.approx(pixels, rel=1e-12)
+        assert f"{pixels:.2f} pixels" in sky.record["spikes"]["fwhm_note"]
+
+    narrow = pixels is not None and pixels < SPIKE_MINIMUM_FWHM
+
+    assert len(sky.warnings) == int(narrow)
+    assert sky.record["warnings"] == list(sky.warnings)
+
+    if narrow:
+        assert f"{pixels:.2f} pixels, lies below the 2.2" in sky.warnings[0]
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+def test_a_sky_region_that_the_excluded_pixels_leave_too_small_stops(
+    tmp_path,
+) -> None:
+    # A saturation of 9 in the unit of an image in counts whose sky lies at
+    # 10: most pixels of the sky count as saturated.
+    header = fits.Header()
+    header["BUNIT"] = "ADU"
+    header["SATURATE"] = 9.0
+    image = 10.0 + _galaxy()
+
+    with pytest.raises(ValueError, match="the excluded pixels take") as stop:
+        _stages(tmp_path, image, header=header)
+
+    assert f"fewer than the {MINIMUM_NOISE_PIXELS} that the sky needs" in str(
+        stop.value
+    )

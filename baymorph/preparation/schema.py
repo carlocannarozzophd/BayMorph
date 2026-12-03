@@ -553,6 +553,15 @@ PREPARATION = Section(
                     Derived(_growth_default, "20 with mask_mode union, else 0"),
                     "Growth of the contaminant masks, in pixels (AD-051).",
                 ),
+                Key(
+                    "target_sources",
+                    boolean,
+                    True,
+                    "Mask the compact sources that lie on the target galaxy, beyond "
+                    "an inner radius about its centre (AD-050). false turns this "
+                    "test off, for example before a comparison with a model of "
+                    "bars, rings, arms or broken discs.",
+                ),
             ),
             "The masks of the contaminants.",
         ),

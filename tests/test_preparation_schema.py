@@ -182,6 +182,9 @@ def test_retired_keys_are_refused_with_their_remedy(path, value, message):
         ("preparation.masking.negative_threshold_sigma", -5.0),
         ("preparation.masking.contaminant_rule", "every_segment"),
         ("preparation.masking.contaminant_growth_pixels", 2.5),
+        ("preparation.masking.target_sources", "no"),
+        ("preparation.masking.target_sources", 1),
+        ("preparation.masking.target_sources", None),
         ("preparation.noise.sky_correlation", "high_pass"),
         ("psf.type", "moffat"),
         ("psf.empirical.candidate_selection.max_peak", "auto"),
@@ -274,6 +277,23 @@ def test_values_are_returned_in_canonical_form():
     assert settings.get("data.hdu") == "SCI"
     assert settings.get("psf.type") == "gaussian"
     assert settings.get("psf.gaussian.fwhm") == 2.0
+
+
+def test_compact_sources_on_the_target_are_masked_unless_turned_off():
+    default = read_preparation_settings(_config())
+    off = read_preparation_settings(_with("preparation.masking.target_sources", False))
+    (row,) = [
+        row
+        for row in describe_keys()
+        if row["key"] == "preparation.masking.target_sources"
+    ]
+
+    assert default.get("preparation.masking.target_sources") is True
+    assert default.sources["preparation.masking.target_sources"] == DEFAULT
+    assert off.get("preparation.masking.target_sources") is False
+    assert off.sources["preparation.masking.target_sources"] == USER
+    assert row["default"] is True
+    assert "inner radius" in row["meaning"] and "false" in row["meaning"]
 
 
 def test_null_disables_the_negative_pixel_criterion():

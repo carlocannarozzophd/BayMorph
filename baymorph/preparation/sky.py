@@ -1,8 +1,8 @@
-"""The sky of the preparation: the estimators of the sky stage, on arrays.
+"""The sky of the preparation: the sky stage and its estimators on arrays.
 
 The sky stage measures, on a sky region about the target, the level of the
 sky subtracted from the cutout and the scale ``s`` of its noise. This module
-holds the estimators it is built on, each on arrays:
+holds the stage and the estimators it is built on, each on arrays:
 
 - :func:`sky_box`, the square about the target pixel in which the sky region
   is taken, doubled until it holds enough pixels of the region, so that the
@@ -25,14 +25,29 @@ the region, the reverse of the masks of the package, whose ``True`` marks the
 pixels excluded. Every position is in pixels of the array the functions
 receive, ``x`` along the columns; the centre of the pixel ``[j, i]`` is
 ``(i, j)``.
+
+:func:`measure_sky` is the stage. Its sky region is the noise region of the
+cutout stage, beyond the radius where the galaxy falls below
+``preparation.noise.light_threshold`` sky scales and outside every source
+grown by :data:`~baymorph.preparation.cutout.MASK_GROWTH_PIXELS` pixels, the
+pixels without data, the zeros and the curated mask,
+less the excluded pixels of the masks stage, within the square of the sky
+about the target pixel. On it the stage makes one pass: a preliminary plane
+and scale; the negative outliers, taken out of the region and marked on the
+cutout for the fitting mask (AD-043); the positive single-pixel outliers,
+taken out of the region only; then the final level, scale and gradient. The
+record compares the level with the mean of the region and with the far sky of
+the cutout stage, and holds the light of the galaxy left in the region, which
+is never subtracted.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from numbers import Integral, Real
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -40,13 +55,23 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.ndimage import maximum_filter
 
 from baymorph.core.background import estimate_background_constant
+from baymorph.preparation.cutout import (
+    MINIMUM_NOISE_PIXELS,
+    Cutout,
+    noise_region,
+    source_mask,
+)
 from baymorph.preparation.detection import fit_sky_plane, plane_image
+from baymorph.preparation.identity import stage_identity
+from baymorph.preparation.masks import ExcludedPixels
+from baymorph.preparation.opening import OpenedObservation
 from baymorph.preparation.profile import (
     MINIMUM_REFERENCE_PIXELS,
     Ellipse,
     Profile,
     reference_sky,
 )
+from baymorph.preparation.store import StageProduct
 
 SKY_STAGE = "sky"
 """Name of the stage in the product store."""
@@ -621,6 +646,578 @@ def light_left(
     }
 
 
+# --- The stage -------------------------------------------------------------------
+
+
+@dataclass(frozen=True, eq=False)
+class Sky:
+    """The product of the sky stage.
+
+    Parameters
+    ----------
+    level : float
+        The plane of the sky at the target position, in the units of the
+        image: the level that a script subtracts from the pixels of the
+        cutout.
+    scale : float
+        The scale ``s`` of the noise of the sky, in the units of the image.
+    gradient : tuple of float
+        ``(gradient_x, gradient_y)`` of the plane, per pixel: a diagnostic,
+        never subtracted.
+    plane : tuple of float
+        ``(level, gradient_x, gradient_y)`` about the target position.
+    box : SkyBox
+        The square of the sky, in pixels of the working region.
+    region : ndarray of bool
+        The final sky region on the square, ``True`` = in the region;
+        read-only.
+    region_negative_outliers : ndarray of bool
+        The negative outliers taken out of the region, on the square;
+        read-only.
+    spikes : ndarray of bool
+        The positive single-pixel outliers taken out of the region, on the
+        square; read-only.
+    negative_outliers : ndarray of bool
+        The negative outliers of the cutout, ``True`` = excluded, which the
+        fitting mask excludes; read-only.
+    negative_threshold_sigma : float or None
+        ``preparation.masking.negative_threshold_sigma``; None when the
+        negative outliers are not sought.
+    cutout_identity : str
+        Identity of the cutout whose noise region was read.
+    excluded_identity : str
+        Identity of the excluded pixels taken out of the region.
+    identity : str
+        Identity of the product.
+    warnings : tuple of str
+        What the stage records and shows.
+    record : Mapping
+        What the stage measured, JSON-serializable.
+    """
+
+    level: float
+    scale: float
+    gradient: tuple[float, float]
+    plane: tuple[float, float, float]
+    box: SkyBox
+    region: NDArray[np.bool_] = field(repr=False)
+    region_negative_outliers: NDArray[np.bool_] = field(repr=False)
+    spikes: NDArray[np.bool_] = field(repr=False)
+    negative_outliers: NDArray[np.bool_] = field(repr=False)
+    negative_threshold_sigma: float | None
+    cutout_identity: str
+    excluded_identity: str
+    identity: str
+    warnings: tuple[str, ...]
+    record: Mapping[str, Any] = field(repr=False)
+
+    def product(self) -> StageProduct:
+        """Return the product of the stage, for the product store.
+
+        The arrays are the final sky region, the negative outliers and the
+        spikes taken out of it, on the square of the sky, whose bounds the
+        record gives, and the negative outliers of the cutout. The region
+        before the outliers is their union.
+        """
+        return StageProduct(
+            stage=SKY_STAGE,
+            version=SKY_VERSION,
+            identity=self.identity,
+            record=dict(self.record),
+            arrays={
+                "sky_region": self.region,
+                "region_negative_outliers": self.region_negative_outliers,
+                "spikes": self.spikes,
+                "cutout_negative_outliers": self.negative_outliers,
+            },
+        )
+
+
+def rule() -> dict[str, Any]:
+    """Return the rules of the sky stage, as its identity and record hold them."""
+    return {
+        "sky_box_side": SKY_BOX_SIDE,
+        "minimum_pixels": MINIMUM_NOISE_PIXELS,
+        "spike_sigma": SPIKE_SIGMA,
+        "spike_neighbour_share": SPIKE_NEIGHBOUR_SHARE,
+        "spike_minimum_fwhm": SPIKE_MINIMUM_FWHM,
+        "light_left_limit": LIGHT_LEFT_LIMIT,
+        "region": (
+            "the noise region of the cutout stage less the excluded pixels, within "
+            "the square of the sky about the target pixel"
+        ),
+        "preliminary": (
+            "the plane fitted with sigma clipping to the raw pixels of the region, "
+            "and the standard deviation of its kept residuals"
+        ),
+        "scale": (
+            "the truncation-corrected scale about a plane, corrected_std with "
+            "detrend (AD-040, AD-041)"
+        ),
+        "level": "the plane fitted with sigma clipping, read at the target position",
+    }
+
+
+def measure_sky(
+    opened: OpenedObservation,
+    cutout: Cutout,
+    excluded: ExcludedPixels,
+    *,
+    negative_threshold_sigma: float | None = 5.0,
+) -> Sky:
+    """Measure the level and the scale of the sky about the target, as the sky
+    stage.
+
+    1. The sky region is the noise region of the cutout stage, rebuilt from
+       its product: the pixels of the working region at its noise radius and
+       beyond, outside every segment grown by
+       :data:`~baymorph.preparation.cutout.MASK_GROWTH_PIXELS` pixels, the
+       pixels without data, the zeros and the curated mask; less the
+       excluded pixels; within the square of :func:`sky_box` about the target
+       pixel, doubled until it holds
+       :data:`~baymorph.preparation.cutout.MINIMUM_NOISE_PIXELS` pixels of
+       the region. The statistics of the sky thus stay local.
+    2. A preliminary plane and scale are fitted to the region
+       (:func:`preliminary_sky`).
+    3. The negative outliers, below that plane by more than
+       ``negative_threshold_sigma`` preliminary scales (AD-043), are taken
+       out of the region and marked on the cutout, where the fitting mask
+       excludes them.
+    4. The positive single-pixel outliers (:func:`positive_spikes`) are taken
+       out of the region only: they are counted there and in the target
+       support, the target segment inside the cutout less the excluded
+       pixels, and the fitting mask does not change. The rule assumes a core
+       FWHM of at least :data:`SPIKE_MINIMUM_FWHM` pixels; a usable PSF FWHM
+       of the header below it is warned about.
+    5. The level, the scale ``s`` and the gradient come from the final region
+       (:func:`sky_scale`); the level is the plane at the target position.
+
+    The record holds the square, the pixels at each step, the preliminary and
+    final planes, the level against the mean of the region and against the
+    far sky of the cutout stage at the target position, the gradient and the
+    tilt of the far sky across the cutout in sky scales, and the light of the
+    galaxy left in the region: the lower bound of :func:`light_left` and the
+    level less the far sky in sky scales, with the error of the far sky. The
+    light left is recorded, never subtracted.
+
+    Parameters
+    ----------
+    opened : OpenedObservation
+        The product of the opening.
+    cutout : Cutout
+        The product of the cutout stage on the same pixels.
+    excluded : ExcludedPixels
+        The excluded pixels of the same opening and cutout
+        (:func:`baymorph.preparation.masks.excluded_pixels`).
+    negative_threshold_sigma : float or None, default=5.0
+        ``preparation.masking.negative_threshold_sigma``, positive; None does
+        not seek the negative outliers.
+
+    Returns
+    -------
+    Sky
+        The level, the scale, the gradient, the regions and the outlier maps,
+        with the identity and the record.
+
+    Raises
+    ------
+    TypeError
+        If an input is not the product of its stage.
+    ValueError
+        If the products were made on different pixels or cutouts, the
+        threshold is not valid, the noise region of the cutout cannot be
+        rebuilt, the sky region holds too few pixels, or it holds no noise.
+    """
+    if not isinstance(opened, OpenedObservation):
+        raise TypeError(
+            "measure_sky takes the OpenedObservation of the opening stage, not "
+            f"{type(opened).__name__}."
+        )
+
+    if not isinstance(cutout, Cutout):
+        raise TypeError(
+            f"measure_sky takes the Cutout of the cutout stage, not "
+            f"{type(cutout).__name__}."
+        )
+
+    if not isinstance(excluded, ExcludedPixels):
+        raise TypeError(
+            "measure_sky takes the ExcludedPixels of excluded_pixels, not "
+            f"{type(excluded).__name__}."
+        )
+
+    if cutout.record.get("image_identity") != opened.image_identity:
+        raise ValueError(
+            "The cutout was measured on other pixels than those of this opening: "
+            "run the cutout stage on this opening."
+        )
+
+    if (
+        excluded.opening_identity != opened.identity
+        or excluded.cutout_identity != cutout.identity
+    ):
+        raise ValueError(
+            "The excluded pixels were found on another opening or cutout: run "
+            "excluded_pixels on this opening and this cutout."
+        )
+
+    threshold = (
+        None
+        if negative_threshold_sigma is None
+        else _positive(
+            "preparation.masking.negative_threshold_sigma", negative_threshold_sigma
+        )
+    )
+    image = np.asarray(opened.pixels, dtype=float)
+    no_data = np.asarray(opened.no_data, dtype=bool)
+    curated = cutout.curated
+    left_out = excluded.zeros if curated is None else curated.pixels | excluded.zeros
+    noise = noise_region(
+        source_mask(cutout.detection.labels, no_data, left_out),
+        cutout.ellipse,
+        cutout.noise_radius,
+    )
+    noise_pixels = int(np.count_nonzero(noise))
+
+    if noise_pixels != cutout.noise_pixels:
+        raise ValueError(
+            f"The noise region rebuilt from the cutout holds {noise_pixels} pixels, "
+            f"and the cutout stage counted {cutout.noise_pixels}: the cutout was "
+            "made under other rules than those of this stage, such as a version "
+            "that left the zeros in its noise region. Run the cutout stage again."
+        )
+
+    region = noise & ~excluded.pixels
+    region_pixels = int(np.count_nonzero(region))
+
+    if region_pixels < MINIMUM_NOISE_PIXELS:
+        raise ValueError(
+            f"The sky region, the noise region of the cutout stage less the "
+            f"excluded pixels, holds {region_pixels} pixels, fewer than the "
+            f"{MINIMUM_NOISE_PIXELS} that the sky needs: the excluded pixels take "
+            f"{noise_pixels - region_pixels} of its {noise_pixels}. "
+            + _more_image(opened)
+        )
+
+    left, bottom = cutout.origin
+    # The cutout holds side // 2 pixels before the target pixel on each axis.
+    column = cutout.xmin + (cutout.xmax - cutout.xmin) // 2 - left
+    row = cutout.ymin + (cutout.ymax - cutout.ymin) // 2 - bottom
+    box = sky_box(region, row, column, minimum=MINIMUM_NOISE_PIXELS, side=SKY_BOX_SIDE)
+    box_rows, box_columns = box.slices
+    on_box = np.asarray(image[box.slices])
+    in_box = region[box.slices]
+    preliminary, first_scale = preliminary_sky(on_box, in_box)
+
+    if not first_scale > 0.0:
+        raise ValueError(
+            "The sky region holds no noise: its preliminary scale about the plane "
+            "lies within the rounding of the fit, which a sky with noise never "
+            "does. Add noise to a mock image."
+        )
+
+    rows = slice(cutout.ymin - bottom, cutout.ymax - bottom)
+    columns = slice(cutout.xmin - left, cutout.xmax - left)
+    on_cutout = np.asarray(image[rows, columns])
+    box_centre = (
+        box_columns.start + (on_box.shape[1] - 1) / 2.0,
+        box_rows.start + (on_box.shape[0] - 1) / 2.0,
+    )
+    cutout_centre = (
+        columns.start + (on_cutout.shape[1] - 1) / 2.0,
+        rows.start + (on_cutout.shape[0] - 1) / 2.0,
+    )
+    for_cutout = _moved(preliminary, box_centre, cutout_centre)
+
+    if threshold is None:
+        region_negatives = np.zeros(in_box.shape, dtype=bool)
+        cutout_negatives = np.zeros(on_cutout.shape, dtype=bool)
+    else:
+        region_negatives = in_box & negative_outliers(
+            on_box, preliminary, first_scale, threshold_sigma=threshold
+        )
+        cutout_negatives = ~no_data[rows, columns] & negative_outliers(
+            on_cutout, for_cutout, first_scale, threshold_sigma=threshold
+        )
+
+    spikes = positive_spikes(
+        on_box, preliminary, first_scale, in_box & ~region_negatives
+    )
+    final = in_box & ~region_negatives & ~spikes
+    target_x = cutout.ellipse.x0 - box_columns.start
+    target_y = cutout.ellipse.y0 - box_rows.start
+    level, scale, gradient, plane = sky_scale(on_box, final, x0=target_x, y0=target_y)
+    support = (cutout.detection.labels[rows, columns] == cutout.selection.label) & (
+        ~excluded.pixels[rows, columns]
+    )
+    support_spikes = int(
+        np.count_nonzero(positive_spikes(on_cutout, for_cutout, first_scale, support))
+    )
+    fwhm, fwhm_record = _psf_fwhm_in_pixels(opened)
+    warnings = []
+
+    if fwhm is not None and fwhm < SPIKE_MINIMUM_FWHM:
+        warnings.append(
+            f"The PSF FWHM of the header, {fwhm:.2f} pixels, lies below the "
+            f"{SPIKE_MINIMUM_FWHM:g} pixels for which the rule of the positive "
+            "single-pixel outliers leaves the cores of stars alone: cores of stars "
+            f"may be among the {int(np.count_nonzero(spikes))} pixels taken out of "
+            f"the sky region and the {support_spikes} counted in the target support."
+        )
+
+    reference = cutout.reference
+    far_level = float(reference.plane[0])
+    side_x = cutout.xmax - cutout.xmin
+    side_y = cutout.ymax - cutout.ymin
+    shifted = replace(cutout.ellipse, x0=target_x, y0=target_y)
+    lower_bound = light_left(cutout.profile, cutout.fitted, shifted, final)
+    region_mean = float(np.mean(on_box[final]))
+    settings = {"negative_threshold_sigma": threshold, "rule": rule()}
+    identity = stage_identity(
+        stage=SKY_STAGE,
+        version=SKY_VERSION,
+        settings=settings,
+        upstream={"cutout": cutout.identity, "excluded_pixels": excluded.identity},
+    )
+
+    def across(gradient_x: float, gradient_y: float) -> dict[str, Any]:
+        """Return a gradient across the cutout, in sky scales."""
+        return {
+            "per_pixel": [gradient_x, gradient_y],
+            "across_cutout": [gradient_x * side_x / scale, gradient_y * side_y / scale],
+            "magnitude_across_cutout": math.hypot(
+                gradient_x * side_x, gradient_y * side_y
+            )
+            / scale,
+        }
+
+    record = {
+        "stage": SKY_STAGE,
+        "version": SKY_VERSION,
+        "settings": settings,
+        "box": {
+            **box.as_dict(),
+            "frame": "pixels of the working region",
+            "origin": {"x": left, "y": bottom},
+            "target_pixel": {"x": column + left, "y": row + bottom},
+        },
+        "pixels": {
+            "noise_region": noise_pixels,
+            "excluded_in_noise_region": noise_pixels - region_pixels,
+            "region": region_pixels,
+            "box": box.pixels,
+            "negative_outliers": int(np.count_nonzero(region_negatives)),
+            "spikes": int(np.count_nonzero(spikes)),
+            "final": int(np.count_nonzero(final)),
+            "minimum": MINIMUM_NOISE_PIXELS,
+            "rule": (
+                "the region of the box less the negative outliers and the spikes "
+                "gives the final region; the arrays of the product hold all three"
+            ),
+        },
+        "preliminary": {
+            "plane": list(preliminary),
+            "about": {
+                "x": box_centre[0] + left,
+                "y": box_centre[1] + bottom,
+                "centre": "the centre of the box, in pixels of the whole image",
+            },
+            "scale": first_scale,
+            "scale_rule": (
+                "the standard deviation of the kept residuals, about 1.5 % below "
+                "the scale of Gaussian noise"
+            ),
+        },
+        "negative_outliers": {
+            "threshold_sigma": threshold,
+            "sought": threshold is not None,
+            "region": int(np.count_nonzero(region_negatives)),
+            "cutout": int(np.count_nonzero(cutout_negatives)),
+            "rule": (
+                "pixels with data below the preliminary plane by more than "
+                "threshold_sigma preliminary scales (AD-043)"
+            ),
+        },
+        "spikes": {
+            "sigma": SPIKE_SIGMA,
+            "neighbour_share": SPIKE_NEIGHBOUR_SHARE,
+            "region": int(np.count_nonzero(spikes)),
+            "target_support": support_spikes,
+            "target_support_pixels": int(np.count_nonzero(support)),
+            "fitting_mask": "unchanged: the spikes of the target support are counted",
+            "minimum_fwhm": SPIKE_MINIMUM_FWHM,
+            "psf_fwhm": fwhm_record,
+            "fwhm_note": _fwhm_note(fwhm),
+        },
+        "final": {
+            "plane": list(plane),
+            "about": "the target position",
+            "level": level,
+            "scale": scale,
+            "gradient": list(gradient),
+        },
+        "level": {
+            "value": level,
+            "at": {
+                "x": cutout.ellipse.x0 + left,
+                "y": cutout.ellipse.y0 + bottom,
+                "position": "the target position, in pixels of the whole image",
+            },
+            "subtracted": "from the pixels of the cutout, by the caller",
+            "region_mean": region_mean,
+            "minus_region_mean": (level - region_mean) / scale,
+            "far_sky": far_level,
+            "far_sky_error": _finite_or_none(reference.error),
+            "minus_far_sky": (level - far_level) / scale,
+            "far_sky_error_in_sky_scales": _finite_or_none(reference.error / scale),
+            "unit": "sky scales, s, for the differences",
+        },
+        "gradient": {
+            "sky": across(float(gradient[0]), float(gradient[1])),
+            "far_sky": across(float(reference.plane[1]), float(reference.plane[2])),
+            "unit": "sky scales across the side of the cutout",
+            "note": "a diagnostic: the gradient is not subtracted",
+        },
+        "light_left": {
+            "lower_bound": lower_bound,
+            "model_free": {
+                "value": (level - far_level) / scale,
+                "error": _finite_or_none(reference.error / scale),
+                "unit": "sky scales",
+                "rule": (
+                    "the level of the sky region less the far sky of the cutout "
+                    "stage at the target position, with the error of the far sky"
+                ),
+            },
+            "subtracted": False,
+        },
+        "cutout_identity": cutout.identity,
+        "excluded_identity": excluded.identity,
+        "warnings": list(warnings),
+        "identity": identity,
+    }
+
+    for array in (final, region_negatives, spikes, cutout_negatives):
+        array.flags.writeable = False
+
+    return Sky(
+        level=level,
+        scale=scale,
+        gradient=(float(gradient[0]), float(gradient[1])),
+        plane=(float(plane[0]), float(plane[1]), float(plane[2])),
+        box=box,
+        region=final,
+        region_negative_outliers=region_negatives,
+        spikes=spikes,
+        negative_outliers=cutout_negatives,
+        negative_threshold_sigma=threshold,
+        cutout_identity=cutout.identity,
+        excluded_identity=excluded.identity,
+        identity=identity,
+        warnings=tuple(warnings),
+        record=MappingProxyType(record),
+    )
+
+
+def _moved(
+    plane: Sequence[float], centre: tuple[float, float], to: tuple[float, float]
+) -> tuple[float, float, float]:
+    """Return a plane about ``centre`` as a plane about ``to``."""
+    level, gradient_x, gradient_y = plane
+
+    return (
+        level + gradient_x * (to[0] - centre[0]) + gradient_y * (to[1] - centre[1]),
+        gradient_x,
+        gradient_y,
+    )
+
+
+def _psf_fwhm_in_pixels(
+    opened: OpenedObservation,
+) -> tuple[float | None, dict[str, Any]]:
+    """Return the usable PSF FWHM of the header in pixels, and its record.
+
+    The FWHM counts when its status is usable; a value in arcseconds is
+    divided by the pixel scale of the opening, when it has one; a value in
+    pixels is taken as it is. Any other case gives None, and the record says
+    why.
+    """
+    quantity = opened.reading.quantities.get("psf_fwhm")
+    record: dict[str, Any] = {
+        "status": None if quantity is None else quantity.status,
+        "value": None if quantity is None else quantity.value,
+        "unit": None if quantity is None else quantity.unit,
+        "pixel_scale": opened.pixel_scale.value,
+        "pixels": None,
+    }
+
+    if quantity is None or not quantity.usable:
+        record["why"] = "the header gives no usable PSF FWHM"
+
+        return None, record
+
+    value = quantity.value
+
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, Real)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(
+            f"The PSF FWHM read as usable is {value!r}, not a positive finite number."
+        )
+
+    if quantity.unit == "pixels":
+        pixels = float(value)
+    elif quantity.unit == "arcsec" and opened.pixel_scale.value is not None:
+        pixels = float(value) / float(opened.pixel_scale.value)
+    elif quantity.unit == "arcsec":
+        record["why"] = "the FWHM is in arcseconds and the opening has no pixel scale"
+
+        return None, record
+    else:
+        record["why"] = f"the unit of the FWHM, {quantity.unit!r}, is not known"
+
+        return None, record
+
+    record.update(pixels=pixels, why="usable")
+
+    return pixels, record
+
+
+def _fwhm_note(fwhm: float | None) -> str:
+    """Return what the record says of the FWHM that the spike rule assumes."""
+    assumption = (
+        f"The rule of the positive single-pixel outliers assumes a core FWHM of at "
+        f"least {SPIKE_MINIMUM_FWHM:g} pixels"
+    )
+
+    if fwhm is None:
+        return f"{assumption}; the header gives no usable PSF FWHM to check it."
+
+    if fwhm < SPIKE_MINIMUM_FWHM:
+        return f"{assumption}; the header gives {fwhm:.2f} pixels, below it."
+
+    return f"{assumption}; the header gives {fwhm:.2f} pixels."
+
+
+def _finite_or_none(value: float) -> float | None:
+    """Return a finite number for a record, or None."""
+    return float(value) if math.isfinite(value) else None
+
+
+def _more_image(opened: OpenedObservation) -> str:
+    """Return the remedy of a stop for want of sky."""
+    if opened.region is None:
+        return "Use an image that extends further from the galaxy."
+
+    return (
+        "Open more of the image about the target, with a larger data.region or "
+        "data.region: whole, or use an image that extends further from the galaxy."
+    )
+
+
 # --- Validation ----------------------------------------------------------------
 
 
@@ -726,11 +1323,14 @@ __all__ = [
     "SPIKE_MINIMUM_FWHM",
     "SPIKE_NEIGHBOUR_SHARE",
     "SPIKE_SIGMA",
+    "Sky",
     "SkyBox",
     "light_left",
+    "measure_sky",
     "negative_outliers",
     "positive_spikes",
     "preliminary_sky",
+    "rule",
     "sky_box",
     "sky_scale",
 ]
