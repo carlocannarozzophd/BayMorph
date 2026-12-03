@@ -9,6 +9,25 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
+---
+
+## [0.7.1] - 2026-12-03
+
+This release refuses a preparation made by 0.7.0 or earlier, so every image
+must be prepared again: 0.7.0 reused without a word a preparation made by
+0.6.0 of an image in small physical units, whose sky it computes
+differently. A joint fit of several images now checks its posterior against
+its declared priors, and takes the summary of a shared or independent
+periodic position angle on the branch of its posterior, as the fit of one
+image does. Configuration entries that a fit refused only after the
+preparation or the sampling, or ignored, are now refused when the
+configuration is read, and the preparation refuses a target outside the
+image before it writes any file. A finished fit of one image is reloaded
+after a change that cannot alter it, such as the format of the figures, and
+the corner plot takes the median and the credible intervals of a periodic
+parameter on the branch of its posterior. Some configurations must be
+updated: see "Upgrading from 0.7.0" below.
+
 ### Added
 
 * A joint fit of several images now checks its posterior against its
@@ -1758,7 +1777,8 @@ products of 0.3.0 must be updated: see "Upgrading from 0.3.0" below.
 
 ---
 
-[Unreleased]: https://github.com/carlocannarozzophd/BayMorph/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/carlocannarozzophd/BayMorph/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.7.1
 [0.7.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.7.0
 [0.6.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.6.0
 [0.5.1]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.5.1

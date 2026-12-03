@@ -49,7 +49,7 @@ from baymorph.analysis.model_screening_persistence import (
     load_model_screening_classifier,
 )
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"
 
 __all__ = [
     "BayMorphRunner",
