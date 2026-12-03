@@ -52,10 +52,12 @@ and the project follows Semantic Versioning in spirit.
   with the new flag `interval_ends_imprecise`. First draws with a Pareto
   shape above 0.9, an effective sample size of at most 100, several modes
   or a fallback curvature are never drawn again. Flagged first draws are
-  drawn again only inside the validated domain of this repetition, an image
-  of at most 401 pixels a side whose first draws put the median of `n` at 5
-  or more or the median of `q` at 0.85 or more; outside it the fit is
-  unreliable, with the new flag `outside_extension_domain`. The flag
+  drawn again only inside the domain in which this was developed and scored
+  offline against the evidence mode on simulated galaxies, not yet validated
+  on fresh galaxies: the model `single_sersic`, an image of at most 401
+  pixels a side, and first draws that put the median of `n` at 5 or more or
+  the median of `q` at 0.85 or more. Outside it, every other model included,
+  the fit is unreliable, with the new flag `outside_extension_domain`. The flag
   `effective_sample_size_below_400` is no longer raised, and an effective
   sample size of at most 100 makes a fit unreliable with the new flag
   `effective_sample_size_at_most_100`. The rule bounds how much the ends

@@ -46,7 +46,10 @@ from baymorph.fitting.problem import InferenceProblem
 from baymorph.likelihood import GaussianImageLikelihood
 from baymorph.models import validated_domains
 from baymorph.models.validated_domains import fast_extension_domain
-from baymorph.pipeline.real_fit import _build_image_inference_problem
+from baymorph.pipeline.real_fit import (
+    _build_image_inference_problem,
+    _make_model_factory,
+)
 
 from baymorph.fitting import fast
 from baymorph.fitting.fast import (
@@ -854,7 +857,7 @@ def test_catastrophic_pareto_shape_is_never_drawn_again(monkeypatch, extend):
 class SersicLikeProblem(BoxProblem):
     """A Gaussian posterior in n, q and a nuisance, on an image of a given side."""
 
-    def __init__(self, n, q, side):
+    def __init__(self, n, q, side, model="single_sersic"):
         super().__init__(
             [0.5, 0.2, 0.0],
             [6.0, 1.0, 1.0],
@@ -866,6 +869,7 @@ class SersicLikeProblem(BoxProblem):
             ),
         )
         self.side = side
+        self.model = model
 
     @property
     def parameter_names(self) -> list[str]:
@@ -879,6 +883,7 @@ class SersicLikeProblem(BoxProblem):
         return fast_extension_domain(
             samples,
             weights,
+            model_name=self.model,
             parameter_names=self.parameter_names,
             image_shape=self.image_shape,
         )
@@ -1013,9 +1018,20 @@ def _no_model(**parameters):
     return None
 
 
-def test_pipeline_problem_declares_the_extension_domain():
-    # The problem that the pipeline builds carries the domain of the model's
-    # parameters and image.
+@pytest.mark.parametrize(
+    ("factory", "model_name", "inside"),
+    [
+        # The production factory records its model.
+        (_make_model_factory("single_sersic", None), None, True),
+        (_no_model, "single_sersic", True),
+        (_make_model_factory("boxy_sersic", None), None, False),
+        # A factory that records no model, without a model given, fails closed.
+        (_no_model, None, False),
+    ],
+)
+def test_pipeline_problem_declares_the_extension_domain(factory, model_name, inside):
+    # The problem that the pipeline builds carries the domain of the model, its
+    # parameters and the image.
     parameters = ParameterSet(
         [
             Parameter("n", prior=UniformPrior(0.5, 6.0)),
@@ -1023,7 +1039,8 @@ def test_pipeline_problem_declares_the_extension_domain():
         ]
     )
     problem = _build_image_inference_problem(
-        model_factory=_no_model,
+        model_factory=factory,
+        model_name=model_name,
         parameters=parameters,
         likelihood_cfg={"type": "gaussian"},
         data_fit=np.zeros((5, 7)),
@@ -1033,25 +1050,56 @@ def test_pipeline_problem_declares_the_extension_domain():
     rng = np.random.default_rng(2)
     samples = np.column_stack([rng.normal(5.3, 0.1, 400), rng.uniform(0.3, 0.5, 400)])
     weights = np.full(400, 1.0 / 400)
-    expected = fast_extension_domain(
-        samples, weights, parameter_names=["n", "q"], image_shape=(5, 7)
-    )
+    record = problem.extension_domain(samples, weights)
 
-    assert problem.extension_domain(samples, weights) == expected
-    assert expected["largest_side"] == 7
-    assert expected["inside"] is True
+    assert record["largest_side"] == 7
+    assert record["median_n"] == pytest.approx(5.3, abs=0.05)
+    assert record["inside"] is inside
     # The problem goes to the worker processes of a fit.
     copy = pickle.loads(pickle.dumps(problem))
-    assert copy.extension_domain(samples, weights) == expected
+    assert copy.extension_domain(samples, weights) == record
+
+
+@pytest.mark.parametrize("model", ["boxy_sersic", "sersic_point_source", None])
+def test_flagged_draws_of_another_model_lie_outside_the_domain(monkeypatch, model):
+    # Drawing again was scored only on single_sersic: inside every other bound
+    # of the domain, another model fails closed.
+    draws = 500
+    monkeypatch.setattr(fast, "PRECISION_TOLERANCE", 0.0)
+    _forced_on_first_draws(monkeypatch, draws, effective_sample_size=300.0)
+    problem = SersicLikeProblem(5.5, 0.5, 201, model=model)
+    diagnostics = _fit(problem, seed=3, draws=draws).diagnostics
+
+    assert diagnostics["extension_domain"]["model"] == model
+    assert diagnostics["extension_domain"]["inside"] is False
+    assert diagnostics["extension"] is None
+    assert FLAG_OUTSIDE_EXTENSION_DOMAIN in diagnostics["flags"]
+    assert diagnostics["reliable"] is False
+
+
+def test_unflagged_imprecise_draws_of_another_model_ignore_the_domain(monkeypatch):
+    # The precision rule itself applies to every model: only flagged first
+    # draws depend on the domain.
+    monkeypatch.setattr(fast, "PRECISION_TOLERANCE", 0.0)
+    problem = SersicLikeProblem(2.0, 0.5, 201, model="boxy_sersic")
+    diagnostics = _fit(problem, seed=3, draws=2000).diagnostics
+
+    assert diagnostics["extension"]["reason"] == FLAG_INTERVALS_IMPRECISE
+    assert diagnostics["extension_domain"] is None
 
 
 def test_extension_domain_of_a_model_without_n_and_q():
     samples = np.random.default_rng(1).normal(size=(50, 2))
     record = fast_extension_domain(
-        samples, np.ones(50), parameter_names=["re", "flux"], image_shape=(9, 9)
+        samples,
+        np.ones(50),
+        model_name="single_sersic",
+        parameter_names=["re", "flux"],
+        image_shape=(9, 9),
     )
 
     assert record == {
+        "model": "single_sersic",
         "largest_side": 9,
         "median_n": None,
         "median_q": None,
@@ -1082,7 +1130,11 @@ def test_pareto_flagged_draws_and_the_extension_domain(monkeypatch, n, inside):
 def test_extension_domain_bounds_are_inclusive(n, q, inside):
     samples = np.column_stack([np.full(10, n), np.full(10, q)])
     record = fast_extension_domain(
-        samples, np.ones(10), parameter_names=["n", "q"], image_shape=None
+        samples,
+        np.ones(10),
+        model_name="single_sersic",
+        parameter_names=["n", "q"],
+        image_shape=None,
     )
 
     assert record["largest_side"] is None

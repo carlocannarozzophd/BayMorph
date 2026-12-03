@@ -612,6 +612,7 @@ def _execute_single_model_fit(
 
     problem = _build_image_inference_problem(
         model_factory=model_factory,
+        model_name=model_name,
         parameters=parameters,
         likelihood_cfg=likelihood_cfg,
         data_fit=image_products.prepared_data,
@@ -1575,6 +1576,7 @@ def _compute_bayesian_model_comparison(products_by_model):
 def _build_image_inference_problem(
     *,
     model_factory,
+    model_name=None,
     parameters,
     likelihood_cfg,
     data_fit,
@@ -1596,13 +1598,18 @@ def _build_image_inference_problem(
     )
 
     # The domain in which the fast mode may draw flagged first draws again is
-    # read from the names of the model's parameters and the shape of the image.
+    # read from the model, the names of its parameters and the shape of the
+    # image. The production factory records its model when none is given.
+    if model_name is None:
+        model_name = getattr(model_factory, "model_name", None)
+
     return ImageInferenceProblem(
         model_factory=model_factory,
         parameters=parameters,
         likelihood=likelihood,
         extension_domain=functools.partial(
             fast_extension_domain,
+            model_name=None if model_name is None else str(model_name),
             parameter_names=tuple(parameters.names),
             image_shape=tuple(likelihood.image_shape),
         ),

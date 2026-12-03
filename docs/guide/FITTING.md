@@ -159,12 +159,13 @@ flagged and their ends are precise, and otherwise unreliable, for example
 with `interval_ends_imprecise`. First draws that are catastrophic, with a
 Pareto shape above 0.9, an effective sample size of at most 100, several
 modes or a fallback curvature, are never drawn again. Flagged first draws
-are drawn again only inside the validated domain of this repetition: an
-image of at most 401 pixels a side whose first draws put the median of `n`
-at 5 or more, or the median of `q` at 0.85 or more. Outside it the fit is
-unreliable and flagged `outside_extension_domain`, as is a model with no
-parameter named `n` or `q`, such as `double_sersic` and the bulge and disc
-families, whose parameters are named `n_bulge`, `q_disk` and so on. The rule bounds how much the ends would move with other draws,
+are drawn again only inside the domain in which drawing again was developed
+and scored offline against the evidence mode on simulated galaxies; it is
+not yet validated on fresh galaxies. That domain is the model
+`single_sersic`, an image of at most 401 pixels a side, and first draws
+that put the median of `n` at 5 or more, or the median of `q` at 0.85 or
+more. Outside it, every other model included, a fit with flagged first
+draws is unreliable and flagged `outside_extension_domain`. The rule bounds how much the ends would move with other draws,
 not how far they lie from the exact ones: a bias of the approximation is
 outside it (see the known limits below). The diagnostics of the result
 record the ratio of each end under `precision`, the number of draws of the
@@ -183,7 +184,7 @@ reliable, in `fit_summary.txt` and in the `inference` entry of
 | `effective_sample_size_at_most_100` | nearly all the weight of the returned draws lies on a few of them |
 | `several_modes` | more than one mode of non-negligible mass was found: the share of the posterior in each may be wrong |
 | `interval_ends_imprecise` | the ends of the credible intervals of the returned draws are imprecise |
-| `outside_extension_domain` | the first draws were flagged, and the target lies outside the domain where drawing again is validated |
+| `outside_extension_domain` | the first draws were flagged, and the fit lies outside the domain in which drawing again was developed and scored |
 | `hessian_not_positive_definite` | the curvature at a mode is not that of a maximum |
 | `optimizer_not_converged` | a local search stopped before converging |
 | `hessian_outside_support` | the curvature at a mode could not be measured inside the posterior support, so its approximation is a fallback |

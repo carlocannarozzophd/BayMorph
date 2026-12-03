@@ -60,7 +60,7 @@ class InferenceProblem(ABC):
         """Return where weighted draws lie against the domain of a backend rule.
 
         The fast backend draws flagged first draws again only inside the
-        domain where doing so is validated. The domain depends on what the
+        domain that the problem declares. The domain depends on what the
         parameters mean, so the problem declares it, and the backend only asks.
 
         Parameters
