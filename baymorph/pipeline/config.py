@@ -1126,11 +1126,12 @@ def _validate_fit_models(models: Any) -> None:
 def _refuse_unrecordable_values(value: Any, path: str) -> None:
     """Refuse a value of a YAML file that the provenance of a fit cannot record.
 
-    The completion marker of a fit and the signature of its checkpoint hash
-    the whole configuration. A YAML file can hold a date, a set, a
-    non-finite number or a non-string key, which they cannot hash, so the run
-    would stop only after the sampling; these are refused here, before any
-    work, with the key path. ``null`` stays legal. A Python object passed in
+    The completion marker of a fit hashes its configuration, except what
+    cannot change the fit, and the signature of its checkpoint hashes its
+    settings; the whole configuration is held to their rule. A YAML file can
+    hold a date, a set, a non-finite number or a non-string key, which they
+    cannot hash, so the run would stop only after the sampling; these are
+    refused here, before any work, with the key path. ``null`` stays legal. A Python object passed in
     a dictionary configuration, such as a native sampler option, is not
     judged here: the fit checks that it can record the configuration before
     it samples.

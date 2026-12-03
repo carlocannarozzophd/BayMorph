@@ -223,12 +223,13 @@ def _load_completed_model_fit(
 ) -> RealFitProducts:
     """Reload the finished fit of one model made with this configuration.
 
-    The completion marker must record the digest of this model configuration
-    and the same BayMorph source and library versions, the pins of a sampler
-    checkpoint; a fit made with another configuration or code, or whose
-    marker records no such pins or cannot be read, is refused, as is a
-    reloaded fit whose products cannot be read. A fast fit marked unreliable
-    is reloaded as the run that made it returned it.
+    The completion marker must record the same BayMorph source and library
+    versions, the pins of a sampler checkpoint, and then the digest of
+    :func:`_completion_digest_config` of this model configuration; a fit
+    made with other code or another configuration, or whose marker records
+    no such pins or cannot be read, is refused, as is a reloaded fit whose
+    products cannot be read. A fast fit marked unreliable is reloaded as the
+    run that made it returned it.
     """
     advice = "Use a new output namespace, or set outputs.overwrite=true explicitly."
     exists = (
@@ -244,14 +245,15 @@ def _load_completed_model_fit(
             f"not reused. {advice}"
         ) from exc
 
-    expected = _canonical_json_sha256(_checkpoint_signature_value(config))
-
-    if not isinstance(marker, dict) or marker.get("config_sha256") != expected:
+    if not isinstance(marker, dict):
         raise FileExistsError(
-            f"{exists} It was made with another configuration, so it is not "
-            f"reused. {advice}"
+            f"{exists} Its completion marker cannot be read (it is not a JSON "
+            f"object), so it is not reused. {advice}"
         )
 
+    # The code is compared before the digest: which keys the digest covers
+    # is defined by the BayMorph source that wrote it, so a marker of other
+    # code is refused for that reason rather than for its configuration.
     if "baymorph_source" not in marker or "runtime_versions" not in marker:
         raise FileExistsError(
             f"{exists} Its completion marker records no BayMorph source and "
@@ -267,6 +269,16 @@ def _load_completed_model_fit(
             f"library versions, so it is not reused. {advice}"
         )
 
+    expected = _canonical_json_sha256(
+        _checkpoint_signature_value(_completion_digest_config(config, model_name))
+    )
+
+    if marker.get("config_sha256") != expected:
+        raise FileExistsError(
+            f"{exists} It was made with another configuration, so it is not "
+            f"reused. {advice}"
+        )
+
     try:
         return load_real_fit_products(config, model_name, allow_unreliable=True)
     except (OSError, ValueError, KeyError) as exc:
@@ -280,11 +292,12 @@ def _load_completed_model_fit(
 def _require_recordable_fit_config(config: dict[str, Any], model_name: str) -> None:
     """Refuse a configuration that the fit cannot record.
 
-    The completion marker records a digest of the whole model configuration,
-    and ``config_resolved.yaml`` its YAML form. A value that either cannot
-    take, such as a Python object passed as a native sampler option, would
-    stop the run after the earlier products of the model were removed, or
-    after the sampling; it is refused before any of them changes.
+    The completion marker records a digest of the model configuration, and
+    ``config_resolved.yaml`` its YAML form. A value that either cannot take,
+    such as a Python object passed as a native sampler option, would stop
+    the run after the earlier products of the model were removed, or after
+    the sampling; it is refused before any of them changes. The whole
+    configuration is checked, also the keys that the digest leaves out.
     """
     advice = (
         "Every entry must be a string, a finite number, a boolean, null, a "
@@ -357,6 +370,39 @@ def _single_model_fit_config(config: dict[str, Any], model_name: str) -> dict[st
     return runtime
 
 
+def _completion_digest_config(
+    config: dict[str, Any], model_name: str
+) -> dict[str, Any]:
+    """Return the part of a model configuration digested by its completion marker.
+
+    A finished fit is reloaded only when this part is unchanged. It is a copy
+    of the model configuration without what cannot change the fit: the
+    ``diagnostics`` section, ``outputs.overwrite``, the ``progress`` flags of
+    ``fit.sampler.execution`` and ``fit.fast.execution``, and the entries of
+    ``fit.priors`` of the other models. A sampler checkpoint signs its own
+    settings, progress included, and is not affected.
+    """
+    digested = deepcopy(config)
+    digested.pop("diagnostics", None)
+    digested.get("outputs", {}).pop("overwrite", None)
+    fit = digested.get("fit", {})
+
+    for section in ("sampler", "fast"):
+        execution = fit.get(section, {}).get("execution")
+
+        if isinstance(execution, dict):
+            execution.pop("progress", None)
+
+    priors = fit.get("priors")
+
+    if isinstance(priors, dict):
+        fit["priors"] = {
+            name: value for name, value in priors.items() if name == model_name
+        }
+
+    return digested
+
+
 def _resolved_boundary_priors(
     *,
     model_name: str,
@@ -399,7 +445,9 @@ def _write_fit_completion_marker(
     payload = {
         "schema_version": 2,
         "model": model_name,
-        "config_sha256": _canonical_json_sha256(_checkpoint_signature_value(config)),
+        "config_sha256": _canonical_json_sha256(
+            _checkpoint_signature_value(_completion_digest_config(config, model_name))
+        ),
         # The source and library pins of a sampler checkpoint: a finished fit
         # is reloaded only by the same BayMorph code and libraries.
         "baymorph_source": _baymorph_source_signature(),

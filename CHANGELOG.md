@@ -36,6 +36,18 @@ and the project follows Semantic Versioning in spirit.
   minus 0.5, and y likewise. They were accepted only from 0 to the width
   minus 1, so a position on the outer half of an edge pixel was refused
   there and accepted by `baymorph config`.
+* A finished fit is now reloaded after a change that cannot alter it. The
+  digest of the configuration that `COMPLETE.json` records, and that a
+  later run compares before it reuses the fit, no longer covers the
+  `diagnostics` section, `outputs.overwrite`, the `progress` flags of
+  `fit.sampler.execution` and `fit.fast.execution`, or the priors of the
+  other models under `fit.priors`. Changing the format of the figures, or
+  running with `outputs.overwrite: false` an analysis made with `true`,
+  therefore reuses the fitted models instead of stopping with
+  `FileExistsError`; any other change of the configuration is still
+  refused. A finished fit made by another BayMorph source or other library
+  versions is refused, as before, and the error now gives that reason
+  rather than a change of configuration.
 
 ### Fixed
 

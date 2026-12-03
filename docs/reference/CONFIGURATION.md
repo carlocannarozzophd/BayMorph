@@ -30,8 +30,9 @@ top-level section is a mapping of its entries: a section written as a list, a
 number, a string, a boolean or `null`, such as a `fit:` line with nothing
 under it, is rejected with the type found.
 
-The completion marker of a fit records a digest of the whole configuration,
-so every key must be a string and every number finite, anywhere in the file:
+The completion marker of a fit records a digest of its configuration, and
+the whole file is held to the rule of that digest: every key must be a
+string and every number finite, anywhere in the file:
 an unquoted date such as `2024-05-01`, a set, `.inf`, `.nan` or a key such as
 `1:` is rejected with its key path before any work. Quote a date to keep it
 as a string, and omit a native sampler option whose default is unlimited,
@@ -44,16 +45,17 @@ accepted.
 | --- | --- | --- |
 | `object.name`, `data.*` except `data.calibration`, `preparation.*` | the identity of the prepared products | the products of the namespace no longer match and are rejected; use a new namespace or `outputs.overwrite` |
 | `psf.empirical.*` | the identity of the empirical PSF | as above, for the PSF product |
-| `fit.*` | the signature of the fit checkpoint and the digest of a completed fit | a checkpoint made with other settings is not resumed, and a completed fit is not reloaded |
-| `diagnostics.*` | nothing scientific, only the digest of a completed fit | how the products are displayed; a completed fit made before the change is not reloaded |
+| `fit.*` | the signature of the fit checkpoint, and the digest of a completed fit except the `progress` flags and the priors of the other models | a checkpoint made with other settings is not resumed, and a completed fit is not reloaded |
+| `diagnostics.*` | nothing scientific | only how completed products are displayed |
 
 With `outputs.overwrite: false`, a completed fit is reloaded only when its
 `COMPLETE.json` records the same BayMorph source and library versions and
-the same configuration, all of it except `fit.models` and `fit.comparison`:
-`diagnostics`, `outputs.overwrite` and the priors of the other models count
-too. After any other change the run stops with `FileExistsError` when it
-reaches that fit. With `outputs.overwrite: true` every model is fitted
-again.
+the same configuration, all of it except what cannot change the fit:
+`fit.models`, `fit.comparison`, the priors of the other models under
+`fit.priors`, `fit.sampler.execution.progress`,
+`fit.fast.execution.progress`, `outputs.overwrite` and `diagnostics`. After
+any other change the run stops with `FileExistsError` when it reaches that
+fit. With `outputs.overwrite: true` every model is fitted again.
 
 ## `object`
 

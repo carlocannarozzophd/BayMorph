@@ -1,8 +1,9 @@
 """Values that the provenance of a fit cannot record are refused at validation.
 
-The completion marker of a fit hashes the whole configuration. A YAML date,
-set, non-finite number or non-string key, which it cannot hash, is refused
-before any work, with its key path; null stays legal.
+The completion marker of a fit hashes its configuration, and the whole file
+is held to that rule. A YAML date, set, non-finite number or non-string key,
+which it cannot hash, is refused before any work, with its key path; null
+stays legal.
 """
 
 from __future__ import annotations
