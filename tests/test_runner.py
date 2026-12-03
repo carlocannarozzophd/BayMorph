@@ -1681,7 +1681,7 @@ def test_runner_fit_rejects_estimator_settings_before_any_artifact(
 
     with pytest.raises(
         ValueError,
-        match="AD-047",
+        match="fixes the sky-correlation estimator",
     ):
         runner.fit()
 

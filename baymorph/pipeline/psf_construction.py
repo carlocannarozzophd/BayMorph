@@ -429,7 +429,7 @@ def load_empirical_psf(config: str | Path | dict[str, Any]) -> EmpiricalPSF:
         and metadata.get("type") == "empirical"
     ):
         raise ValueError(
-            "This empirical PSF was built before AD-046 and has no "
+            "This empirical PSF predates the effective-PSF rendering and has no "
             "sub-pixel kernels, so it cannot be used for a fit. Build a new "
             "PSF in a new output namespace; the accepted product is left "
             "untouched."

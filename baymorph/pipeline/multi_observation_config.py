@@ -65,7 +65,7 @@ def resolve_multi_observation_observation_configs(
         if "effective_gain" in global_likelihood:
             raise ValueError(
                 "Multi-observation fit.likelihood cannot define "
-                "'effective_gain': AD-047 requires each observation to "
+                "'effective_gain': BayMorph requires each observation to "
                 "declare its own gain in its own fit.likelihood."
             )
 
@@ -159,7 +159,7 @@ def resolve_multi_observation_observation_configs(
         if item["data"].get("hdu") is not None:
             raise ValueError(
                 f"Observation '{observation}' declares data.hdu, which joint "
-                "inference does not support yet (AD-049). Its image must be "
+                "inference does not support yet. Its image must be "
                 "the one BayMorph selects by default: the primary HDU, or "
                 "the single SCI, IMAGE or image extension."
             )
@@ -167,7 +167,7 @@ def resolve_multi_observation_observation_configs(
         if item["data"].get("calibration"):
             raise ValueError(
                 f"Observation '{observation}' declares data.calibration, which "
-                "joint inference does not read yet (AD-053); remove it, or fit "
+                "joint inference does not read yet; remove it, or fit "
                 "the observation alone."
             )
 
@@ -189,7 +189,7 @@ def _joint_likelihood(value, context):
         raise ValueError(f"{context} cannot define 'noise'.")
     if "calibration" in value:
         raise ValueError(
-            f"{context} cannot define 'calibration': AD-047 fixes the "
+            f"{context} cannot define 'calibration': BayMorph fixes the "
             "sky-correlation estimator."
         )
 
@@ -375,7 +375,7 @@ def build_multi_observation_parameter_layout(
         raise ValueError(
             f"Model {model_name!r} has no geometry contract, so the "
             "multi-observation workflow does not support it yet; fit it to "
-            "one observation at a time (AD-048)."
+            "one observation at a time."
         )
 
     multi_observation_config = _multi_observation_fit_section(fit_config)
@@ -415,7 +415,7 @@ def build_multi_observation_parameter_layout(
             hint = (
                 " The legacy 'sky' parameter is no longer supported: "
                 "declare the residual background as 'background_level' "
-                "with independent coupling (AD-044)."
+                "with independent coupling."
             )
 
         raise ValueError(
@@ -438,7 +438,7 @@ def build_multi_observation_parameter_layout(
             raise ValueError(
                 f"Residual-background parameter '{name}' must use "
                 "'independent' coupling: each observation retains its own "
-                "residual background (AD-044)."
+                "residual background."
             )
 
         specifications.append(specification)

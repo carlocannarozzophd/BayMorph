@@ -118,7 +118,7 @@ def make_likelihood(
         if likelihood_type != "correlated_gaussian":
             raise ValueError(
                 "effective_gain belongs to the correlated Gaussian "
-                "likelihood of AD-047."
+                "likelihood."
             )
 
         if declared_gain is None or effective_gain is None:
@@ -244,7 +244,7 @@ def _make_correlated_gaussian_likelihood(
     if "calibration" in config:
         raise ValueError(
             "correlated_gaussian no longer accepts calibration options: "
-            "AD-047 fixes the sky-correlation estimator."
+            "BayMorph fixes the sky-correlation estimator."
         )
     config.pop("correlation_logdet_fingerprint", None)
 
@@ -291,7 +291,7 @@ def _make_correlated_gaussian_likelihood(
 
     if effective_gain is not None:
         raise ValueError(
-            "The source variance of AD-047 requires "
+            "The source variance requires "
             "factorization.type='nearest_neighbor'."
         )
 

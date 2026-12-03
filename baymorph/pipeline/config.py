@@ -910,7 +910,7 @@ def validate_config(config: dict[str, Any]) -> None:
             f"{unsupported_preparation_entries}. "
             "The single-band production workflow currently uses empirical "
             "background estimation, and measures the noise scale from "
-            "residuals about a plane fitted to the sky region (AD-041)."
+            "residuals about a plane fitted to the sky region."
         )
 
     detection_config = preparation_config.get("detection", {})
@@ -1310,7 +1310,7 @@ def _require_validated_support(
         raise ValueError(
             f"The prior of fit.priors.{model_name}.{parameter_name} spans "
             f"[{low:g}, {high:g}], beyond {domain}, the domain in which the "
-            f"rendering of {model_name!r} is validated (AD-048)."
+            f"rendering of {model_name!r} is validated."
         )
 
 

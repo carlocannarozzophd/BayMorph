@@ -749,18 +749,17 @@ def _validate_calibration_kernel(calibration: Any) -> None:
     if calibration.metadata.get("estimator") not in SKY_CORRELATION_ESTIMATORS.values():
         raise ValueError(
             "Vecchia factorization requires the sky correlation estimated "
-            f"by one of {sorted(SKY_CORRELATION_ESTIMATORS.values())} "
-            "(AD-047, AD-051)."
+            f"by one of {sorted(SKY_CORRELATION_ESTIMATORS.values())}."
         )
     if calibration.metadata.get("max_lag") != CORRELATION_MAX_LAG:
         raise ValueError(
             f"Vecchia factorization requires a correlation to lag "
-            f"{CORRELATION_MAX_LAG} (AD-047)."
+            f"{CORRELATION_MAX_LAG}."
         )
     expected_shape = (2 * CORRELATION_MAX_LAG + 1, 2 * CORRELATION_MAX_LAG + 1)
     if np.asarray(calibration.correlation_kernel).shape != expected_shape:
         raise ValueError(
-            "Correlation-kernel shape does not match the lag of AD-047."
+            "Correlation-kernel shape does not match the required lag."
         )
 
 

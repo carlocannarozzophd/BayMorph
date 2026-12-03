@@ -450,7 +450,7 @@ def _command_config(args: argparse.Namespace) -> int:
     if "effective_gain" not in config["fit"].get("likelihood", {}):
         print(
             "The sky of the image is below ten times its scale, so it cannot "
-            "give the effective gain of AD-047. Declare "
+            "give the effective gain: measured_sky failed and is not offered. Declare "
             "fit.likelihood.effective_gain (declared, sky_level or absent) "
             "before running the fit."
         )

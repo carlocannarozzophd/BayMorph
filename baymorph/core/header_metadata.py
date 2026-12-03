@@ -1232,7 +1232,7 @@ def ensure_linear_pixels(reading: HeaderReading, *, image: str) -> None:
         f"BayMorph refuses {image}: its header {declared} of the pixel values "
         f"({quantity.keyword or 'no keyword'}, convention "
         f"{quantity.convention}), and BayMorph fits only pixel values linear "
-        "in flux until a documented linearization is implemented (AD-049)."
+        "in flux until a documented linearization is implemented."
         + ("" if quantity.note is None else f" {quantity.note}")
     )
 

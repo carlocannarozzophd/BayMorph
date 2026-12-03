@@ -159,7 +159,7 @@ def prepare_real_fit_likelihood_state(
 
     if likelihood_type == "gaussian":
         raise ValueError(
-            "AD-047 rejects the independent Gaussian likelihood for every fit "
+            "BayMorph rejects the independent Gaussian likelihood for every fit "
             "run from a configuration, because its intervals are too narrow "
             "on real images. Use type 'correlated_gaussian' with "
             "factorization.type 'nearest_neighbor' and a declared "
@@ -172,7 +172,7 @@ def prepare_real_fit_likelihood_state(
     ):
         raise ValueError(
             "fit.likelihood.effective_gain belongs to the correlated "
-            "Gaussian likelihood of AD-047."
+            "Gaussian likelihood."
         )
 
     if likelihood_type in {"cash", "poisson_gaussian"}:
@@ -233,7 +233,7 @@ def prepare_real_fit_likelihood_state(
 
     if factorization_config is None:
         raise ValueError(
-            "The correlated Gaussian likelihood of AD-047 is evaluated "
+            "The correlated Gaussian likelihood is evaluated "
             "through the nearest-neighbour factorization: set "
             "fit.likelihood.factorization.type to 'nearest_neighbor'."
         )
@@ -270,7 +270,7 @@ def prepare_real_fit_likelihood_state(
 
         if max_neighbors != PRODUCTION_VECCHIA_NEIGHBORS:
             raise ValueError(
-                f"AD-047 fixes {PRODUCTION_VECCHIA_NEIGHBORS} nearest "
+                f"BayMorph fixes {PRODUCTION_VECCHIA_NEIGHBORS} nearest "
                 "neighbours for fits; a higher order may be built only to "
                 "check the approximation outside a fit."
             )
@@ -569,7 +569,7 @@ def _resolve_observation_gain(
     if declaration is None:
         raise ValueError(
             "The correlated Gaussian likelihood requires "
-            "fit.likelihood.effective_gain (AD-047): declare its source as "
+            "fit.likelihood.effective_gain: declare its source as "
             "declared, sky_level, measured_sky or absent."
         )
 

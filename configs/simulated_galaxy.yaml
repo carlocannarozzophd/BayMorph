@@ -20,7 +20,7 @@ diagnostics:
 
 simulation:
   # The field must contain the sky plateau plus the preparation sky margin,
-  # and enough sky for a stable sky correlation (AD-047).
+  # and enough sky for a stable sky correlation.
   shape: [201, 201]
   seed: 42
 
@@ -51,7 +51,7 @@ fit:
   models:
     - single_sersic
 
-  # The noise model of AD-047. The simulated noise is white, without Poisson
+  # The noise model of BayMorph. The simulated noise is white, without Poisson
   # noise from the source, so the source variance is absent.
   likelihood:
     type: correlated_gaussian

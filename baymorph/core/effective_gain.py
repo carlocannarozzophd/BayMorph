@@ -113,7 +113,7 @@ def resolve_effective_gain(
     if source not in EFFECTIVE_GAIN_SOURCES:
         raise ValueError(
             "fit.likelihood.effective_gain.source must be one of "
-            f"{', '.join(EFFECTIVE_GAIN_SOURCES)}; AD-047 gives the gain no "
+            f"{', '.join(EFFECTIVE_GAIN_SOURCES)}; BayMorph gives the gain no "
             f"default, got {source!r}."
         )
 
@@ -157,7 +157,7 @@ def resolve_effective_gain(
             raise ValueError(
                 f"The sky level {sky_level:.6g} is {sky_level / scale:.3g} times "
                 f"the sky scale {scale:.6g}, below the {SKY_LEVEL_GUARD:g} that "
-                "AD-047 requires of a sky that gives the gain: the level is not "
+                "BayMorph requires of a sky that gives the gain: the level is not "
                 "a sky or was already subtracted. Declare the gain instead."
             )
         value = sky_level / scale**2

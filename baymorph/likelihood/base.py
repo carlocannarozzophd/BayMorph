@@ -140,7 +140,7 @@ class ImageLikelihood(ABC):
         if source is None:
             raise ValueError(
                 "This likelihood requires the source part of the model, "
-                "without the residual background (AD-047)."
+                "without the residual background."
             )
 
         return float(

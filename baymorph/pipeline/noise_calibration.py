@@ -376,7 +376,7 @@ def reject_correlated_noise_calibration_settings(
 
     if isinstance(likelihood, dict) and "calibration" in likelihood:
         raise ValueError(
-            "fit.likelihood.calibration is no longer accepted: AD-047 fixes "
+            "fit.likelihood.calibration is no longer accepted: BayMorph fixes "
             "the sky-correlation estimators (the whole sky region, one plane "
             "removed, no taper, lags up to 8), and "
             "preparation.noise.sky_correlation declares which one applies. "

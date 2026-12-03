@@ -1250,7 +1250,7 @@ def test_joint_likelihood_rejects_estimator_settings():
 
     with pytest.raises(
         ValueError,
-        match="AD-047",
+        match="fixes the sky-correlation estimator",
     ):
         resolve_multi_observation_observation_configs(
             config,

@@ -560,7 +560,7 @@ def test_calibration_of_another_estimator_is_rejected(
 
     with pytest.raises(
         ValueError,
-        match="AD-047",
+        match="estimated by one of",
     ):
         artifacts.build_vecchia_factorization_artifact(
             config

@@ -133,7 +133,7 @@ def test_load_empirical_psf_rejects_products_built_before_ad046(tmp_path):
         schema_version=EMPIRICAL_PSF_PROVENANCE_SCHEMA_VERSION,
     )
 
-    with pytest.raises(ValueError, match="built before AD-046"):
+    with pytest.raises(ValueError, match="predates the effective-PSF rendering"):
         load_empirical_psf(resolved)
 
 

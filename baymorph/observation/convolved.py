@@ -84,7 +84,7 @@ class ConvolvedModel:
         if self.psf.includes_pixel_response:
             raise ValueError(
                 "A PSF that already includes the pixel response must provide "
-                "the effective PSF at sub-pixel offsets (AD-046); sampling "
+                "the effective PSF at sub-pixel offsets; sampling "
                 "the profile at pixel centres is no longer supported. Build "
                 "the empirical PSF with its sub-pixel kernels."
             )
@@ -173,7 +173,7 @@ class ConvolvedModel:
 
         if not hasattr(model, "centre") or not hasattr(model, "scaled"):
             raise TypeError(
-                "The effective-PSF rendering of AD-046 needs a model that "
+                "The effective-PSF rendering needs a model that "
                 "declares its centre and renders on a finer grid."
             )
 

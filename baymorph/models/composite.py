@@ -41,7 +41,7 @@ def common_centre(components: Iterable) -> tuple[float, float]:
     if any(centre != centres[0] for centre in centres[1:]):
         raise ValueError(
             "The components of this model have different centres; the "
-            "effective-PSF rendering of AD-046 needs a single centre."
+            "effective-PSF rendering needs a single centre."
         )
 
     return centres[0]

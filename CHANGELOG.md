@@ -68,6 +68,15 @@ and the project follows Semantic Versioning in spirit.
   built the sampler, after every image was prepared, and an unknown entry
   of its likelihood block only through an image that inherited the block;
   when every image declared its own block, the entry was ignored.
+* Error messages and printed hints, the tutorial notebooks and the example
+  configuration no longer cite the identifiers of internal design decisions
+  (`AD-` and three digits): each states its rule in plain words. Product
+  metadata still records the identifier of its decision, and five messages
+  of the sky-correlation calibration and of its nearest-neighbour
+  factorization still cite one, because the source of those two modules is
+  part of the identity of the products they compute. When the sky of an
+  image is below ten times its scale, `baymorph config` now also says that
+  `measured_sky` is not offered, because it is the source that failed.
 
 ### Fixed
 

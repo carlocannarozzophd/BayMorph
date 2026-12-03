@@ -212,8 +212,7 @@ def render_shifted_psf(
     if getattr(psf, "includes_pixel_response", False):
         raise ValueError(
             "A PSF that already includes the pixel response must provide "
-            "the effective PSF at sub-pixel offsets to place a point source "
-            "(AD-046)."
+            "the effective PSF at sub-pixel offsets to place a point source."
         )
 
     if isinstance(psf, GaussianPSF):

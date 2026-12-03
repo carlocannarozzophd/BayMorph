@@ -189,7 +189,7 @@ def test_correlated_gaussian_rejects_estimator_settings(
     """AD-047 fixes the estimator, so the configuration cannot set it."""
     _install_calibration(monkeypatch, _calibration())
 
-    with pytest.raises(ValueError, match="AD-047"):
+    with pytest.raises(ValueError, match="fixes the sky-correlation estimator"):
         prepare_real_fit_likelihood_state(
             _correlated_config(calibration={"max_lag": 20}),
             _image_products(),
