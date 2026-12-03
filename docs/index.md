@@ -145,7 +145,7 @@ serve that aim.
   on simulated galaxies of known parameters, and next on galaxies injected
   into public fields. *Why:* every version is judged by the parameters it
   recovers, beside the tools that astronomers use today.
-- **An application in the browser**, being designed: open a FITS file, see
+- **An application in the browser**, being built: open a FITS file, see
   what the advisor proposes, correct the masks with the mouse, run `fast` or
   `evidence`, and look at the residuals and the posterior, in layouts that
   you choose and with colour maps of BayMorph's own. *Why:* an all-in-one
