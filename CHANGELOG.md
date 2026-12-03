@@ -9,6 +9,19 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
+### Added
+
+* A joint fit of several images now checks its posterior against its
+  declared priors, as the fit of one image does: the contact with a prior
+  bound and the prior-data conflict of each normal prior, with the same
+  warnings. The values checked are those of the joint corner plot: a shared
+  parameter under its name, an independent one as `<name>__<image>`, and a
+  hierarchical or wavelength-coupled parameter as its value in each image,
+  `<name>__<image>`, against its declared prior. The verdict is recorded
+  under `prior_boundary_diagnostics` in the diagnostics of the joint
+  posterior, in `summary()` of the joint result, in `posterior.npz` and in
+  the joint `fit_summary.json`. Before, a joint fit ran neither check.
+
 ### Changed
 
 * The observation advisor raises the lower bound it proposes for `c0` of

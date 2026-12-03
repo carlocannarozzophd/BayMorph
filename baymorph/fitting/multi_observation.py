@@ -636,6 +636,157 @@ class MultiObservationParameterLayout:
 
         return physical
 
+    def joint_physical_posterior(
+        self,
+        posterior: PosteriorSamples,
+    ) -> PosteriorSamples:
+        """Return the joint posterior with each copula parameter per observation.
+
+        A hierarchical or wavelength-coupled parameter is sampled through a
+        correlation, ``<name>__rho`` or ``<name>__rstar``, and one latent
+        coordinate per observation, ``<name>__z__<observation>``. These
+        coordinates are replaced, where the first of them stands, by the value
+        of the parameter in each observation, ``<name>__<observation>`` in
+        routing order, mapped sample by sample by :meth:`physical_posterior`.
+        Every other column, shared or independent, is kept as it is, and the
+        weights, log-likelihoods and log-priors are those of ``posterior``.
+        This is the posterior that the joint corner plot draws and that the
+        prior-boundary audit of a joint fit reads.
+
+        Parameters
+        ----------
+        posterior : PosteriorSamples
+            Weighted joint posterior whose parameter names are the sampled
+            global parameters of this layout.
+
+        Returns
+        -------
+        PosteriorSamples
+            The joint posterior in physical coordinates, or ``posterior``
+            itself when the layout has no hierarchical or wavelength-coupled
+            parameter.
+
+        Raises
+        ------
+        TypeError
+            If ``posterior`` is not a ``PosteriorSamples``.
+        ValueError
+            If its parameter names are not the sampled parameters of this
+            layout.
+        """
+        if not isinstance(
+            posterior,
+            PosteriorSamples,
+        ):
+            raise TypeError(
+                "posterior must be a PosteriorSamples instance."
+            )
+
+        sampled_coordinates: dict[str, str] = {}
+
+        for specification in self._specifications:
+            if specification.coupling == "hierarchical":
+                dependence_name = self.correlation_name(
+                    specification.name
+                )
+            elif specification.coupling == "wavelength":
+                dependence_name = self.reference_correlation_name(
+                    specification.name
+                )
+            else:
+                continue
+
+            sampled_coordinates[
+                dependence_name
+            ] = specification.name
+
+            for observation in self._observations:
+                sampled_coordinates[
+                    self.latent_name(
+                        specification.name,
+                        observation,
+                    )
+                ] = specification.name
+
+        if not sampled_coordinates:
+            names = list(
+                posterior.parameter_names
+            )
+
+            if sorted(names) != sorted(
+                self._parameter_set.names
+            ):
+                raise ValueError(
+                    "The posterior parameters do not match the sampled "
+                    f"parameters of this layout: {names} against "
+                    f"{self._parameter_set.names}."
+                )
+
+            return posterior
+
+        physical = self.physical_posterior(
+            posterior
+        )
+
+        names = []
+        columns = []
+        replaced = set()
+
+        for column, name in enumerate(
+            posterior.parameter_names
+        ):
+            parameter = sampled_coordinates.get(
+                name
+            )
+
+            if parameter is None:
+                names.append(
+                    name
+                )
+                columns.append(
+                    posterior.samples[
+                        :,
+                        column,
+                    ]
+                )
+                continue
+
+            if parameter in replaced:
+                continue
+
+            replaced.add(
+                parameter
+            )
+
+            for observation in self._observations:
+                values = physical[
+                    observation
+                ]
+                names.append(
+                    self.global_name(
+                        parameter,
+                        observation,
+                    )
+                )
+                columns.append(
+                    values.samples[
+                        :,
+                        values.parameter_names.index(
+                            parameter
+                        ),
+                    ]
+                )
+
+        return PosteriorSamples(
+            samples=np.column_stack(
+                columns
+            ),
+            weights=posterior.weights,
+            parameter_names=names,
+            log_likelihood=posterior.log_likelihood,
+            log_prior=posterior.log_prior,
+        )
+
     def _validate(self) -> None:
         if not self._observations:
             raise ValueError(

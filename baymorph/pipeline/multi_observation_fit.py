@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
@@ -54,6 +55,7 @@ from baymorph.pipeline.multi_observation_persistence import (
 from baymorph.pipeline.multi_observation_config import (
     multi_observation_background_model,
     multi_observation_parameter_frame,
+    multi_observation_posterior_priors,
     resolve_multi_observation_config,
 )
 from baymorph.pipeline.opening import read_observation_metadata
@@ -63,6 +65,10 @@ from baymorph.results import (
     InferenceResult,
     MultiObservationFitProducts,
     ObservationFitProducts,
+)
+from baymorph.results.prior_boundaries import (
+    audit_posterior_prior_boundaries,
+    prior_boundary_warning_messages,
 )
 
 
@@ -242,6 +248,10 @@ def run_multi_observation_fit_from_config(
         context=context, inference_result=inference_result, model_name=model_name
     )
 
+    _audit_multi_observation_prior_boundaries(
+        raw_config, context=context, products=products
+    )
+
     if outputs_configured:
         save_multi_observation_fit_products(raw_config, products)
 
@@ -250,6 +260,38 @@ def run_multi_observation_fit_from_config(
         )
 
     return products
+
+
+def _audit_multi_observation_prior_boundaries(
+    raw_config: Mapping[str, Any],
+    *,
+    context: _MultiObservationBuildContext,
+    products: MultiObservationFitProducts,
+) -> None:
+    """Audit the joint posterior against its declared priors, as for one image.
+
+    The audited posterior is the one the joint corner plot draws: every
+    sampled column as it is, and each hierarchical or wavelength-coupled
+    parameter as its value in each image, ``<name>__<image>``, in place of
+    its correlation and latent coordinates. Each column is audited against
+    its declared prior, with the period of its parameter in the frame of the
+    fit (:func:`multi_observation_posterior_priors`). The diagnostics are
+    stored under ``prior_boundary_diagnostics`` in the diagnostics of the
+    joint posterior, and the warnings of the fit of one image are raised.
+    """
+    layout = context.problem.parameter_layout
+    priors, periods = multi_observation_posterior_priors(raw_config, layout)
+
+    diagnostics = audit_posterior_prior_boundaries(
+        layout.joint_physical_posterior(products.posterior.posterior),
+        priors,
+        periods=periods,
+    )
+
+    products.posterior.diagnostics["prior_boundary_diagnostics"] = diagnostics
+
+    for message in prior_boundary_warning_messages(diagnostics):
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
 
 
 def _require_recordable_joint_config(

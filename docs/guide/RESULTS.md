@@ -143,8 +143,19 @@ normal distribution itself and has no such limit. The flag sees only a
 conflict of 7 standard deviations or more: its absence does not show that
 prior and data agree. For a posterior close to Gaussian and no wider than
 the prior, a parameter that is not flagged has at most 2e-4 of its weight
-beyond the reach of +8.21 standard deviations. The joint fit of several
-images runs neither this check nor the boundary check above.
+beyond the reach of +8.21 standard deviations.
+
+The joint fit of several images runs both checks too, with the same
+warnings, on the posterior that its corner plot draws. A shared parameter is
+checked under its name, and an independent one as `<name>__<image>` against
+the prior of that image. A hierarchical or wavelength-coupled parameter is
+checked as its value in each image, `<name>__<image>`, against its declared
+prior, which is the prior of that value in every image. Its correlation and
+latent coordinates are not checked. A position angle whose prior covers its
+whole period is left out in every coupling. The verdict is in
+`result.summary()["prior_boundary_diagnostics"]`, in
+`result.posterior.diagnostics["prior_boundary_diagnostics"]` and in the
+joint `posterior.npz` and `fit_summary.json`.
 
 ## Images
 

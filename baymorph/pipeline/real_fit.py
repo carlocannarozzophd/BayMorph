@@ -726,7 +726,10 @@ def save_real_fit_products(
     prior_boundary_diagnostics = None
 
     if products.posterior is not None:
-        from baymorph.results.prior_boundaries import audit_posterior_prior_boundaries
+        from baymorph.results.prior_boundaries import (
+            audit_posterior_prior_boundaries,
+            prior_boundary_warning_messages,
+        )
 
         model_priors = (
             boundary_priors
@@ -744,35 +747,8 @@ def save_real_fit_products(
             prior_boundary_diagnostics
         )
 
-        if prior_boundary_diagnostics["status"] == "boundary_contact":
-            flagged = ", ".join(prior_boundary_diagnostics["flagged_parameters"])
-
-            warnings.warn(
-                "Posterior contact with a declared prior boundary "
-                f"was detected for: {flagged}. Posterior summaries "
-                "and Bayesian-evidence interpretation may be "
-                "sensitive to the declared prior support.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-
-        conflict = prior_boundary_diagnostics["prior_data_conflict"]
-
-        if conflict["status"] == "prior_data_conflict":
-            flagged = ", ".join(conflict["flagged_parameters"])
-
-            warnings.warn(
-                f"A prior-data conflict was detected for: {flagged}. At "
-                f"least {conflict['mass_threshold']:g} of the posterior "
-                f"weight lies more than {conflict['sigma_multiple']:g} "
-                "standard deviations from the mean of the normal prior, so "
-                "the data contradict the declared prior: posterior summaries "
-                "and Bayesian-evidence interpretation depend on it. "
-                "Nautilus, Dynesty and the fast mode reach no further than "
-                "8.21 standard deviations above the mean.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
+        for message in prior_boundary_warning_messages(prior_boundary_diagnostics):
+            warnings.warn(message, RuntimeWarning, stacklevel=2)
 
         products.posterior.save(paths["posterior"])
 

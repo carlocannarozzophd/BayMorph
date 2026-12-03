@@ -619,6 +619,73 @@ def multi_observation_parameter_periods(
     )
 
 
+def multi_observation_posterior_priors(
+    config: Mapping[str, Any], layout: MultiObservationParameterLayout
+) -> tuple[dict[str, Mapping[str, Any]], dict[str, float]]:
+    """Return the declared prior and period of each joint posterior column.
+
+    The columns are those of the posterior that the ``joint_physical_posterior``
+    method of the layout returns. A shared parameter takes its ``prior``, and
+    an independent parameter ``<name>__<observation>`` its
+    ``priors[<observation>]``. The value ``<name>__<observation>`` of a
+    hierarchical or wavelength-coupled parameter takes its physical
+    ``prior``, which is by construction the marginal prior of that value in
+    every observation.
+
+    Parameters
+    ----------
+    config : mapping
+        Joint configuration from which ``layout`` was built.
+    layout : MultiObservationParameterLayout
+        Parameter layout of the joint fit.
+
+    Returns
+    -------
+    priors : dict of str to mapping
+        Prior configuration of each column, as declared under
+        ``fit.multi_observation.parameters``. A parameter of the layout that
+        the configuration does not declare gives no entry.
+    periods : dict of str to float
+        Declared period of each column whose parameter has one in the frame
+        of the fit (:func:`multi_observation_parameter_periods`).
+    """
+    fit_config = config["fit"]
+    parameters = _multi_observation_fit_section(fit_config)["parameters"]
+    declared_periods = multi_observation_parameter_periods(
+        fit_config["models"][0], multi_observation_parameter_frame(config)
+    )
+
+    priors: dict[str, Mapping[str, Any]] = {}
+    periods: dict[str, float] = {}
+
+    for specification in layout.specifications:
+        name = specification.name
+        declared = parameters.get(name)
+
+        if declared is None:
+            continue
+
+        if specification.coupling == "shared":
+            columns = {name: declared["prior"]}
+        elif specification.coupling == "independent":
+            columns = {
+                layout.global_name(name, observation): declared["priors"][observation]
+                for observation in layout.observations
+            }
+        else:
+            columns = {
+                layout.global_name(name, observation): declared["prior"]
+                for observation in layout.observations
+            }
+
+        priors.update(columns)
+
+        if name in declared_periods:
+            periods.update(dict.fromkeys(columns, declared_periods[name]))
+
+    return priors, periods
+
+
 def _multi_observation_fit_section(fit_config: Mapping[str, Any]) -> Mapping[str, Any]:
     """Return the canonical multi-observation fit configuration."""
     section = fit_config.get("multi_observation")
@@ -738,6 +805,7 @@ __all__ = [
     "multi_observation_background_model",
     "multi_observation_parameter_frame",
     "multi_observation_parameter_periods",
+    "multi_observation_posterior_priors",
     "parse_prior_config",
     "resolve_multi_observation_config",
     "resolve_multi_observation_observation_configs",

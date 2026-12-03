@@ -76,6 +76,8 @@ def stub_joint_fit(monkeypatch):
             f"sha256:{state.problem}"
         ),
         "make_sampler": make_sampler,
+        # The stub products hold no posterior to audit.
+        "_audit_multi_observation_prior_boundaries": lambda raw_config, **kwargs: None,
     }
 
     for name, stub in stubs.items():

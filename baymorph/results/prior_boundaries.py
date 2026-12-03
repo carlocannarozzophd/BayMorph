@@ -717,3 +717,54 @@ def audit_posterior_prior_boundaries(
             "not_evaluated_parameters": conflict_not_evaluated,
         },
     }
+
+
+def prior_boundary_warning_messages(
+    diagnostics: Mapping[str, Any],
+) -> list[str]:
+    """Return the warnings that a fit raises for its prior-boundary audit.
+
+    Parameters
+    ----------
+    diagnostics : mapping
+        Diagnostics returned by :func:`audit_posterior_prior_boundaries`.
+
+    Returns
+    -------
+    list of str
+        The message on contact with a declared prior bound when the status
+        is ``"boundary_contact"``, then the message on a prior-data conflict
+        of a normal prior when the status under ``prior_data_conflict`` is
+        ``"prior_data_conflict"``; each names the flagged parameters. The
+        list is empty when neither holds. A fit raises each message as a
+        :class:`RuntimeWarning`.
+    """
+    messages = []
+
+    if diagnostics["status"] == "boundary_contact":
+        flagged = ", ".join(diagnostics["flagged_parameters"])
+
+        messages.append(
+            "Posterior contact with a declared prior boundary "
+            f"was detected for: {flagged}. Posterior summaries "
+            "and Bayesian-evidence interpretation may be "
+            "sensitive to the declared prior support."
+        )
+
+    conflict = diagnostics["prior_data_conflict"]
+
+    if conflict["status"] == "prior_data_conflict":
+        flagged = ", ".join(conflict["flagged_parameters"])
+
+        messages.append(
+            f"A prior-data conflict was detected for: {flagged}. At "
+            f"least {conflict['mass_threshold']:g} of the posterior "
+            f"weight lies more than {conflict['sigma_multiple']:g} "
+            "standard deviations from the mean of the normal prior, so "
+            "the data contradict the declared prior: posterior summaries "
+            "and Bayesian-evidence interpretation depend on it. "
+            "Nautilus, Dynesty and the fast mode reach no further than "
+            "8.21 standard deviations above the mean."
+        )
+
+    return messages

@@ -267,7 +267,16 @@ class MultiObservationFitProducts:
         return self.posterior.parameter_names
 
     def summary(self) -> dict[str, Any]:
-        """Return a concise summary of the joint fit."""
+        """Return a concise summary of the joint fit.
+
+        Returns
+        -------
+        dict
+            Model name, joint fit statistics, Bayesian evidence, best-fitting
+            parameter values, the statistics and noise model of each
+            observation, and the prior-boundary diagnostics of the joint
+            posterior, None when the fit recorded none.
+        """
         return {
             "model": self.model_name,
             "statistics": self.statistics,
@@ -289,4 +298,7 @@ class MultiObservationFitProducts:
                 }
                 for name, products in self.observations.items()
             },
+            "prior_boundary_diagnostics": self.posterior.diagnostics.get(
+                "prior_boundary_diagnostics"
+            ),
         }

@@ -240,7 +240,10 @@ physical["g"].summary("n")                 # the index in the g image
 corner plot of `diagnostics()` draws the same values: each hierarchical or
 wavelength parameter appears once per image, as `<name>__<image>` like an
 independent parameter, with the weights of the joint posterior, in place of
-its sampled coordinates.
+its sampled coordinates. The joint fit checks these values against their
+priors as the fit of one image checks its posterior, and records the
+verdict in `result.posterior.diagnostics["prior_boundary_diagnostics"]`
+(see [Results](RESULTS.md#posteriors-against-a-prior-bound)).
 
 A shared or independent position angle whose prior is uniform over one
 period is summarized by `result.posterior.summary` on the branch of its

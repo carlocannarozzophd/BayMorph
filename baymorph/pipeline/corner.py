@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import matplotlib.pyplot as plt
-import numpy as np
 
 from baymorph.models.geometry import parameter_periods
 from baymorph.pipeline.image_preparation import (
@@ -71,104 +70,18 @@ def _joint_corner_posterior(
         config
     )
 
-    sampled_coordinates = {}
-
-    for specification in layout.specifications:
-        if specification.coupling not in _DEPENDENT_COUPLINGS:
-            continue
-
-        dependence_name = (
-            layout.correlation_name(
-                specification.name
-            )
-            if specification.coupling == "hierarchical"
-            else layout.reference_correlation_name(
-                specification.name
-            )
-        )
-
-        sampled_coordinates[
-            dependence_name
-        ] = specification.name
-
-        for observation in layout.observations:
-            sampled_coordinates[
-                layout.latent_name(
-                    specification.name,
-                    observation,
-                )
-            ] = specification.name
-
-    if not sampled_coordinates:
+    if not any(
+        specification.coupling in _DEPENDENT_COUPLINGS
+        for specification in layout.specifications
+    ):
         return None
 
-    weighted = getattr(
-        posterior,
-        "posterior",
-        posterior,
-    )
-
-    physical = layout.physical_posterior(
-        weighted
-    )
-
-    names = []
-    columns = []
-    drawn = set()
-
-    for column, name in enumerate(
-        weighted.parameter_names
-    ):
-        parameter = sampled_coordinates.get(
-            name
+    return layout.joint_physical_posterior(
+        getattr(
+            posterior,
+            "posterior",
+            posterior,
         )
-
-        if parameter is None:
-            names.append(
-                name
-            )
-            columns.append(
-                weighted.samples[
-                    :,
-                    column,
-                ]
-            )
-            continue
-
-        if parameter in drawn:
-            continue
-
-        drawn.add(
-            parameter
-        )
-
-        for observation in layout.observations:
-            values = physical[
-                observation
-            ]
-            names.append(
-                layout.global_name(
-                    parameter,
-                    observation,
-                )
-            )
-            columns.append(
-                values.samples[
-                    :,
-                    values.parameter_names.index(
-                        parameter
-                    ),
-                ]
-            )
-
-    return PosteriorSamples(
-        samples=np.column_stack(
-            columns
-        ),
-        weights=weighted.weights,
-        parameter_names=names,
-        log_likelihood=weighted.log_likelihood,
-        log_prior=weighted.log_prior,
     )
 
 

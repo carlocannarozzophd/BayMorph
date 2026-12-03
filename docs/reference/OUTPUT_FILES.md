@@ -120,7 +120,11 @@ runs/galaxy_joint/
 ```
 
 The posterior, the evidence and the corner plot belong to the joint fit and
-exist once; the images and residuals belong to each observation. When the
+exist once; the images and residuals belong to each observation. As for one
+image, the joint `posterior.npz` and `fit_summary.json` hold the
+prior-boundary diagnostics of the joint posterior, under
+`prior_boundary_diagnostics` (see
+[Results](../guide/RESULTS.md#posteriors-against-a-prior-bound)). When the
 joint fit is run again, for example under `outputs.overwrite: true`, its
 `COMPLETE.json`, its corner plot and the figures of each image, in every
 format, are removed once every check of the new fit has passed; a joint fit

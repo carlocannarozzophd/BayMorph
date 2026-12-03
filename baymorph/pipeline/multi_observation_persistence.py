@@ -128,6 +128,10 @@ def _joint_summary(
     products: MultiObservationFitProducts,
 ) -> dict[str, Any]:
     """Return a JSON-compatible joint fit summary."""
+    prior_boundary_diagnostics = products.posterior.diagnostics.get(
+        "prior_boundary_diagnostics"
+    )
+
     return {
         "model": products.model_name,
         "chi2": float(
@@ -164,6 +168,13 @@ def _joint_summary(
             for name, observation_products
             in products.observations.items()
         },
+        "prior_boundary_diagnostics": (
+            None
+            if prior_boundary_diagnostics is None
+            else json_compatible_metadata(
+                prior_boundary_diagnostics
+            )
+        ),
     }
 
 
