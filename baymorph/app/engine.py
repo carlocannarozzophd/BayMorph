@@ -86,6 +86,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import yaml
+from astropy.stats import mad_std, sigma_clip
 
 from baymorph.core.effective_gain import EFFECTIVE_GAIN_SOURCES
 from baymorph.core.image import ImageData
@@ -183,6 +184,12 @@ CORNER_PNG_DPI: dict[str, int] = {"small": 11, "large": 52}
 
 CORNER_CACHE_SIZE = 8
 """Corner images kept in memory by :func:`corner_png`, least recent dropped."""
+
+# A 4096 x 4096 frame took 3.6 s and 290 MiB more to open with every pixel in
+# the clip; a regular sample of 2**22 pixels sets a display stretch as well.
+DISPLAY_SAMPLE_PIXELS = 2**22
+"""Most finite pixels the display statistics read: a larger image gives a
+regular sample of them, every k-th finite pixel in row-major order."""
 
 _FAST_FLAGS = (
     FLAG_PARETO,
@@ -538,6 +545,62 @@ def _image_array(array: Any) -> np.ndarray:
     return np.ascontiguousarray(np.asarray(array, dtype=np.dtype("<f4")))
 
 
+def _display_statistics(finite: np.ndarray) -> dict[str, float | None]:
+    """Return the display statistics of the finite pixels of an image.
+
+    The median and the scale are those of the pixels kept by a 3-sigma clip
+    around the median, with the MAD standard deviation (1.4826 x MAD) as the
+    scale, for at most 5 iterations; black is the median - 2 scale and white
+    the 99.97th percentile of every finite pixel. Above
+    :data:`DISPLAY_SAMPLE_PIXELS` finite pixels, the four values are those of
+    every k-th finite pixel, k the smallest step that keeps at most that
+    many. They set the stretch of the page only: no fit, prior or product
+    uses them.
+
+    The four values are None together when no pixel is finite, when the scale
+    is not finite and positive, or when white is not above black (or either
+    is not finite).
+    """
+    undefined: dict[str, float | None] = dict.fromkeys(
+        ("median", "scale", "black", "white")
+    )
+
+    # An empty median warns: return before any statistic.
+    if finite.size == 0:
+        return undefined
+
+    step = math.ceil(finite.size / DISPLAY_SAMPLE_PIXELS)
+    finite = finite[::step]
+
+    kept = sigma_clip(
+        finite,
+        sigma=3.0,
+        maxiters=5,
+        cenfunc="median",
+        stdfunc="mad_std",
+        masked=False,
+    )
+
+    # The clip keeps at least half of the values unless its centre overflowed,
+    # which also makes the scale infinite.
+    if kept.size == 0:
+        return undefined
+
+    median = float(np.median(kept))
+    scale = float(mad_std(kept))
+
+    if not (math.isfinite(scale) and scale > 0.0):
+        return undefined
+
+    white = float(np.percentile(finite, 99.97))
+    black = median - 2.0 * scale
+
+    if not (math.isfinite(black) and math.isfinite(white) and white > black):
+        return undefined
+
+    return {"median": median, "scale": scale, "black": black, "white": white}
+
+
 def resolve_config_file(path: Path) -> dict[str, Any]:
     """Resolve a project configuration with the runner's rule.
 
@@ -590,7 +653,16 @@ def open_image(
         ``path``, ``sha256`` (of the file's bytes), ``hdu_index``,
         ``hdu_name``, ``shape`` (``{"rows", "columns"}`` of the whole image),
         ``display_percentiles`` (``{"p0.5", "p99.5"}`` of the finite
-        full-resolution pixels, None when no pixel is finite), ``facts``
+        full-resolution pixels, None when no pixel is finite), ``display``
+        (``{"median", "scale", "black", "white"}``: the sigma-clipped median
+        and MAD scale, 1.4826 x MAD, of the finite full-resolution pixels,
+        with 3-sigma clipping and at most 5 iterations; ``black`` at the
+        median - 2 scale and ``white`` at the 99.97th percentile of those
+        pixels, read from a regular sample of them above
+        :data:`DISPLAY_SAMPLE_PIXELS`; display only, never used by a fit and
+        never written into a product; all four None when no pixel is finite,
+        when the scale is not finite and positive, or when white is not above
+        black), ``facts``
         (usable header values of :data:`FACT_NAMES`, else None), ``header``
         (the structured header reading) and ``pixels``, an
         :class:`ArrayPayload` on the frame ``"whole_image"`` with origin
@@ -639,6 +711,7 @@ def open_image(
     else:
         percentiles = {"p0.5": None, "p99.5": None}
 
+    display = _display_statistics(finite)
     del finite
 
     block = 1
@@ -660,6 +733,7 @@ def open_image(
         "hdu_name": image.hdu_name,
         "shape": {"rows": rows, "columns": columns},
         "display_percentiles": percentiles,
+        "display": display,
         "facts": facts,
         "header": header,
     }

@@ -350,6 +350,105 @@ def test_open_image_without_finite_pixels_invents_no_percentiles(tmp_path):
     assert np.isnan(opened["pixels"].array).all()
 
 
+DISPLAY_SKY, DISPLAY_SIGMA, DISPLAY_SOURCE_PIXELS = 10.0, 2.0, 81
+MAD_STD_FACTOR = 1.482602218505602
+
+
+def _display_frame() -> np.ndarray:
+    """A 256 x 256 float32 sky with a compact 9 x 9 source and 40 NaN pixels."""
+    rng = np.random.default_rng(20261203)
+    data = rng.normal(DISPLAY_SKY, DISPLAY_SIGMA, (256, 256))
+    rows, columns = np.mgrid[-4:5, -4:5]
+    data[176:185, 56:65] += 2000.0 * np.exp(-(rows**2 + columns**2) / 4.5)
+    data[200, 10:50] = np.nan
+    return data.astype(np.float32)
+
+
+def _clipped_reference(values: np.ndarray) -> tuple[float, float]:
+    """Median and MAD scale after the 3-sigma clip, written in plain NumPy."""
+    kept = values[np.isfinite(values)]
+
+    for _ in range(5):
+        centre = np.median(kept)
+        scale = np.median(np.abs(kept - centre)) * MAD_STD_FACTOR
+        inside = (kept >= centre - scale * 3.0) & (kept <= centre + scale * 3.0)
+
+        if inside.all():
+            break
+
+        kept = kept[inside]
+
+    median = np.median(kept)
+    return float(median), float(np.median(np.abs(kept - median)) * MAD_STD_FACTOR)
+
+
+@pytest.mark.filterwarnings("error")
+def test_open_image_sends_the_display_statistics_of_the_sky(tmp_path):
+    data = _display_frame()
+    path = _write_fits(tmp_path / "image.fits", data)
+
+    display = engine.open_image(path, None)["display"]
+
+    # The package reads the pixels as float64; every finite pixel counts.
+    finite = data[np.isfinite(data)].astype(float)
+    assert (display["median"], display["scale"]) == pytest.approx(
+        _clipped_reference(finite), rel=1e-12
+    )
+    # Tolerance against the truth: 5 standard errors (1.2533 sigma / sqrt(N)
+    # for the median, 1.1664 sigma / sqrt(N) for the MAD scale, N the noise
+    # pixels), plus the pull of the source, which can move each statistic by
+    # at most about 1.25 sigma k / N with k = 81 pixels it raises, plus for
+    # the scale the bias of iterated 3-sigma clipping, which keeps a
+    # truncated Gaussian whose MAD scale is 0.9968 sigma (0.4 % allowed).
+    noise = finite.size - DISPLAY_SOURCE_PIXELS
+    error = DISPLAY_SIGMA / math.sqrt(noise)
+    pull = 1.25 * DISPLAY_SIGMA * DISPLAY_SOURCE_PIXELS / noise
+    assert abs(display["median"] - DISPLAY_SKY) < 5 * 1.2533 * error + pull
+    assert abs(display["scale"] - DISPLAY_SIGMA) < (
+        5 * 1.1664 * error + pull + 0.004 * DISPLAY_SIGMA
+    )
+    assert display["white"] == float(np.percentile(finite, 99.97))
+    assert display["black"] == display["median"] - 2.0 * display["scale"]
+
+
+@pytest.mark.filterwarnings("error")
+def test_display_statistics_read_a_regular_sample_of_a_large_image(monkeypatch):
+    finite = _display_frame().astype(float)
+    finite = finite[np.isfinite(finite)]
+    whole = engine._display_statistics(finite)
+
+    # 65 496 finite pixels and a limit of 10 000: every 7th pixel is read.
+    monkeypatch.setattr(engine, "DISPLAY_SAMPLE_PIXELS", 10_000)
+    sampled = engine._display_statistics(finite)
+    sample = finite[::7]
+
+    assert sample.size <= 10_000 < finite[::6].size
+    assert (sampled["median"], sampled["scale"]) == pytest.approx(
+        _clipped_reference(sample), rel=1e-12
+    )
+    assert sampled["white"] == float(np.percentile(sample, 99.97))
+    # A sample of the sky sets nearly the same stretch as every pixel: within 5
+    # standard deviations of the sample-minus-whole difference, sqrt(1 - 1/7)
+    # times the standard error on n = 9 357 pixels (1.2533 sigma / sqrt(n) for
+    # the median, 1.1664 sigma / sqrt(n) for the scale): 0.12 and 6 %.
+    assert sampled["median"] == pytest.approx(whole["median"], abs=0.12)
+    assert sampled["scale"] == pytest.approx(whole["scale"], rel=0.06)
+
+
+@pytest.mark.filterwarnings("error")
+def test_open_image_display_statistics_are_none_when_undefined(tmp_path):
+    undefined = dict.fromkeys(("median", "scale", "black", "white"))
+    empty = _write_fits(tmp_path / "empty.fits", np.full((6, 5), np.nan))
+    flat = _write_fits(tmp_path / "flat.fits", np.full((6, 5), 7.0, dtype=np.float32))
+
+    # No finite pixel; a scale of 0, since more than half the pixels are equal.
+    assert engine.open_image(empty, None)["display"] == undefined
+    assert engine.open_image(flat, None)["display"] == undefined
+    # Finite pixels near the float64 limit: black overflows to -inf.
+    huge = np.array([-1.7e308, -1.0e308, -0.3e308])
+    assert engine._display_statistics(huge) == undefined
+
+
 def test_open_image_refuses_bad_arguments(tmp_path):
     path = _write_fits(tmp_path / "image.fits", np.zeros((3, 3)))
 

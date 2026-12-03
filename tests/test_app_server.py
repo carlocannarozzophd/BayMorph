@@ -920,6 +920,48 @@ def test_open_checks_its_arguments(
     assert opened["image"]["path"] == str(outside.resolve())
 
 
+@pytest.mark.parametrize(
+    "display",
+    [
+        {"median": 5.0, "scale": 20.0, "black": -35.0, "white": 900.0},
+        dict.fromkeys(("median", "scale", "black", "white")),
+        "absent",
+    ],
+    ids=["numbers", "undefined", "absent"],
+)
+def test_open_and_meta_carry_the_display_statistics_unchanged(
+    app, project: Path, fake_engine, monkeypatch: pytest.MonkeyPatch, display
+) -> None:
+    fake_open_image = engine.open_image
+
+    def open_image(path, hdu, *, max_side=2048):
+        record = fake_open_image(path, hdu, max_side=max_side)
+
+        if display != "absent":
+            record["display"] = dict(display)
+
+        return record
+
+    monkeypatch.setattr(engine, "open_image", open_image)
+
+    opened = payload(
+        call(app, "POST", "/api/v1/open", body={"path": "data/galaxy.fits", "hdu": 0})
+    )["image"]
+    meta = payload(call(app, "GET", "/api/v1/image/meta"))["image"]
+    session = payload(call(app, "GET", "/api/v1/state"))["session"]
+
+    if display == "absent":
+        # A record without the field, as the engine wrote it before, is served.
+        assert "display" not in opened
+    else:
+        assert opened["display"] == display
+
+    assert opened["display_percentiles"] == {"p0.5": 0.0, "p99.5": 5.0}
+    assert meta == opened
+    assert session["image"] == opened
+    assert call(app, "GET", "/api/v1/image/data").status == 200
+
+
 def test_config_load_validate_and_save(app, project: Path, fake_engine) -> None:
     loaded = payload(
         call(app, "POST", "/api/v1/config/load", body={"path": "configs/galaxy.yaml"})

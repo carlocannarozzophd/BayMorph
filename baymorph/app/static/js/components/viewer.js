@@ -14,6 +14,10 @@ const LIMIT = 4;
 const POSITION_NOTE = "zero-based, as the command line";
 const HIDDEN = "Overlays hidden: the open image is not the image of these results.";
 const SHARED = "Data and model share display limits, stretch and map.";
+// The hint of the image's strip: the sky-anchored display, or the fallback limits of an
+// image without display statistics.
+const SKY_HINT = "display: black at the clipped median − 2σ, white at the 99.97th percentile";
+const LIMITS_HINT = "display limits: 0.5 and 99.5 percentiles";
 
 // -- geometry (pure) ---------------------------------------------------------------
 
@@ -61,6 +65,126 @@ export function currentPanels() {
   }));
 }
 
+// -- display statistics (pure) -------------------------------------------------------
+
+// The finite values of an array, sorted: those whose mask value is 0 (the fitting mask's
+// True, excluded, arrives as 1), or every finite value when the mask leaves none or there
+// is no mask.
+function sortedFinite(values, mask) {
+  const pick = (useMask) => {
+    const kept = [];
+    for (let index = 0; index < values.length; index += 1) {
+      const value = values[index];
+      if (Number.isFinite(value) && (!useMask || mask[index] === 0)) kept.push(value);
+    }
+    return kept;
+  };
+  let kept = mask ? pick(true) : [];
+  if (kept.length === 0) kept = pick(false);
+  return Float64Array.from(kept).sort();
+}
+
+// The q-th percentile of sorted values, by linear interpolation (as np.percentile).
+function percentileOf(sorted, q) {
+  const position = ((sorted.length - 1) * q) / 100;
+  const low = Math.floor(position);
+  const high = Math.ceil(position);
+  return sorted[low] + (sorted[high] - sorted[low]) * (position - low);
+}
+
+// The display statistics set the sky-anchored stretch of the page and nothing else: no
+// fit, prior or product uses them. The server computes them for an opened image
+// (engine.open_image, with astropy's sigma_clip); the results cutout gets them here.
+const MAD_STD = 1.482602218505602; // 1 / (the 0.75 quantile of the unit normal), as mad_std
+const CLIP_SIGMA = 3;
+const CLIP_ITERATIONS = 5;
+const WHITE_PERCENTILE = 99.97;
+
+function noDisplay() {
+  return { median: null, scale: null, black: null, white: null };
+}
+
+// The first index in [lo, hi) whose sorted value passes a test that is false, then true;
+// hi when none does.
+function firstIndex(sorted, lo, hi, test) {
+  let left = lo;
+  let right = hi;
+  while (left < right) {
+    const middle = (left + right) >>> 1;
+    if (test(sorted[middle])) right = middle;
+    else left = middle + 1;
+  }
+  return left;
+}
+
+// The median of sorted[lo, hi), as NumPy's: the mean of the two middle values of an even
+// count.
+function medianOf(sorted, lo, hi) {
+  const middle = lo + ((hi - lo) >>> 1);
+  return (hi - lo) % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+// The median of |v − centre| over sorted[lo, hi). Read downwards from the centre, the values
+// below it come in ascending distance, and so do the others read upwards: merging the two
+// runs up to the middle gives the median without sorting the distances.
+function medianDistance(sorted, lo, hi, centre) {
+  let below = firstIndex(sorted, lo, hi, (value) => value >= centre) - 1;
+  let above = below + 1;
+  let previous = 0;
+  let current = 0;
+  for (let taken = 0; taken <= (hi - lo) >>> 1; taken += 1) {
+    previous = current;
+    const down = below >= lo ? Math.abs(sorted[below] - centre) : null;
+    const up = above < hi ? Math.abs(sorted[above] - centre) : null;
+    if (up === null || (down !== null && down <= up)) {
+      current = down;
+      below -= 1;
+    } else {
+      current = up;
+      above += 1;
+    }
+  }
+  return (hi - lo) % 2 === 1 ? current : (previous + current) / 2;
+}
+
+// The display statistics of the finite values of an array (a mask value 0 marks a value
+// used, as in limitsOf): {median, scale, black, white}, the median and the MAD standard
+// deviation (1.4826 MAD) of the values a 3σ clip keeps, black at median − 2 scale and white
+// at the 99.97th percentile of every value used. All null when no value is finite, when the
+// scale is not finite and positive, or when white is not above black. The clip mirrors
+// astropy's sigma_clip with axis=None, in double precision: at most 5 times, take the
+// median and the MAD scale of the kept values and keep those within 3 scales of that
+// median, bounds included; stop as soon as nothing is removed. The bounds are an interval,
+// so the kept values are always one slice of the sorted values.
+export function displayStatistics(values, mask) {
+  const sorted = sortedFinite(values, mask || null);
+  if (sorted.length === 0) return noDisplay();
+  let lo = 0;
+  let hi = sorted.length;
+  for (let iteration = 0; iteration < CLIP_ITERATIONS; iteration += 1) {
+    const centre = medianOf(sorted, lo, hi);
+    // Only values near the float64 limit overflow the centre; no bound then keeps a value.
+    if (!Number.isFinite(centre)) return noDisplay();
+    const scale = medianDistance(sorted, lo, hi, centre) * MAD_STD;
+    const low = centre - scale * CLIP_SIGMA;
+    const high = centre + scale * CLIP_SIGMA;
+    const first = firstIndex(sorted, lo, hi, (value) => value >= low);
+    const end = firstIndex(sorted, lo, hi, (value) => value > high);
+    if (first === lo && end === hi) break;
+    if (first >= end) return noDisplay();
+    lo = first;
+    hi = end;
+  }
+  const median = medianOf(sorted, lo, hi);
+  if (!Number.isFinite(median)) return noDisplay();
+  const scale = medianDistance(sorted, lo, hi, median) * MAD_STD;
+  if (!(Number.isFinite(scale) && scale > 0)) return noDisplay();
+  const white = percentileOf(sorted, WHITE_PERCENTILE);
+  const black = median - 2 * scale;
+  if (!(Number.isFinite(black) && Number.isFinite(white) && white > black)) return noDisplay();
+  return { median, scale, black, white };
+}
+
 // -- colours -------------------------------------------------------------------------
 
 // [r, g, b] of a #RGB or #RRGGBB colour, or null.
@@ -92,11 +216,45 @@ function themeOf(element) {
   };
 }
 
+// The stretch of a value t in [0, 1] between the fallback limits.
 function stretchOf(kind) {
   if (kind === "log") return (t) => Math.log10(1 + 999 * t) / 3;
   if (kind === "linear") return (t) => t;
   const norm = Math.asinh(10);
   return (t) => Math.asinh(10 * t) / norm;
+}
+
+// Whether display statistics hold four finite numbers in order (an image record written
+// before they existed has none, and the server sends all null when they are undefined).
+function definedDisplay(display) {
+  return Boolean(display)
+    && ["median", "scale", "black", "white"].every((name) => Number.isFinite(display[name]))
+    && display.scale > 0 && display.white > display.black;
+}
+
+// The sky-anchored stretch of a value, with x = (v − median) / scale and top the x of
+// white: asinh, (asinh(x / 2) − asinh(−1)) / (asinh(top / 2) − asinh(−1)), so black
+// (x = −2) is 0, white is 1 and the softening is 2 scales; linear, from black to white;
+// log, the log curve of stretchOf applied to the linear value, clipped first.
+function skyStretch(display, kind) {
+  const { median, scale, black, white } = display;
+  const linear = (value) => Math.min(1, Math.max(0, (value - black) / (white - black)));
+  if (kind === "linear") return linear;
+  if (kind === "log") return (value) => Math.log10(1 + 999 * linear(value)) / 3;
+  const floor = Math.asinh(-1);
+  const span = Math.asinh((white - median) / scale / 2) - floor;
+  return (value) => (Math.asinh((value - median) / scale / 2) - floor) / span;
+}
+
+// The fallback stretch of a value: t between the limits (p0.5 and p99.5), then stretchOf.
+function limitStretch(lo, hi, kind) {
+  const stretch = stretchOf(kind);
+  return (value) => {
+    let t;
+    if (hi === lo) t = value > lo ? 1 : 0;
+    else t = Math.min(1, Math.max(0, (value - lo) / (hi - lo)));
+    return stretch(t);
+  };
 }
 
 // An offscreen bitmap of an array, row 0 at the bottom; colour(value, index) writes
@@ -127,16 +285,16 @@ function bitmapOf(array, colour, groundRgb) {
   return canvas;
 }
 
-// Colours of an image between display limits, through a stretch and a map.
-function imageColour(lo, hi, kind, lut) {
-  const stretch = stretchOf(kind);
-  const valid = lut && Number.isFinite(lo) && Number.isFinite(hi);
+// Colours of an image through a stretch and a map: the sky-anchored stretch when the
+// display statistics are defined, else the stretch between the fallback limits lo and hi.
+function imageColour(display, lo, hi, kind, lut) {
+  const sky = definedDisplay(display);
+  const stretch = sky ? skyStretch(display, kind) : limitStretch(lo, hi, kind);
+  const valid = lut && (sky || (Number.isFinite(lo) && Number.isFinite(hi)));
   return (value, index, rgb) => {
     if (!valid || !Number.isFinite(value)) return false;
-    let t;
-    if (hi === lo) t = value > lo ? 1 : 0;
-    else t = Math.min(1, Math.max(0, (value - lo) / (hi - lo)));
-    const entry = 3 * Math.round(255 * stretch(t));
+    const t = Math.min(1, Math.max(0, stretch(value)));
+    const entry = 3 * Math.round(255 * t);
     rgb[0] = lut[entry];
     rgb[1] = lut[entry + 1];
     rgb[2] = lut[entry + 2];
@@ -177,25 +335,9 @@ function maskBitmap(mask) {
 
 // The p0.5 and p99.5 of finite values (linear interpolation), or nulls.
 function limitsOf(data, mask) {
-  const pick = (useMask) => {
-    const kept = [];
-    for (let index = 0; index < data.values.length; index += 1) {
-      const value = data.values[index];
-      if (Number.isFinite(value) && (!useMask || mask.values[index] === 0)) kept.push(value);
-    }
-    return kept;
-  };
-  let kept = mask ? pick(true) : [];
-  if (kept.length === 0) kept = pick(false);
-  if (kept.length === 0) return { lo: null, hi: null };
-  const sorted = Float64Array.from(kept).sort();
-  const at = (q) => {
-    const position = ((sorted.length - 1) * q) / 100;
-    const low = Math.floor(position);
-    const high = Math.ceil(position);
-    return sorted[low] + (sorted[high] - sorted[low]) * (position - low);
-  };
-  return { lo: at(0.5), hi: at(99.5) };
+  const sorted = sortedFinite(data.values, mask ? mask.values : null);
+  if (sorted.length === 0) return { lo: null, hi: null };
+  return { lo: percentileOf(sorted, 0.5), hi: percentileOf(sorted, 99.5) };
 }
 
 // A "/" hatch tile in the hatch colour on transparency, in device pixels.
@@ -510,9 +652,13 @@ const viewer = {
       const percentiles = (meta && meta.image.display_percentiles) || {};
       const lo = percentiles["p0.5"];
       const hi = percentiles["p99.5"];
-      const params = `${ui.map}|${ui.stretch}|${lo}|${hi}|${theme.key}`;
+      // The server's display statistics of the full-resolution pixels, for a block-mean
+      // preview too; without them (an older record, or undefined), the fallback limits.
+      const sky = meta && definedDisplay(meta.image.display) ? meta.image.display : null;
+      const skyKey = sky ? `${sky.median}|${sky.scale}|${sky.black}|${sky.white}` : "limits";
+      const params = `${ui.map}|${ui.stretch}|${skyKey}|${lo}|${hi}|${theme.key}`;
       const bitmap = cached("image", pixels, params,
-        () => bitmapOf(pixels, imageColour(lo, hi, ui.stretch, lut), theme.wellRgb));
+        () => bitmapOf(pixels, imageColour(sky, lo, hi, ui.stretch, lut), theme.wellRgb));
       const size = prepare(parts.canvas);
       if (size.width < 1 || size.height < 1) return;
       const place = { origin: pixels.origin, block: pixels.block };
@@ -556,7 +702,8 @@ const viewer = {
         keys.push(el("span", { class: ["key", "accent"], dataset: { out: "preview-label" },
           text: `preview, block ${pixels.block}` }));
       }
-      keys.push(el("span", { class: "hint", text: "display limits: 0.5 and 99.5 percentiles" }));
+      const hint = sky ? SKY_HINT : LIMITS_HINT;
+      keys.push(el("span", { class: "hint", title: hint, text: hint }));
       setStrip(keys, false);
       parts.stage.classList.toggle("pannable", zoomFactor(ui.zoom) !== null);
     };
@@ -565,11 +712,16 @@ const viewer = {
       const { ui } = state;
       const { payload, arrays } = state.results;
       const tables = maps() ? maps().tables : {};
-      const limitsParams = "limits";
-      const limits = cached("limits", arrays.data, limitsParams,
+      // The display statistics of the data cutout over the pixels the fit used, once per
+      // data array; data and model share them, or the fallback limits when undefined.
+      const display = cached("display", arrays.data, "display",
+        () => displayStatistics(arrays.data.values, arrays.fitting_mask.values));
+      const sky = definedDisplay(display) ? display : null;
+      const limits = sky ? { lo: null, hi: null } : cached("limits", arrays.data, "limits",
         () => limitsOf(arrays.data, arrays.fitting_mask));
-      const params = `${ui.map}|${ui.stretch}|${limits.lo}|${limits.hi}|${theme.key}`;
-      const colour = () => imageColour(limits.lo, limits.hi, ui.stretch, tables[ui.map]);
+      const skyKey = sky ? `${sky.median}|${sky.scale}|${sky.black}|${sky.white}` : "limits";
+      const params = `${ui.map}|${ui.stretch}|${skyKey}|${limits.lo}|${limits.hi}|${theme.key}`;
+      const colour = () => imageColour(sky, limits.lo, limits.hi, ui.stretch, tables[ui.map]);
       const ground = theme.wellRgb;
       const bitmaps = {
         data: cached("data", arrays.data, params, () => bitmapOf(arrays.data, colour(), ground)),
@@ -597,14 +749,18 @@ const viewer = {
       }
       const footprint = payload.footprint;
       const radial = (payload.products || []).find((item) => item.key === "radial_profile");
-      parts.pointer.textContent = radial ? `Radial profile: ${radial.name}, with the figures` : "";
+      parts.pointer.textContent = radial
+        ? `Radial profile: ${radial.name}, among the files the fit wrote` : "";
       parts.pointer.hidden = !radial;
       const shape = footprint.shape;
+      // The key is a flex box, whose gap replaces the spaces at the ends of a bare text run:
+      // the mode and the text after it share one inline wrapper, so the space before «·»
+      // stays an ordinary space in the font of that text.
       setStrip([el("div", { class: "keys" },
         el("span", { class: "key" }, el("span", { class: "mono", text: payload.model }), " · ",
-          el("span", { class: ["mono", "accent"], text: payload.mode }),
-          ` · cutout ${shape.columns} × ${shape.rows} px from (x, y) = `
-          + `(${footprint.origin.x}, ${footprint.origin.y}), zero-based`),
+          el("span", {}, el("span", { class: ["mono", "accent"], text: payload.mode }),
+            ` · cutout ${shape.columns} × ${shape.rows} px from (x, y) = `
+            + `(${footprint.origin.x}, ${footprint.origin.y}), zero-based`)),
         el("span", { class: "key", text: SHARED }))],
       true);
       parts.grid.classList.toggle("pannable", zoomFactor(ui.zoom) !== null);

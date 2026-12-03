@@ -145,6 +145,58 @@ def test_a_session_of_this_schema_is_loaded(tmp_path: Path) -> None:
     assert second.snapshot()["revision"] == 3
 
 
+# An image record as the server keeps it, without the display statistics, as
+# sessions written before they existed hold it.
+EARLIER_IMAGE = {
+    "path": "data/galaxy.fits",
+    "sha256": "ab" * 32,
+    "hdu_index": 0,
+    "hdu_name": "PRIMARY",
+    "shape": {"rows": 64, "columns": 96},
+    "display_percentiles": {"p0.5": 0.0, "p99.5": 100.0},
+    "facts": {"telescope": None},
+    "header": {"cards": []},
+}
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        EARLIER_IMAGE,
+        {
+            **EARLIER_IMAGE,
+            "display": {"median": 5.0, "scale": 20.0, "black": -35.0, "white": 900.0},
+        },
+        {
+            **EARLIER_IMAGE,
+            "display": dict.fromkeys(("median", "scale", "black", "white")),
+        },
+    ],
+    ids=["without display", "with display", "with undefined display"],
+)
+def test_an_image_record_with_or_without_display_is_loaded_unchanged(
+    tmp_path: Path, image: dict
+) -> None:
+    _write_session(
+        tmp_path,
+        {
+            "schema": SCHEMA,
+            "revision": 4,
+            "project": str(tmp_path.resolve()),
+            "image": image,
+            "config": None,
+            "runs": [],
+            "events": [],
+        },
+    )
+
+    snapshot = SessionStore(tmp_path).snapshot()
+
+    assert snapshot["image"] == image
+    assert snapshot["revision"] == 4
+    assert snapshot["events"] == []
+
+
 @pytest.mark.parametrize(
     "content",
     [

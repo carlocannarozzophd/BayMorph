@@ -177,8 +177,9 @@ NARROW_SHOWN = """
 })(%s)
 """
 
-# The geometry of the first panel the centre shows, and its pixels in the top
-# colour of the current map (centroid in CSS px of the panel).
+# The geometry of the first panel the centre shows, its pixels in the top
+# colour of the current map (centroid in CSS px of the panel), and the canvas
+# colours at the centres of the image pixels (11, 7) and (70, 50).
 PANEL = """
 (async () => {
   const viewer = await import("/js/components/viewer.js");
@@ -227,6 +228,7 @@ PANEL = """
     source: point(11, 7),
     sourceColour: colourAt(11, 7),
     background: point(70, 50),
+    backgroundColour: colourAt(70, 50),
   };
 })()
 """
@@ -804,11 +806,35 @@ def test_the_narrow_notice_in_a_390_px_window(app, browser, shots) -> None:
 
 
 def test_the_image_is_drawn_with_row_0_at_the_bottom(app, browser, shots) -> None:
+    hint = "(document.querySelector('.viewer .strip .hint') || {}).textContent"
+    limits_hint = "display limits: 0.5 and 99.5 percentiles"
+    sky_hint = (
+        "display: black at the clipped median − 2σ, "
+        "white at the 99.97th percentile"
+    )
+    undefined = dict.fromkeys(("median", "scale", "black", "white"))
+    position = '[data-out="position"]'
+    readout = f"(document.querySelector('{position}') || {{dataset: {{}}}})"
+
+    def readouts(panel) -> None:
+        browser.mouse_move(panel["source"]["x"], panel["source"]["y"])
+        browser.wait(f"{readout}.dataset.x === '11'")
+        assert browser.eval(f"document.querySelector('{position}').dataset.y") == "7"
+
+        browser.mouse_move(panel["background"]["x"], panel["background"]["y"])
+        browser.wait(f"document.querySelector('{position}').dataset.x === '70'")
+        assert browser.eval(f"document.querySelector('{position}').dataset.y") == "50"
+
+    # Part 1, the fixture's image: more than half of its pixels are 0, so the
+    # scale of the sky is 0, the display statistics are undefined and the page
+    # falls back to the p0.5 and p99.5 limits.
     start_page(browser, app, 1440, 900)
     open_image(browser)
     browser.wait(f"{STATE}.ui.zoom === 'fit'")
     panel = browser.wait(f"({PANEL})", 15)
 
+    assert browser.eval(f"{STATE}.image.meta.image.display") == undefined
+    assert browser.wait(hint) == limits_hint
     assert panel["name"] == "image"
     # The 8 x 8 source of value 100 tops the display stretch: its pixels take
     # the top colour, and their centroid is in the lower-left quadrant.
@@ -817,16 +843,82 @@ def test_the_image_is_drawn_with_row_0_at_the_bottom(app, browser, shots) -> Non
     assert panel["centroid"]["y"] > panel["size"]["height"] / 2
     assert panel["sourceColour"] == panel["top"]
 
-    position = '[data-out="position"]'
-    readout = f"(document.querySelector('{position}') || {{dataset: {{}}}})"
-    browser.mouse_move(panel["source"]["x"], panel["source"]["y"])
-    browser.wait(f"{readout}.dataset.x === '11'")
-    assert browser.eval(f"document.querySelector('{position}').dataset.y") == "7"
-
-    browser.mouse_move(panel["background"]["x"], panel["background"]["y"])
-    browser.wait(f"document.querySelector('{position}').dataset.x === '70'")
-    assert browser.eval(f"document.querySelector('{position}').dataset.y") == "50"
+    readouts(panel)
     browser.screenshot(shots / "orientation.png")
+
+    # Part 2, a noisy image: a Gaussian sky of level 20 and sigma 2 (seed 13)
+    # and the flat 8 x 8 source at the same place, at 500. Its 64 pixels are
+    # the 64 largest of 6144, so the 99.97th percentile, white, is 500.
+    noisy = np.random.default_rng(13).normal(20.0, 2.0, (IMAGE_ROWS, IMAGE_COLUMNS))
+    noisy = noisy.astype(np.float32)
+    noisy[
+        SOURCE_Y : SOURCE_Y + SOURCE_SIDE, SOURCE_X : SOURCE_X + SOURCE_SIDE
+    ] = 500.0
+    fits.PrimaryHDU(noisy).writeto(app.project / "data" / "noisy.fits")
+
+    step(browser, "open")
+    browser.type('[data-field="open-path"]', "data/noisy.fits", seconds=10.0)
+    press(browser, f'{INSPECTOR} [data-fn="open"]:not([data-arg])')
+    # Redrawn: the pixels and the meta of the new image are in, and the strip
+    # holds a hint that is not the fallback one (drawn with the canvas).
+    browser.wait(
+        f"(() => {{ const s = {STATE}; const h = {hint};"
+        " return s.session.image.path.endsWith('noisy.fits') && s.image.pixels"
+        " && s.image.meta && s.image.key === s.session.image.sha256"
+        f" && h !== undefined && h !== {limits_hint!r}; }})()",
+        15,
+    )
+    panel = browser.wait(f"({PANEL})", 15)
+    display = browser.eval(f"{STATE}.image.meta.image.display")
+
+    # a. Four finite numbers, white at the source value, and the new hint.
+    assert all(
+        isinstance(display[name], (int, float)) and np.isfinite(display[name])
+        for name in undefined
+    )
+    assert display["white"] == 500.0
+    assert display["black"] == display["median"] - 2 * display["scale"]
+    assert browser.eval(hint) == sky_hint
+
+    # b. The source takes the top colour (entry 255); the readouts still read.
+    assert panel["name"] == "image"
+    assert panel["count"] > 0
+    assert panel["centroid"]["x"] < panel["size"]["width"] / 2
+    assert panel["centroid"]["y"] > panel["size"]["height"] / 2
+    assert panel["sourceColour"] == panel["top"]
+    readouts(panel)
+
+    # c. The sky pixel (70, 50) takes the entry the asinh stretch predicts,
+    # floor(255 t + 0.5) as JavaScript's Math.round for t >= 0, read in the
+    # packaged colour table of the current map (smoothing is off).
+    value = float(noisy[50, 70])
+    x = (value - display["median"]) / display["scale"]
+    top = (display["white"] - display["median"]) / display["scale"]
+    floor = np.arcsinh(-1.0)
+    t = min(1.0, max(0.0, (np.arcsinh(x / 2) - floor) / (np.arcsinh(top / 2) - floor)))
+    shifted = 255 * t + 0.5
+    entry = int(np.floor(shifted))
+    # The prediction is far from a rounding tie, so a last-digit difference
+    # between two asinh implementations cannot change the entry.
+    assert min(shifted - entry, entry + 1 - shifted) > 1e-6
+    tables = json.loads(
+        (Path(server_module.STATIC_ROOT) / "maps" / "bm_maps.json").read_text("utf-8")
+    )
+    colour = tables["maps"][browser.eval(f"{STATE}.ui.map")]["hex256"][entry]
+    expected = [int(colour[index : index + 2], 16) for index in (1, 3, 5)]
+    assert 0 < entry < 255
+    assert panel["backgroundColour"] == expected
+
+    # d. Parity: the viewer's own statistics of the same float32 pixels agree
+    # with the server's to a relative 1e-6.
+    computed = browser.eval(
+        "import('/js/components/viewer.js').then((viewer) =>"
+        f" viewer.displayStatistics({STATE}.image.pixels.values))"
+    )
+    for name in undefined:
+        assert computed[name] == pytest.approx(display[name], rel=1e-6, abs=0.0)
+
+    browser.screenshot(shots / "orientation_noisy.png")
     assert browser.problems() == []
 
 
