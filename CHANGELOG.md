@@ -37,6 +37,14 @@ and the project follows Semantic Versioning in spirit.
   `fit: []` stopped the reading of the configuration with an
   `AttributeError`, and a `diagnostics` section that was not a mapping was
   accepted and then stopped the first stage of the run.
+* The preparation now refuses a `data.target_position` outside the image,
+  written by hand in a configuration, before it writes any file, with the
+  size of the image and the extent it covers, as `baymorph config` does.
+  It used to shift the cutout inside the image and take the detected
+  source nearest to the position: a 201 x 201 image with its galaxy at
+  (100, 100) and the target at (250, 100) was prepared, with the target 25
+  pixels from the centre of the cutout. The output folders are now made
+  only once the image is open and the target checked.
 
 ### Upgrading from 0.7.0
 

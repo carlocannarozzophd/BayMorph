@@ -20,8 +20,10 @@ to its height minus 0.5, since the centre of the first pixel is (0, 0).
 `baymorph config`, `make_config_from_fits` and the observation advisor
 refuse a position in pixels outside the image, with the size of the image:
 a position read in DS9, which counts from one, is larger by one on each
-axis, and `x` and `y` may have been swapped. A position on the sky that
-falls outside the image is refused when it is converted to pixels.
+axis, and `x` and `y` may have been swapped. The preparation refuses in the
+same way a position outside the image written by hand in a configuration,
+before it writes any file. A position on the sky that falls outside the
+image is refused when it is converted to pixels.
 
 The fit samples the centre of the galaxy, `x0` and `y0`, within a window
 about this position: three times the FWHM of the PSF in a proposal of the

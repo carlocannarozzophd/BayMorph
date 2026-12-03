@@ -47,6 +47,7 @@ from baymorph.pipeline.config import (
     load_resolved_config,
     resolve_runtime_config,
 )
+from baymorph.pipeline.config_maker import _require_target_inside_image
 from baymorph.pipeline.cutout import (
     CutoutDefinition,
     resolve_cutout,
@@ -1488,7 +1489,9 @@ def prepare_real_image_from_config(
     Raises
     ------
     ValueError
-        If ``data.target_position`` is missing.
+        If ``data.target_position`` is missing, or lies outside the whole
+        image, which covers x from -0.5 to its width minus 0.5 and y
+        likewise; nothing is written then.
     RuntimeError
         If no segmentation map is produced.
     """
@@ -1497,7 +1500,7 @@ def prepare_real_image_from_config(
     else:
         resolved = config
 
-    make_output_tree(resolved)
+    configured = resolved
 
     observation = open_configured_observation(resolved["data"])
 
@@ -1520,6 +1523,18 @@ def prepare_real_image_from_config(
         raise ValueError(
             "Config data.target_position is required for image preparation."
         )
+
+    # A target outside the image was taken to the nearest source, and the
+    # cutout shifted inside the image; it is refused instead, by the rule of
+    # the configuration maker, before the output tree is made.
+    height, width = image.full_shape
+    _require_target_inside_image(
+        {"x": float(target_position["x"]), "y": float(target_position["y"])},
+        width=int(width),
+        height=int(height),
+    )
+
+    make_output_tree(configured)
 
     cutout_cfg = resolved["data"]["cutout"]
     detection_cfg = resolved["preparation"]["detection"]
