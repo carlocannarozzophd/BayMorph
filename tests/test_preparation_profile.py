@@ -2,12 +2,15 @@
 
 These tests check the pieces of the rule against answers they build: the
 ellipse of the annuli, the completeness of an annulus against an unbounded
-grid and against areas without data, the profile of a known radial function,
-its scatter and the floor of the pixels of its sectors, the reference plane
-and its checks, among them the comparison of its halves without the angular
-sectors whose halves are lopsided and the floor of its own sectors, the
-non-increasing fit, the errors that weigh it under the median weight and
-under the calibrated pixel error, and the radius it reads.
+grid and against areas without data, among them the zeroed cores that the
+data enclose, which count as masked up to their share of an annulus, and a
+chip gap that reaches the border, which stops the profile; the profile of a
+known radial function, its scatter and the floor of the pixels of its
+sectors, the reference plane and its checks, among them the comparison of
+its halves without the angular sectors whose halves are lopsided and the
+floor of its own sectors, the non-increasing fit, the errors that weigh it
+under the median weight and under the calibrated pixel error, and the radius
+it reads.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from baymorph.preparation.profile import (
     CALIBRATED_SECTOR_PIXELS,
     CALIBRATION_ANNULI,
     COMPLETE_FRACTION,
+    ENCLOSED_NO_DATA_SHARE,
     FAR_SKY_SECTOR_PIXELS,
     LINEAR_BINS_UNTIL,
     MEDIAN_WEIGHT,
@@ -39,6 +43,7 @@ from baymorph.preparation.profile import (
     complete_radius,
     ellipse_of_segment,
     elliptical_profile,
+    enclosed_no_data,
     fit_errors,
     grown,
     monotone_fit,
@@ -131,6 +136,30 @@ def test_only_complete_annuli_count() -> None:
     assert complete_radius(shape, ellipse) == profile.complete_radius
 
 
+@pytest.mark.parametrize("q", [0.05, 0.15, 0.174, 0.2])
+def test_an_annulus_without_pixel_centres_does_not_end_the_complete_annuli(
+    q,
+) -> None:
+    # Centred on a pixel, the innermost annuli of a flat ellipse can hold no
+    # pixel centre even on an unbounded grid; such an annulus is neither
+    # complete nor incomplete, so the annuli beyond it still count.
+    ellipse = Ellipse(x0=400.0, y0=400.0, q=q, theta=0.5)
+    shape = (801, 801)
+    profile = elliptical_profile(np.zeros(shape), np.zeros(shape, bool), ellipse)
+    empty = profile.unbounded == 0
+    inscribed = ellipse.inscribed_radius(shape)
+
+    inside = profile.outer <= inscribed
+
+    assert np.any(empty[:5])
+    assert not np.any(profile.complete[empty])
+    # Every annulus inside the inscribed ellipse lies wholly in the image, so
+    # all of them but the empty ones count, up to the last edge inside it.
+    assert np.all(profile.complete[inside & ~empty])
+    assert profile.complete_radius >= profile.outer[inside].max()
+    assert complete_radius(shape, ellipse) == profile.complete_radius
+
+
 def test_pixels_without_data_count_as_outside_the_image() -> None:
     ellipse = Ellipse(x0=100.0, y0=100.0, q=1.0, theta=0.0)
     shape = (201, 201)
@@ -161,6 +190,185 @@ def test_pixels_without_data_count_as_outside_the_image() -> None:
 
     with pytest.raises(ValueError, match="without data"):
         complete_radius(shape, ellipse, no_data=np.zeros((5, 5), bool))
+
+
+# --- Areas without data that the data enclose ----------------------------------
+
+
+def test_an_area_without_data_is_enclosed_when_it_touches_no_border() -> None:
+    no_data = np.zeros((7, 9), dtype=bool)
+    no_data[0, 0] = True
+    # Connected to the corner only by a vertex: an area of its own.
+    no_data[1, 1] = True
+    no_data[3, 0:3] = True
+    no_data[3:5, 5:7] = True
+    no_data[6, 8] = True
+    expected = np.zeros_like(no_data)
+    expected[1, 1] = True
+    expected[3:5, 5:7] = True
+
+    assert np.array_equal(enclosed_no_data(no_data), expected)
+    assert not np.any(enclosed_no_data(np.zeros((4, 4), dtype=bool)))
+
+    with pytest.raises(ValueError, match="two-dimensional"):
+        enclosed_no_data(np.zeros(5, dtype=bool))
+
+
+def test_the_profile_counts_the_enclosed_pixels_of_each_annulus() -> None:
+    ellipse = Ellipse(x0=100.0, y0=100.0, q=1.0, theta=0.0)
+    shape = (201, 201)
+    radius, _ = ellipse.coordinates(shape)
+    no_data = np.zeros(shape, bool)
+    # An enclosed block 30 to 40 pixels right of the centre, and a strip on
+    # the left border.
+    no_data[95:105, 130:140] = True
+    no_data[:, :3] = True
+    image = np.where(no_data, np.nan, 1.0)
+
+    profile = elliptical_profile(image, np.zeros(shape, bool), ellipse, no_data=no_data)
+    whole = elliptical_profile(np.ones(shape), np.zeros(shape, bool), ellipse)
+    count = profile.value.size
+    edges = np.append(profile.inner, profile.outer[-1])
+    index = np.searchsorted(edges, radius, side="right") - 1
+    within = index < count
+    block = np.zeros(shape, bool)
+    block[95:105, 130:140] = True
+
+    assert np.array_equal(
+        profile.enclosed, np.bincount(index[within & block], minlength=count)[:count]
+    )
+    # The pixels that hold data alone are in the image.
+    assert np.array_equal(
+        profile.in_image,
+        whole.in_image - np.bincount(index[within & no_data], minlength=count)[:count],
+    )
+    assert profile.enclosed.dtype == np.int64
+    assert _profile([1.0, 0.5]).enclosed is None
+
+
+@pytest.mark.parametrize("fraction, counts", [(0.19, True), (0.31, False)])
+def test_enclosed_areas_count_as_masked_up_to_their_share_of_the_annulus(
+    fraction, counts
+) -> None:
+    ellipse = Ellipse(x0=100.0, y0=100.0, q=1.0, theta=0.0)
+    shape = (201, 201)
+    radius, angle = ellipse.coordinates(shape)
+    # An enclosed wedge between 30 and 60 pixels that takes ``fraction`` of
+    # the annuli it crosses wholly.
+    wedge = (
+        (radius >= 30.0) & (radius < 60.0) & (angle + math.pi < 2 * math.pi * fraction)
+    )
+    image = np.where(wedge, np.nan, 1.0)
+
+    profile = elliptical_profile(image, np.zeros(shape, bool), ellipse, no_data=wedge)
+    crossed = np.flatnonzero(profile.enclosed > 0)
+    share = profile.enclosed[crossed] / profile.unbounded[crossed]
+    whole = complete_radius(shape, ellipse)
+
+    assert np.array_equal(enclosed_no_data(wedge), wedge)
+    assert profile.inner[crossed[0]] == 30.0
+    assert share[0] == pytest.approx(fraction, abs=0.01)
+
+    if counts:
+        assert share.max() <= ENCLOSED_NO_DATA_SHARE
+        assert profile.complete_radius == whole
+        assert np.all(profile.complete[crossed])
+    else:
+        assert share[0] > ENCLOSED_NO_DATA_SHARE
+        assert profile.complete_radius == 30.0
+        assert complete_radius(shape, ellipse, no_data=wedge) == 30.0
+
+
+ZEROED_SHAPE = (801, 801)
+ZEROED_ELLIPSE = Ellipse(x0=400.3, y0=399.6, q=0.85, theta=0.3)
+"""The galaxy of the zeroed cores and of the chip gap: an exponential disc of
+60 pixels at 28.7 sky scales, on white noise of unit scale."""
+
+
+def _zeroed_core(pixels: int, distance: float, angle: float) -> np.ndarray:
+    """Return a compact zeroed core: the ``pixels`` pixels nearest to the point
+    ``distance`` pixels from the centre at ``angle`` radians from x."""
+    rows, columns = np.indices(ZEROED_SHAPE, dtype=float)
+    x = ZEROED_ELLIPSE.x0 + distance * math.cos(angle)
+    y = ZEROED_ELLIPSE.y0 + distance * math.sin(angle)
+    order = np.argsort(np.hypot(columns - x, rows - y).ravel(), kind="stable")
+    core = np.zeros(rows.size, dtype=bool)
+    core[order[:pixels]] = True
+
+    return core.reshape(ZEROED_SHAPE)
+
+
+def _radii_with(no_data: np.ndarray) -> tuple[dict[str, float | None], Profile]:
+    """Return the radii of the profile of the galaxy whose pixels without data
+    are zeroed, measured as the cutout stage measures them, and the profile."""
+    image = _sersic(ZEROED_SHAPE, ZEROED_ELLIPSE, 28.7, 60.0, 1.0)
+    image = image + np.random.default_rng(55).normal(0.0, 1.0, ZEROED_SHAPE)
+    image[no_data] = 0.0
+    far = complete_radius(ZEROED_SHAPE, ZEROED_ELLIPSE, no_data=no_data)
+    reference = reference_sky(
+        image, no_data, ZEROED_ELLIPSE, radius=far, half_share=SECTOR_HALF_SHARE
+    )
+    profile = elliptical_profile(
+        image,
+        no_data,
+        ZEROED_ELLIPSE,
+        plane=reference.plane,
+        no_data=no_data,
+        sector_pixels=CALIBRATED_SECTOR_PIXELS,
+    )
+    excess = profile.value / reference.scale
+    radii = {
+        "far sky": far,
+        "profile": profile.complete_radius,
+        "1 sky scale": monotone_radius(profile, excess, 1.0, weights=CALIBRATED_ERROR),
+        "0.3 sky scales": monotone_radius(
+            profile, excess, 0.3, weights=CALIBRATED_ERROR
+        ),
+    }
+
+    return radii, profile
+
+
+def test_an_enclosed_zeroed_core_keeps_the_annuli_complete_and_the_radii() -> None:
+    clean, _ = _radii_with(np.zeros(ZEROED_SHAPE, dtype=bool))
+    small = _zeroed_core(270, 80.0, 1.0)
+    large = _zeroed_core(1168, 130.0, 3.5)
+
+    assert all(radius is not None for radius in clean.values())
+
+    for no_data in (small, large, small | large):
+        radii, profile = _radii_with(no_data)
+        crossed = np.flatnonzero(profile.enclosed > 0)
+        share = profile.enclosed[crossed] / profile.unbounded[crossed]
+
+        # Counted as outside the image, the core would stop the profile: it
+        # takes more of its annuli than the 2 % that may lie outside.
+        assert np.array_equal(enclosed_no_data(no_data), no_data)
+        assert share.max() > 1.0 - COMPLETE_FRACTION
+        assert share.max() < ENCLOSED_NO_DATA_SHARE
+        assert np.all(profile.complete[crossed])
+
+        for name, radius in clean.items():
+            assert radii[name] == pytest.approx(radius, abs=max(1.0, 0.02 * radius))
+
+
+def test_a_chip_gap_that_crosses_the_galaxy_stops_the_profile() -> None:
+    # A gap of 50 rows that crosses the galaxy and both borders, as between
+    # the chips of a single visit.
+    gap = np.zeros(ZEROED_SHAPE, dtype=bool)
+    gap[int(ZEROED_ELLIPSE.y0) + 60 : int(ZEROED_ELLIPSE.y0) + 110, :] = True
+    radius, _ = ZEROED_ELLIPSE.coordinates(ZEROED_SHAPE)
+    edges = annulus_edges(400.0)
+    first = int(np.searchsorted(edges, radius[gap].min(), side="right")) - 1
+
+    radii, profile = _radii_with(gap)
+
+    # The first annulus that crosses the gap stops the profile, as an edge of
+    # the image would.
+    assert not np.any(enclosed_no_data(gap))
+    assert not np.any(profile.enclosed)
+    assert not profile.complete[first] and profile.complete[first - 1]
+    assert radii["far sky"] == radii["profile"] == pytest.approx(edges[first])
 
 
 def test_the_profile_of_a_radial_function_is_that_function() -> None:

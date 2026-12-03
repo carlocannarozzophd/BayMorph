@@ -1,9 +1,11 @@
 """Which detected segments hold a source above the light of the target (AD-050).
 
 The light level is the median of the smoothed image in elliptical annuli about
-the target position; a segment holds a source when enough connected pixels
-exceed it by the excess of the detection threshold. These tests check the
-level against a direct computation, the test of a segment against its rule and
+the target position, interpolated in radius; a segment holds a source when
+enough connected pixels exceed it by the local excess, ``n_sigma`` times the
+larger of the noise of the detection and the robust scale of the smoothed
+image less the level. These tests check the level and the local excess
+against direct computations, the test of a segment against its rule and
 against the function of 0.6, and the release on a galaxy that the deblending
 splits: its own pieces and the peaks of the noise on its wings are released,
 a neighbour on its envelope and the sources far from it are kept, and the
@@ -12,11 +14,15 @@ release: the level of the first pass with the pieces of the target's own
 detection in its medians, on a flat disc whose target segment is a small
 piece of it, and the plane of the far sky as the level beyond the last
 complete annulus, on a source in the corner of an image. They check the record
-of the release, and the level that the record rebuilds. Last, they check the
-second pass that keeps the first ellipse: on a noise-free galaxy, a bright
-sibling that the first pass keeps lifts the level about a faint source, which
-that pass, with the kept segments out of its level, keeps; it repeats a first
-pass that keeps no sibling, and the record says which second pass was made.
+of the release, and the level and the excess that the record rebuilds. Then
+they check the second pass that keeps the first ellipse: on a noise-free
+galaxy, a bright sibling that the first pass keeps lifts the level about a
+faint source, which that pass, with the kept segments out of its level, keeps;
+it repeats a first pass that keeps no sibling, and the record says which
+second pass was made. Last, they check the compact sources inside the target
+segment: the widths that set their inner radius, the rule of a compact or
+bright group on synthetic bodies, the limit of their masks at the inner
+radius, and a lone target, which makes no pass and still gets them.
 """
 
 from __future__ import annotations
@@ -26,27 +32,50 @@ import math
 
 import numpy as np
 import pytest
+from scipy import ndimage
 from scipy.special import gammaincinv
 
 import baymorph.preparation.contaminants as contaminants_module
 from baymorph.core.detection import segments_above_level as segments_above_level_06
 from baymorph.preparation.contaminants import (
+    BRIGHT_EXCESS_FACTOR,
+    COMPACT_AREA_FACTOR,
     EVERY_OTHER_SEGMENT,
+    EXCESS_BIN_PIXELS,
     FIRST_PASS_MASKS_AND_KEPT,
+    INSIDE_R_IN,
+    NO_PASS_MADE,
+    NOT_A_LOCAL_MAXIMUM,
+    NOT_COMPACT_NOR_BRIGHT,
     OTHER_DETECTIONS,
+    R_IN_WIDTHS,
+    WIDTH_FROM_HEADER,
+    WIDTH_FROM_IMAGE,
+    WIDTH_FROM_SMOOTHING,
     Release,
+    TargetSources,
     light_level,
+    local_excess,
     release_segments,
     segments_above_level,
 )
-from baymorph.preparation.detection import Detection, detect, plane_image
+from baymorph.preparation.detection import (
+    SMOOTHING_SIGMA,
+    Detection,
+    detect,
+    plane_image,
+)
 from baymorph.preparation.profile import (
+    SECTOR_HALF_SHARE,
     Ellipse,
     ReferenceSky,
     complete_radius,
     ellipse_of_segment,
+    grown,
+    reference_sky,
 )
 from baymorph.preparation.target import select_target_segment
+from baymorph.stats.robust import MAD_TO_SIGMA
 
 SIDE = 501
 CENTRE = (250.27, 249.87)
@@ -105,7 +134,7 @@ def _label_at(detection, position):
 # --- The light level ---------------------------------------------------------------
 
 
-def test_the_light_level_is_the_median_of_each_annulus() -> None:
+def test_the_light_level_interpolates_the_median_of_each_annulus_in_radius() -> None:
     rng = np.random.default_rng(3)
     shape = (57, 64)
     data = rng.normal(size=shape)
@@ -115,18 +144,21 @@ def test_the_light_level_is_the_median_of_each_annulus() -> None:
     level = light_level(data, ellipse, masked)
     radius, _ = ellipse.coordinates(shape)
     index = np.floor(radius).astype(int)
-    checked = 0
+    middles, medians = [], []
 
     for number in range(index.max() + 1):
         members = (index == number) & ~masked
 
         if np.any(members):
-            np.testing.assert_allclose(
-                level[index == number], np.median(data[members]), rtol=0, atol=1e-15
-            )
-            checked += 1
+            middles.append(number + 0.5)
+            medians.append(np.median(data[members]))
 
-    assert checked > 30
+    # The level is interpolated in radius between the medians placed at the
+    # middle of their annuli, no longer the median of the pixel's own annulus.
+    np.testing.assert_allclose(
+        level, np.interp(radius, middles, medians), rtol=0, atol=1e-15
+    )
+    assert len(middles) > 30
 
 
 def test_an_empty_annulus_takes_the_value_interpolated_from_its_neighbours() -> None:
@@ -140,9 +172,42 @@ def test_an_empty_annulus_takes_the_value_interpolated_from_its_neighbours() -> 
     level = light_level(data, ellipse, masked)
     four = np.median(data[index == 4])
     seven = np.median(data[index == 7])
+    between = (radius >= 4.5) & (radius <= 7.5)
 
-    np.testing.assert_allclose(level[index == 5], four + (seven - four) / 3.0)
-    np.testing.assert_allclose(level[index == 6], four + 2.0 * (seven - four) / 3.0)
+    # The level is interpolated at the radius of each pixel: the empty annuli
+    # are skipped, and their pixels read the line between the medians placed
+    # at the middles of annuli 4 and 7.
+    np.testing.assert_allclose(
+        level[between], four + (seven - four) * (radius[between] - 4.5) / 3.0
+    )
+    assert np.all(np.isin(index[between], (4, 5, 6, 7)))
+    assert np.any(index[between] == 5) and np.any(index[between] == 6)
+
+
+def test_the_light_level_is_exact_for_a_profile_linear_between_annulus_middles():
+    # Every pixel of annulus k holds a + b (k + 0.5), so the medians lie on
+    # the line a + b r at the middles of the annuli; annuli 5 and 6 are
+    # masked, and the line through their neighbours is the same line. The
+    # annuli from 40 on are masked too, so that the last median is that of
+    # annulus 39.
+    shape = (61, 71)
+    ellipse = Ellipse(x0=35.2, y0=29.9, q=0.7, theta=0.6)
+    radius, _ = ellipse.coordinates(shape)
+    index = np.floor(radius).astype(int)
+    a, b = 4.0, -0.15
+    data = a + b * (index + 0.5)
+    masked = (index == 5) | (index == 6) | (index >= 40)
+
+    level = light_level(data, ellipse, masked)
+    last = 39.5
+    between = (radius >= 0.5) & (radius <= last)
+
+    np.testing.assert_allclose(level[between], a + b * radius[between], atol=1e-12)
+    # Inside the middle of the first annulus and beyond that of the last, the
+    # nearest median holds.
+    np.testing.assert_allclose(level[radius < 0.5], a + b * 0.5, atol=1e-12)
+    np.testing.assert_allclose(level[radius > last], a + b * last, atol=1e-12)
+    assert np.any(radius < 0.5) and np.any(radius > last)
 
 
 def test_beyond_the_last_annulus_with_pixels_the_level_keeps_its_value() -> None:
@@ -176,6 +241,121 @@ def test_the_light_level_refuses_what_it_cannot_read(change, message) -> None:
             Ellipse(x0=4.0, y0=4.0, q=1.0, theta=0.0),
             arguments["masked"],
         )
+
+
+# --- The local excess -----------------------------------------------------------------
+
+
+def test_on_pure_noise_the_robust_scale_is_the_noise_within_its_scatter() -> None:
+    # White noise without sources, detected as the stage detects it. The
+    # robust scale of a bin of 200 pixels of the smoothed image scatters by
+    # 11-17 per cent about the scale of the noise, and the noise of the
+    # detection, a standard deviation clipped at 3 sigma until it converges,
+    # lies 1.5 per cent below it for Gaussian values (computed). Over more
+    # than 100 bins the mean ratio is known to about 2 per cent, the scatter
+    # of the bins is at most the largest stated, and no bin strays by more
+    # than four times that scatter.
+    image = np.random.default_rng(13).normal(0.0, 1.0, (301, 301))
+    detection = detect(image)
+    ellipse = Ellipse(x0=150.3, y0=149.8, q=0.8, theta=0.3)
+    masked = (detection.labels > 0) | detection.excluded
+    level = light_level(detection.smoothed, ellipse, masked)
+
+    local = local_excess(
+        detection.smoothed,
+        level,
+        masked,
+        ellipse,
+        noise=detection.noise,
+        n_sigma=3.0,
+        sky_radius=140.0,
+    )
+    ratio = local.scales / detection.noise
+
+    assert ratio.size > 100
+    assert np.all(local.pixels >= EXCESS_BIN_PIXELS)
+    assert abs(ratio.mean() - 1.0) < 0.05
+    assert ratio.std() < 0.17
+    assert np.all(np.abs(ratio - 1.0) < 4 * 0.17)
+
+
+def test_the_excess_is_that_of_the_detection_only_beyond_the_far_sky() -> None:
+    # The noise given is half the scale of the image, so that the robust
+    # scale sets the excess wherever it is used.
+    image = np.random.default_rng(14).normal(0.0, 1.0, (201, 201))
+    ellipse = Ellipse(x0=100.4, y0=99.7, q=0.75, theta=-0.4)
+    masked = np.zeros(image.shape, dtype=bool)
+    level = light_level(image, ellipse, masked)
+    radius, _ = ellipse.coordinates(image.shape)
+    beyond = radius >= 60.0
+    noise = 0.5
+
+    near = local_excess(
+        image, level, masked, ellipse, noise=noise, n_sigma=3.0, sky_radius=60.0
+    )
+    alone = local_excess(image, level, masked, ellipse, noise=noise, n_sigma=3.0)
+
+    def expected(local):
+        return 3.0 * np.maximum(noise, np.interp(radius, local.radii, local.scales))
+
+    assert np.all(near.values[beyond] == 3.0 * noise)
+    np.testing.assert_allclose(near.values[~beyond], expected(near)[~beyond])
+    assert near.radii.max() < 60.0
+    assert near.at_sky_radius == pytest.approx(
+        3.0 * max(noise, float(np.interp(60.0, near.radii, near.scales)))
+    )
+    # Without a far sky the robust scale holds at every radius: a direct call
+    # does not fall back to the excess of the detection.
+    assert alone.at_sky_radius is None and alone.sky_radius is None
+    np.testing.assert_allclose(alone.values, expected(alone))
+    assert np.all(alone.values[beyond] > 3.0 * noise)
+    assert alone.radii.max() > 60.0
+
+    record = json.loads(json.dumps(near.as_dict()))
+
+    assert record["beyond_the_sky_radius"] == 3.0 * noise
+    assert record["excess"] == pytest.approx(
+        [3.0 * max(noise, scale) for scale in near.scales]
+    )
+    assert record["bin_pixels"] == EXCESS_BIN_PIXELS
+    assert not near.values.flags.writeable
+
+
+def test_the_bins_of_the_scale_merge_annuli_until_each_holds_enough_pixels() -> None:
+    # One row of pixels about its first pixel: annulus k holds pixel k alone.
+    # The values alternate about 0 by a step c that grows from bin to bin, so
+    # that the robust scale of a bin is 1.4826 c. The 1100 pixels make four
+    # bins of 200 and a last one of 300: the last 100 annuli join the bin
+    # before.
+    width = 1100
+    ellipse = Ellipse(x0=0.0, y0=0.0, q=1.0, theta=0.0)
+    columns = np.arange(width)
+    steps = 0.1 * (np.minimum(columns // EXCESS_BIN_PIXELS, 4) + 1)
+    data = (steps * np.where(columns % 2 == 0, 1.0, -1.0))[np.newaxis, :]
+    zero = np.zeros((1, width))
+    masked = np.zeros((1, width), dtype=bool)
+
+    local = local_excess(data, zero, masked, ellipse, noise=0.01, n_sigma=3.0)
+
+    assert local.pixels.tolist() == [200, 200, 200, 200, 300]
+    np.testing.assert_allclose(local.radii, [99.5, 299.5, 499.5, 699.5, 949.5])
+    np.testing.assert_allclose(local.scales, MAD_TO_SIGMA * 0.1 * np.arange(1, 6))
+    np.testing.assert_allclose(
+        local.values[0], 3.0 * np.interp(columns, local.radii, local.scales)
+    )
+
+    # The masked pixels do not count: with every other pixel masked, the
+    # first bin spans 399 annuli, and the last 150 pixels join the second.
+    half = local_excess(
+        data, zero, (columns % 2 == 1)[np.newaxis, :], ellipse, noise=0.01, n_sigma=3.0
+    )
+    # With fewer pixels than a bin in all, one bin holds them all.
+    few = local_excess(
+        data[:, :150], zero[:, :150], masked[:, :150], ellipse, noise=0.01, n_sigma=3.0
+    )
+
+    assert half.pixels.tolist() == [200, 350]
+    assert few.pixels.tolist() == [150]
 
 
 # --- The test of a segment -----------------------------------------------------------
@@ -299,6 +479,63 @@ def test_invalid_inputs_are_rejected(change, message) -> None:
         )
 
 
+def test_the_excess_may_be_an_array_of_the_shape_of_the_image() -> None:
+    shape = (40, 40)
+    image = np.zeros(shape)
+    labels = np.zeros(shape, dtype=int)
+    segment = _square(shape, 20, 20, 3)
+    labels[segment] = 1
+    image[segment] = 2.0
+    columns = np.indices(shape)[1]
+    tested = np.array([1])
+    calls = {"level": np.zeros(shape), "n_pixels": 20}
+
+    flat = segments_above_level(image, labels, tested, excess=np.ones(shape), **calls)
+    scalar = segments_above_level(image, labels, tested, excess=1.0, **calls)
+    # Over the three left columns of the segment the excess exceeds the
+    # pixels, and 28 of its 49 pixels remain above it.
+    raised = np.where(columns < 20, 3.0, 1.0)
+    part = segments_above_level(image, labels, tested, excess=raised, **calls)
+    fewer = segments_above_level(
+        image, labels, tested, level=np.zeros(shape), excess=raised, n_pixels=30
+    )
+
+    assert flat[0].tolist() == scalar[0].tolist() == [True]
+    assert np.array_equal(flat[1], scalar[1])
+    assert part[0].tolist() == [True]
+    assert np.array_equal(part[1], segment & (columns >= 20))
+    assert np.count_nonzero(part[1]) == 28
+    assert fewer[0].tolist() == [False] and not np.any(fewer[1])
+
+
+@pytest.mark.parametrize(
+    "excess, message",
+    [
+        (np.ones((5, 5)), "shape"),
+        (np.where(np.eye(20, dtype=bool), 0.0, 1.0), "every pixel"),
+        (np.full((20, 20), np.nan), "every pixel"),
+        (np.ones((20, 20), dtype=bool), "numeric"),
+        (True, "finite and positive"),
+        ("1.0", "finite and positive"),
+        (-1.0, "finite and positive"),
+    ],
+)
+def test_an_excess_that_is_not_positive_and_finite_is_refused(excess, message):
+    shape = (20, 20)
+    labels = np.zeros(shape, dtype=int)
+    labels[_square(shape, 5, 5, 2)] = 1
+
+    with pytest.raises(ValueError, match=message):
+        segments_above_level(
+            np.zeros(shape),
+            labels,
+            np.array([1]),
+            level=np.zeros(shape),
+            excess=excess,
+            n_pixels=5,
+        )
+
+
 def test_the_test_agrees_with_the_rule_of_0_6(scene) -> None:
     detection = scene["detection"]
     labels = detection.labels
@@ -408,17 +645,24 @@ def test_the_second_pass_measures_what_it_states(scene) -> None:
     )
     body = target | np.isin(labels, first.released_siblings)
     ellipse = ellipse_of_segment(image, body, x0=CENTRE[0], y0=CENTRE[1])
-    level = light_level(
+    masked = np.isin(labels, first.kept) | detection.excluded
+    level = light_level(detection.smoothed, ellipse, masked)
+    # The excess is the local excess of the level of the pass, no longer the
+    # detection threshold.
+    excess = local_excess(
         detection.smoothed,
+        level,
+        masked,
         ellipse,
-        np.isin(labels, first.kept) | detection.excluded,
+        noise=detection.noise,
+        n_sigma=detection.settings["n_sigma"],
     )
     holds, footprint = segments_above_level(
         detection.smoothed,
         labels,
         others,
         level=level,
-        excess=detection.threshold,
+        excess=excess.values,
         n_pixels=20,
     )
 
@@ -429,11 +673,12 @@ def test_the_second_pass_measures_what_it_states(scene) -> None:
     assert second.ellipse == ellipse
     assert second.kept == tuple(int(number) for number in others[holds])
     assert np.array_equal(second.footprint, footprint)
+    assert second.excess_profile == excess.as_dict()
     assert second.changed == (second.released != first.released)
     assert not first.changed
 
 
-def test_a_lone_target_releases_nothing() -> None:
+def test_a_lone_target_releases_nothing_and_makes_no_pass() -> None:
     shape = (121, 121)
     image = _blob(shape, 60.2, 59.8, 50.0, 4.0)
     image = image + np.random.default_rng(2).normal(0.0, 1.0, shape)
@@ -441,9 +686,17 @@ def test_a_lone_target_releases_nothing() -> None:
     label = int(detection.labels[60, 60])
 
     release = release_segments(detection, label, image, x0=60.2, y0=59.8)
+    record = json.loads(json.dumps(release.as_dict()))
 
     assert release.kept == () and release.released == ()
     assert not np.any(release.footprint)
+    # A target without any other segment makes no pass, whatever passes asks.
+    assert release.passes == 0 and record["passes"] == 0
+    assert record["level"]["first_pass_leaves_out"].startswith(NO_PASS_MADE)
+    assert record["level"]["second_pass_leaves_out"] is None
+    assert not release.changed
+    assert release.target_sources is not None
+    assert record["target_sources"]["count"] == release.target_sources.count
 
 
 def test_the_release_refuses_a_wrong_label_or_number_of_passes(scene) -> None:
@@ -622,9 +875,11 @@ def test_beyond_the_sky_radius_the_level_is_the_plane_of_the_sky() -> None:
     expected = 0.5 + 0.01 * (columns - 30.2) - 0.02 * (rows - 29.9)
 
     np.testing.assert_allclose(level[beyond], expected[beyond])
-    # Inside the radius the medians read only the pixels inside it.
+    # Inside the radius the medians read only the pixels inside it; since the
+    # level is interpolated in radius, the last of them holds up to the radius,
+    # as it does when the pixels beyond are masked.
     np.testing.assert_array_equal(
-        level[~beyond], light_level(data, ellipse, masked)[~beyond]
+        level[~beyond], light_level(data, ellipse, masked | beyond)[~beyond]
     )
 
     with pytest.raises(ValueError, match="needs its plane and its radius"):
@@ -733,6 +988,7 @@ def _detection_with_parents(
     )
 
 
+# The record also holds the profile of the local excess and the target sources.
 RECORD_KEYS = {
     "target",
     "kept",
@@ -747,6 +1003,8 @@ RECORD_KEYS = {
     "excess",
     "n_pixels",
     "level",
+    "excess_profile",
+    "target_sources",
     "rule",
 }
 LEVEL_KEYS = {"first_pass_leaves_out", "beyond_the_last_complete_annulus", "sky_radius"}
@@ -842,15 +1100,28 @@ def test_the_level_mask_and_the_sky_plane_rebuild_the_kept_segments(
         sky=release.sky_plane,
         sky_radius=release.sky_radius,
     )
+    # The kept segments clear the local excess of that level, no longer the
+    # detection threshold, which the excess takes only beyond the far sky.
+    excess = local_excess(
+        detection.smoothed,
+        level,
+        release.level_mask,
+        release.ellipse,
+        noise=detection.noise,
+        n_sigma=detection.settings["n_sigma"],
+        sky_radius=release.sky_radius,
+    )
     holds, footprint = segments_above_level(
         detection.smoothed,
         labels,
         others,
         level=level,
-        excess=release.excess,
+        excess=excess.values,
         n_pixels=release.n_pixels,
     )
 
+    assert excess.as_dict() == release.excess_profile
+    assert release.excess == detection.threshold
     assert tuple(int(number) for number in others[holds]) == release.kept
     assert tuple(int(number) for number in others[~holds]) == release.released
     assert np.array_equal(footprint, release.footprint)
@@ -950,13 +1221,15 @@ def test_without_the_bright_sibling_in_its_level_the_second_pass_keeps_a_faint_s
     # Each compact source covers up to about a third of the short annuli it
     # crosses, the same annuli for both. The bright one, a sibling that the
     # first pass keeps, enters the medians of that pass and lifts the level
-    # about the faint one, which keeps 17 connected pixels above it and is
-    # released. The second pass keeps the first ellipse and leaves the kept
-    # segments out of its level: there the faint one keeps 25, and it is kept.
+    # about the faint one; it also enters the robust scale of the local
+    # excess, which rises with it (both rules changed these counts). The faint
+    # one keeps 4 connected pixels above them and is released. The second pass
+    # keeps the first ellipse and leaves the kept segments out of its level and
+    # of its scale: there the faint one keeps 25, and it is kept.
     scene = _kept_out_scene()
     detection, image = scene["detection"], scene["image"]
     labels = detection.labels
-    excess, n_pixels = detection.threshold, detection.settings["n_pixels"]
+    n_pixels = detection.settings["n_pixels"]
     x0, y0 = KEPT_OUT_CENTRE
     calls = {"x0": x0, "y0": y0, "level_masks": OTHER_DETECTIONS}
     one = release_segments(detection, 1, image, passes=1, **calls)
@@ -982,36 +1255,54 @@ def test_without_the_bright_sibling_in_its_level_the_second_pass_keeps_a_faint_s
 
     # The level of the second pass, computed here: the median of the smoothed
     # image over each annulus without the other detection, which the first
-    # pass left out, and the segments that the first pass kept.
+    # pass left out, and the segments that the first pass kept, placed at the
+    # middle of the annulus and interpolated in radius (the interpolated level
+    # replaced the median of the pixel's own annulus).
     left_out = np.isin(labels, (BRIGHT, OTHER))
     radius, _ = two.ellipse.coordinates(labels.shape)
     annulus = np.floor(radius).astype(int)
-    level = np.full(labels.shape, np.nan)
-
-    for number in np.unique(annulus[~left_out]):
-        members = annulus == number
-        level[members] = np.median(detection.smoothed[members & ~left_out])
-
-    read = np.isfinite(level)
+    held = np.unique(annulus[~left_out])
+    medians = [
+        np.median(detection.smoothed[(annulus == number) & ~left_out])
+        for number in held
+    ]
+    level = np.interp(radius, held + 0.5, medians)
+    excess = local_excess(
+        detection.smoothed,
+        level,
+        left_out,
+        two.ellipse,
+        noise=detection.noise,
+        n_sigma=detection.settings["n_sigma"],
+    ).values
     faint = labels == FAINT
     above = faint & (detection.smoothed - level > excess)
 
     assert np.array_equal(two.level_mask, left_out)
-    assert np.all(read[faint])
     np.testing.assert_array_equal(
-        light_level(detection.smoothed, two.ellipse, two.level_mask)[read],
-        level[read],
+        light_level(detection.smoothed, two.ellipse, two.level_mask), level
     )
-    assert np.count_nonzero(above) >= n_pixels
+    assert np.count_nonzero(above) == 25 >= n_pixels
     assert np.array_equal(two.footprint & faint, above)
 
     # The bright sibling lifts the level of the first pass about the faint
-    # source, above which too few of its pixels remain.
+    # source and the scale of its excess, above which too few of its pixels
+    # remain.
     lifted = light_level(detection.smoothed, one.ellipse, one.level_mask)
+    raised = local_excess(
+        detection.smoothed,
+        lifted,
+        one.level_mask,
+        one.ellipse,
+        noise=detection.noise,
+        n_sigma=detection.settings["n_sigma"],
+    ).values
 
     assert np.all(lifted[faint] >= level[faint])
     assert np.any(lifted[faint] > level[faint])
-    assert np.count_nonzero(faint & (detection.smoothed - lifted > excess)) < n_pixels
+    assert np.all(raised[faint] >= excess[faint])
+    assert np.count_nonzero(faint & (detection.smoothed - lifted > raised)) == 4
+    assert 4 < n_pixels
     assert not np.any(one.footprint & faint)
 
 
@@ -1190,9 +1481,16 @@ def test_a_lone_target_with_the_first_ellipse_kept_makes_no_pass() -> None:
 
     assert release.kept == () and release.released == ()
     assert release.first_ellipse is release.ellipse
-    assert release.level_mask is None and release.sky_plane is None
-    assert release.kept_first_ellipse is True
-    assert record["level"]["second_pass_leaves_out"] == FIRST_PASS_MASKS_AND_KEPT
+    # A target without any other segment makes no pass: it records 0 passes,
+    # no second pass, and the excluded pixels as the mask of the level of its
+    # target sources.
+    assert release.passes == 0
+    assert np.array_equal(release.level_mask, detection.excluded)
+    assert not release.level_mask.flags.writeable
+    assert release.sky_plane is None and release.sky_radius is None
+    assert release.kept_first_ellipse is False and release.second_level is None
+    assert record["level"]["first_pass_leaves_out"].startswith(NO_PASS_MADE)
+    assert record["level"]["second_pass_leaves_out"] is None
     assert json.loads(json.dumps(record)) == record
 
 
@@ -1251,3 +1549,534 @@ def test_the_first_ellipse_kept_off_changes_nothing(scene, options) -> None:
     assert np.array_equal(explicit.footprint, plain.footprint)
     assert np.array_equal(explicit.level_mask, plain.level_mask)
     assert explicit.as_dict() == plain.as_dict()
+
+
+# --- The target sources ---------------------------------------------------------------
+
+FWHM_PER_SIGMA = 2.0 * math.sqrt(2.0 * math.log(2.0))
+PSF_FWHM = 2.5
+PSF_SIGMA = PSF_FWHM / FWHM_PER_SIGMA
+GAIN = 100.0
+SMOOTHED_SKY = 1.0 / (4.0 * math.sqrt(math.pi))
+"""The scale of white noise of unit scale smoothed by the kernel of the
+detection, 1 / (2 sqrt(pi) SMOOTHING_SIGMA)."""
+
+BODY_SIDE = 601
+BODY_CENTRE = (300.0, 300.0)
+
+
+def _peak_for_snr(snr):
+    """Return the value of a pixel of S/N ``snr`` for the variance 1 + m / GAIN."""
+    k = snr**2 / GAIN
+
+    return 0.5 * (k + math.sqrt(k**2 + 4.0 * snr**2))
+
+
+def _sersic(shape, x0, y0, n, r_e, q, theta, over=3):
+    """Return a Sérsic profile of unit flux, averaged over 3 x 3 points a pixel."""
+    rows, columns = np.indices((shape[0] * over, shape[1] * over), dtype=float)
+    x = (columns + 0.5) / over - 0.5 - x0
+    y = (rows + 0.5) / over - 0.5 - y0
+    along = x * math.cos(theta) + y * math.sin(theta)
+    across = (-x * math.sin(theta) + y * math.cos(theta)) / q
+    b = gammaincinv(2.0 * n, 0.5)
+    light = np.exp(-b * ((np.hypot(along, across) / r_e) ** (1.0 / n) - 1.0))
+    light = light.reshape(shape[0], over, shape[1], over).mean(axis=(1, 3))
+
+    return light / light.sum()
+
+
+def _body(kind, shape=(BODY_SIDE, BODY_SIDE)):
+    """Return a synthetic body about BODY_CENTRE, convolved with the PSF.
+
+    The n = 4 body has R_e = 40 px, q = 0.8 and a position angle of 0.3 rad;
+    the S0 a bulge of n = 4, R_e = 8 px and q = 0.9 and a disc of n = 1,
+    R_e = 45 px and q = 0.3, B/T = 0.4, both at 0.5 rad. The PSF is a Gaussian
+    of FWHM 2.5 px; the peak pixel has an S/N of 500 with a sky scale of 1 and
+    a gain of 100.
+    """
+    x0, y0 = BODY_CENTRE
+
+    if kind == "n4":
+        light = _sersic(shape, x0, y0, 4.0, 40.0, 0.8, 0.3)
+    else:
+        light = 0.4 * _sersic(shape, x0, y0, 4.0, 8.0, 0.9, 0.5) + 0.6 * _sersic(
+            shape, x0, y0, 1.0, 45.0, 0.3, 0.5
+        )
+
+    model = ndimage.gaussian_filter(light, PSF_SIGMA)
+
+    return model * (_peak_for_snr(500.0) / model.max())
+
+
+def _scaled_to_snr(source, model, x, y, snr):
+    """Return a source scaled to a peak S/N in the smoothed image at (x, y): its
+    smoothed peak over the local smoothed noise of the body."""
+    row, column = int(round(y)), int(round(x))
+    local = SMOOTHED_SKY * math.sqrt(
+        1.0 + ndimage.gaussian_filter(model, SMOOTHING_SIGMA)[row, column] / GAIN
+    )
+
+    smoothed = ndimage.gaussian_filter(source, SMOOTHING_SIGMA)
+
+    return source * snr * local / smoothed[row, column]
+
+
+def _point(shape, x, y):
+    """Return a point source of unit peak convolved with the PSF."""
+    rows, columns = np.indices(shape, dtype=float)
+
+    return np.exp(-((columns - x) ** 2 + (rows - y) ** 2) / (2.0 * PSF_SIGMA**2))
+
+
+def _at(distance, angle):
+    """Return the position at a distance and an angle from BODY_CENTRE."""
+    return (
+        BODY_CENTRE[0] + distance * math.cos(angle),
+        BODY_CENTRE[1] + distance * math.sin(angle),
+    )
+
+
+def _stage_release(image, *, contrast=0.001, seed):
+    """Return the detection and the release of a noisy image, as the stage
+    makes them: the level of the first pass without the other detections, the
+    second pass with the first ellipse kept, the far sky of the cutout stage
+    and the FWHM of the PSF from the header."""
+    shape = image.shape
+    noisy = image + np.sqrt(1.0 + image / GAIN) * np.random.default_rng(
+        seed
+    ).standard_normal(shape)
+    detection = detect(noisy, contrast=contrast)
+    target_label = select_target_segment(
+        detection.labels,
+        BODY_CENTRE,
+        parents=detection.parents,
+        flux=detection.smoothed,
+    ).label
+    masked = grown(detection.labels > 0, 20.0) | detection.excluded
+
+    def far_sky(ellipse):
+        return reference_sky(
+            noisy,
+            masked,
+            ellipse,
+            radius=complete_radius(shape, ellipse),
+            half_share=SECTOR_HALF_SHARE,
+        )
+
+    release = release_segments(
+        detection,
+        target_label,
+        noisy,
+        x0=BODY_CENTRE[0],
+        y0=BODY_CENTRE[1],
+        passes=2,
+        level_masks=OTHER_DETECTIONS,
+        far_sky=far_sky,
+        keep_first_ellipse=True,
+        psf_fwhm=PSF_FWHM,
+    )
+
+    return detection, target_label, release
+
+
+def _group_at(target_sources, position):
+    """Return the group whose largest excess lies within 3 px of a position."""
+    near = [
+        group
+        for group in target_sources.groups
+        if math.hypot(group["x"] - position[0], group["y"] - position[1]) <= 3.0
+    ]
+
+    assert len(near) == 1, near
+
+    return near[0]
+
+
+def _point_areas(target_sources, group):
+    """Return the area of a group in areas of a point source of its peak."""
+    sigma = target_sources.w_d / FWHM_PER_SIGMA
+
+    return group["area"] / (
+        2.0 * math.pi * sigma**2 * math.log(group["peak_over_excess"])
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"level_masks": OTHER_DETECTIONS, "keep_first_ellipse": True, "sky": True}],
+)
+def test_without_target_sources_the_release_is_the_same(scene, options) -> None:
+    detection = scene["detection"]
+    shape = detection.labels.shape
+    calls = {"x0": CENTRE[0], "y0": CENTRE[1], **options}
+
+    if calls.pop("sky", False):
+        calls["far_sky"] = _far_sky(
+            lambda ellipse: complete_radius(shape, ellipse), (0.05, 2e-4, -1e-4)
+        )
+
+    on = release_segments(detection, scene["label"], scene["image"], **calls)
+    off = release_segments(
+        detection, scene["label"], scene["image"], target_sources=False, **calls
+    )
+
+    for name in (
+        "kept",
+        "released",
+        "first_released",
+        "first_kept",
+        "ellipse",
+        "sky_radius",
+        "sky_plane",
+        "excess",
+        "excess_profile",
+    ):
+        assert getattr(off, name) == getattr(on, name), name
+
+    assert np.array_equal(off.footprint, on.footprint)
+    assert np.array_equal(off.level_mask, on.level_mask)
+    assert off.target_sources is None
+    assert isinstance(on.target_sources, TargetSources)
+
+    record_on, record_off = on.as_dict(), off.as_dict()
+
+    assert record_off.pop("target_sources") is None
+    assert record_on.pop("target_sources") == on.target_sources.as_dict()
+    assert record_on == record_off
+
+
+def _point_detection(hole=False):
+    """Return a noise-free point source at the pixel centre (32, 32) of a
+    65 x 65 image, convolved with a Gaussian PSF of FWHM 2.5 px sampled at
+    the pixel centres and smoothed as the detection smooths, and a detection
+    built from its parts whose only segment, the target, is where the smoothed
+    image exceeds 0.1 per cent of its peak; with ``hole``, less the 3 x 3
+    pixels about the centre."""
+    smoothed = ndimage.gaussian_filter(_point((65, 65), 32.0, 32.0), SMOOTHING_SIGMA)
+    labels = (smoothed > 1e-3 * smoothed.max()).astype(np.int32)
+
+    if hole:
+        labels[31:34, 31:34] = 0
+
+    return _detection_of(smoothed, labels, threshold=3e-3), smoothed
+
+
+def test_the_widths_of_a_point_source_set_the_inner_radius() -> None:
+    detection, smoothed = _point_detection()
+    width = math.hypot(PSF_FWHM, FWHM_PER_SIGMA * SMOOTHING_SIGMA)
+    calls = {"x0": 32.0, "y0": 32.0}
+
+    header = release_segments(
+        detection, 1, smoothed, psf_fwhm=PSF_FWHM, **calls
+    ).target_sources
+    image = release_segments(detection, 1, smoothed, **calls).target_sources
+
+    assert width == pytest.approx(5.33, abs=0.005)
+    # The half-maximum width of the smoothed peak is a point source's width
+    # within 5 per cent.
+    assert abs(header.w_image / width - 1.0) <= 0.05
+    assert image.w_image == header.w_image
+    assert header.w_header == pytest.approx(width, rel=1e-12)
+    assert header.r_in == pytest.approx(3.0 * max(width, header.w_image), rel=1e-12)
+    assert header.r_in_source == (
+        WIDTH_FROM_HEADER if width >= header.w_image else WIDTH_FROM_IMAGE
+    )
+    assert (header.w_d, header.w_d_source) == (header.w_header, WIDTH_FROM_HEADER)
+    # Without a usable FWHM the image sets r_in, and the smoothing alone the
+    # width of a compact group.
+    assert image.w_header is None
+    assert image.r_in == pytest.approx(3.0 * image.w_image, rel=1e-12)
+    assert image.r_in_source == WIDTH_FROM_IMAGE
+    assert image.w_d == pytest.approx(FWHM_PER_SIGMA * SMOOTHING_SIGMA, rel=1e-12)
+    assert image.w_d == pytest.approx(4.71, abs=0.005)
+    assert image.w_d_source == WIDTH_FROM_SMOOTHING
+    assert R_IN_WIDTHS == 3.0
+
+
+def test_off_the_target_segment_the_width_is_read_at_its_nearest_pixel() -> None:
+    # The target position lies in a hole of the target segment; its nearest
+    # pixels lie 2 px away, and the first of them by row is (32, 30).
+    detection, smoothed = _point_detection(hole=True)
+    whole, _ = _point_detection()
+
+    found = release_segments(detection, 1, smoothed, x0=32.0, y0=32.0).target_sources
+    centred = release_segments(whole, 1, smoothed, x0=32.0, y0=32.0).target_sources
+    half = smoothed > 0.5 * smoothed[30, 32]
+    regions, _ = ndimage.label(half, structure=np.ones((3, 3), dtype=bool))
+    area = np.count_nonzero(regions == regions[30, 32])
+
+    assert found.w_image == pytest.approx(2.0 * math.sqrt(area / math.pi), rel=1e-12)
+    # Half the value at a pixel below the peak takes a wider region.
+    assert found.w_image > centred.w_image
+
+
+N4_SEED = 31
+"""The seed of the noise of the n = 4 body with sources."""
+
+
+@pytest.fixture(scope="module")
+def n4_sources():
+    """The n = 4 body with three sources, each at a peak S/N of 20 in the
+    smoothed image: a point source and an exponential of R_e = 3 px, 70 px
+    from the centre, and a point source 15 px from it, inside r_in. Each holds
+    less than 0.1 per cent of the flux of the body, the deblending contrast of
+    the stage; the deblending weighs the light of the whole basin about a
+    peak, not that of the source alone, so the test checks that each stays in
+    the target segment."""
+    model = _body("n4")
+    shape = model.shape
+    positions = {"point": _at(70.0, 1.0), "exponential": _at(70.0, 3.0)}
+    positions["inside"] = _at(15.0, 2.0)
+    exponential = ndimage.gaussian_filter(
+        _sersic(shape, *positions["exponential"], 1.0, 3.0, 1.0, 0.0), PSF_SIGMA
+    )
+    sources = {
+        "point": _point(shape, *positions["point"]),
+        "exponential": exponential,
+        "inside": _point(shape, *positions["inside"]),
+    }
+    image = model.copy()
+
+    for name, source in sources.items():
+        added = _scaled_to_snr(source, model, *positions[name], 20.0)
+        assert added.sum() < 1e-3 * model.sum()
+        image = image + added
+
+    detection, label, release = _stage_release(image, seed=N4_SEED)
+
+    return {
+        "model": model,
+        "image": image,
+        "detection": detection,
+        "label": label,
+        "release": release,
+        "positions": positions,
+    }
+
+
+def test_a_point_source_and_a_small_exponential_on_the_body_are_target_sources(
+    n4_sources,
+) -> None:
+    found = n4_sources["release"].target_sources
+    detection = n4_sources["detection"]
+    rows, columns = np.indices(detection.labels.shape)
+    distance = np.hypot(columns - BODY_CENTRE[0], rows - BODY_CENTRE[1])
+
+    for name in ("point", "exponential", "inside"):
+        x, y = n4_sources["positions"][name]
+
+        assert detection.labels[int(round(y)), int(round(x))] == n4_sources["label"]
+
+    for name in ("point", "exponential"):
+        group = _group_at(found, n4_sources["positions"][name])
+
+        assert group["taken"] and group["reason"] is None, group
+        assert group["radius"] >= found.r_in
+
+    # A group whose largest excess lies inside r_in is recorded, not taken.
+    inside = _group_at(found, n4_sources["positions"]["inside"])
+
+    assert not inside["taken"] and inside["reason"] == INSIDE_R_IN
+    assert inside["radius"] < found.r_in
+    assert not np.any(found.pixels & (distance < found.r_in))
+    assert found.count == sum(group["taken"] for group in found.groups)
+    assert found.w_d_source == WIDTH_FROM_HEADER
+
+
+def test_the_disc_structure_of_an_s0_is_recorded_and_not_taken() -> None:
+    # The level of one ellipse leaves the light of the thin disc of the S0
+    # along its major axis: groups of five or more areas of a point source of
+    # their peak, which barely clear the excess.
+    _, _, release = _stage_release(_body("S0"), seed=41)
+    found = release.target_sources
+    structure = [
+        group
+        for group in found.groups
+        if _point_areas(found, group) >= 5.0 and group["peak_over_excess"] < 3.0
+    ]
+
+    assert structure
+    assert not any(group["taken"] for group in structure)
+
+
+def test_a_bright_star_is_a_target_source_whatever_its_area() -> None:
+    # A star at a peak S/N of 12 with four spikes of 18 px whose ridge, 10 px
+    # from its core, is at an S/N of 5. Its group exceeds four areas of a
+    # point source of its peak, so it is not compact, but its peak exceeds
+    # three times the local excess. The deblending is off (a contrast of 1),
+    # so that the star stays in the target segment: with the contrast of the
+    # stage, the light of its basin splits it off into a segment of its own.
+    model = _body("n4")
+    shape = model.shape
+    x, y = _at(110.0, 5.0)
+    row, column = int(round(y)), int(round(x))
+    spikes = np.zeros(shape)
+    spikes[row, column - 18 : column + 19] = 1.0
+    spikes[row - 18 : row + 19, column] = 1.0
+    spikes = ndimage.gaussian_filter(spikes, PSF_SIGMA)
+    local = SMOOTHED_SKY * math.sqrt(
+        1.0 + ndimage.gaussian_filter(model, SMOOTHING_SIGMA)[row, column] / GAIN
+    )
+    spikes *= 5.0 * local / ndimage.gaussian_filter(spikes, SMOOTHING_SIGMA)[
+        row, column + 10
+    ]
+    star = _scaled_to_snr(_point(shape, x, y), model, x, y, 12.0) + spikes
+
+    detection, label, release = _stage_release(model + star, contrast=1.0, seed=51)
+    found = release.target_sources
+    group = _group_at(found, (x, y))
+
+    assert detection.labels[row, column] == label
+    assert group["peak_over_excess"] >= BRIGHT_EXCESS_FACTOR == 3.0
+    assert _point_areas(found, group) > COMPACT_AREA_FACTOR == 4.0
+    assert group["taken"] and group["reason"] is None
+
+
+def test_a_group_rising_inward_at_the_edge_of_the_inner_radius_is_not_taken() -> None:
+    # A ridge of light rises inward across r_in, set by a header FWHM of 4 px;
+    # inside r_in it lies in another segment, a piece split off by the
+    # deblending. The group of the target segment ends at r_in, and its
+    # largest excess there is not a local maximum: it continues the light
+    # inside r_in.
+    shape = (201, 201)
+    x0 = y0 = 100.0
+    rows, columns = np.indices(shape, dtype=float)
+    distance = np.hypot(columns - x0, rows - y0)
+    r_in = 3.0 * math.hypot(4.0, FWHM_PER_SIGMA * SMOOTHING_SIGMA)
+    ridge = 3.0 * np.exp(
+        -0.5 * (((columns - x0 - 13.0) / 6.0) ** 2 + ((rows - y0) / 2.0) ** 2)
+    )
+    smoothed = (
+        100.0 * np.exp(-0.5 * (distance / 2.0) ** 2)
+        + 5.0 * np.exp(-distance / 15.0)
+        + ridge
+    )
+    labels = np.where(distance <= 60.0, 1, 0).astype(np.int32)
+    labels[(distance < r_in) & (columns >= x0 + 6.0) & (np.abs(rows - y0) <= 5.0)] = 2
+    detection = _detection_of(smoothed, labels, threshold=0.15)
+
+    found = release_segments(
+        detection, 1, smoothed, x0=x0, y0=y0, psf_fwhm=4.0
+    ).target_sources
+    edge = [group for group in found.groups if group["x"] > x0 + 15.0]
+
+    assert found.r_in == pytest.approx(r_in, rel=1e-12)
+    assert len(edge) == 1
+    assert edge[0]["radius"] >= r_in and edge[0]["radius"] < r_in + 1.5
+    assert not edge[0]["taken"] and edge[0]["reason"] == NOT_A_LOCAL_MAXIMUM
+
+
+def test_a_faint_broad_group_beyond_the_inner_radius_is_not_taken() -> None:
+    # A broad faint patch, a Gaussian of 6 px whose peak is about twice the
+    # excess, 40 px from the centre of a noise-free galaxy with a neighbour
+    # far from both: its group lies beyond r_in and peaks at a local maximum,
+    # but it holds more than four areas of a point source of its peak, and
+    # its peak is below three times the excess, so it is neither compact nor
+    # bright, as the light of a disc that the level of one ellipse leaves.
+    shape = (201, 201)
+    x0 = y0 = 100.0
+    rows, columns = np.indices(shape, dtype=float)
+    distance = np.hypot(columns - x0, rows - y0)
+    neighbour = np.hypot(columns - 180.0, rows - 180.0)
+    patch = 0.3 * np.exp(-0.5 * np.hypot(columns - x0 - 40.0, rows - y0) ** 2 / 6.0**2)
+    smoothed = (
+        100.0 * np.exp(-0.5 * (distance / 2.0) ** 2)
+        + 5.0 * np.exp(-distance / 15.0)
+        + 2.0 * np.exp(-0.5 * (neighbour / 2.0) ** 2)
+        + patch
+    )
+    labels = np.where(distance <= 90.0, 1, 0).astype(np.int32)
+    labels[neighbour <= 6.0] = 2
+    detection = _detection_of(smoothed, labels, threshold=0.15)
+
+    release = release_segments(detection, 1, smoothed, x0=x0, y0=y0)
+    found = release.target_sources
+    group = _group_at(found, (x0 + 40.0, y0))
+
+    assert release.passes == 2 and release.kept == (2,)
+    assert group["radius"] >= found.r_in
+    assert group["peak_over_excess"] < BRIGHT_EXCESS_FACTOR
+    assert _point_areas(found, group) > COMPACT_AREA_FACTOR
+    assert not group["taken"] and group["reason"] == NOT_COMPACT_NOR_BRIGHT
+    assert found.count == 0 and not np.any(found.pixels)
+
+
+def test_the_mask_of_a_target_source_beyond_the_inner_radius_stops_at_it(
+    n4_sources,
+) -> None:
+    # A point source at a peak S/N of 40, 2 px beyond r_in, on the n = 4 body
+    # with the noise of the body with sources; its group reaches inside
+    # r_in, and so would its growth of 20 px.
+    model = n4_sources["model"]
+    r_in = n4_sources["release"].target_sources.r_in
+    x, y = _at(r_in + 2.0, 0.7)
+    image = model + _scaled_to_snr(_point(model.shape, x, y), model, x, y, 40.0)
+
+    _, _, release = _stage_release(image, seed=N4_SEED)
+    found = release.target_sources
+    group = _group_at(found, (x, y))
+    rows, columns = np.indices(model.shape)
+    inside = np.hypot(columns - BODY_CENTRE[0], rows - BODY_CENTRE[1]) < r_in
+    mask = found.mask(20.0)
+
+    assert found.r_in == r_in
+    assert group["taken"]
+    assert np.any(grown(found.pixels, 20.0) & inside)
+    assert not np.any(mask & inside)
+    assert not np.any(found.pixels & inside)
+    assert np.all(mask[found.pixels])
+    assert np.count_nonzero(mask) > np.count_nonzero(found.pixels)
+    assert not found.pixels.flags.writeable
+
+    with pytest.raises(ValueError, match="growth"):
+        found.mask(-1.0)
+
+
+def test_a_lone_target_still_gets_its_target_sources() -> None:
+    # A noise-free galaxy alone in its image, with a compact source 30 px from
+    # its centre at ten times the excess of the detection: no pass is made,
+    # and the source is found with the level of the target's own ellipse.
+    shape = (151, 151)
+    x0, y0 = 75.0, 75.0
+    rows, columns = np.indices(shape, dtype=float)
+    distance = np.hypot(columns - x0, rows - y0)
+    source = 1.5 * np.exp(-0.5 * np.hypot(columns - x0 - 30.0, rows - y0) ** 2 / 2.6**2)
+    smoothed = 100.0 * np.exp(-0.5 * (distance / 2.0) ** 2)
+    smoothed = smoothed + 5.0 * np.exp(-distance / 15.0) + source
+    labels = np.where(distance <= 70.0, 1, 0).astype(np.int32)
+    detection = _detection_of(smoothed, labels, threshold=0.15)
+
+    release = release_segments(detection, 1, smoothed, x0=x0, y0=y0)
+    record = json.loads(json.dumps(release.as_dict()))
+    group = _group_at(release.target_sources, (x0 + 30.0, y0))
+
+    assert release.passes == 0
+    assert record["level"]["first_pass_leaves_out"].startswith(NO_PASS_MADE)
+    assert group["taken"] and release.target_sources.count == 1
+    assert record["target_sources"]["count"] == 1
+    assert record["excess_profile"] == release.excess_profile
+    assert np.array_equal(release.level_mask, detection.excluded)
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"target_sources": 1}, "target_sources must be True or False"),
+        ({"psf_fwhm": 0.0}, "psf_fwhm must be None or a finite positive"),
+        ({"psf_fwhm": math.inf}, "psf_fwhm must be None or a finite positive"),
+        ({"psf_fwhm": True}, "psf_fwhm must be None or a finite positive"),
+    ],
+)
+def test_the_release_refuses_target_source_settings_that_are_not_valid(
+    scene, options, message
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        release_segments(
+            scene["detection"],
+            scene["label"],
+            scene["image"],
+            x0=CENTRE[0],
+            y0=CENTRE[1],
+            **options,
+        )

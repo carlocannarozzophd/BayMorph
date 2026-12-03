@@ -8,7 +8,13 @@ of the sky scale ``s``. This module measures that light and that radius:
 - an annulus counts only when it is complete: at least
   :data:`COMPLETE_FRACTION` of its pixels on an unbounded grid lie in the
   image and hold data, so the cut corners of an image and the areas without
-  data of a mosaic never enter the profile;
+  data of a mosaic never enter the profile. An area without data that the
+  data enclose, one whose pixels, connected along their edges, touch no
+  border of the array, such as the zeroed core of a saturated star, counts
+  as masked instead of outside the image, as long as it takes at most
+  :data:`ENCLOSED_NO_DATA_SHARE` of the annulus; beyond that share the
+  annulus is incomplete. An area that touches the border, such as a chip gap
+  that crosses the galaxy, stays outside the image;
 - the reference sky is a plane fitted with sigma clipping to the pixels far
   from the galaxy, beyond a radius, with every source masked; its level
   carries an error from the scatter among angular sectors, which holds the
@@ -41,13 +47,22 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import distance_transform_edt, label
 
 from baymorph.stats.robust import truncated_gaussian_sigma
 
 COMPLETE_FRACTION = 0.98
 """Smallest fraction of the pixels of an annulus on an unbounded grid that
 must lie in the image for the annulus to count."""
+
+ENCLOSED_NO_DATA_SHARE = 0.25
+"""Largest share of the pixels of an annulus on an unbounded grid that areas
+without data enclosed by data may take for the annulus to count: up to it
+they count as masked, beyond it the annulus is incomplete. A zeroed core of a
+saturated star stays well inside it: for an axis ratio of 0.85, a compact
+core of 270 pixels whose centre lies 50 to 300 pixels from the centre along
+an axis takes at most 7 % to 1 % of the annuli it crosses, and one of 1168
+pixels 16 % to 2 % (computed on the annuli of :func:`annulus_edges`)."""
 
 LINEAR_BINS_UNTIL = 50
 """Radius, in pixels, up to which the annuli are 1 pixel wide."""
@@ -310,13 +325,22 @@ class Profile:
         The pixels of each annulus in the image that hold data, and on an
         unbounded grid.
     complete : ndarray of bool
-        The annuli that count: complete, and inside every incomplete one.
+        The annuli that count: complete, and inside every incomplete one. An
+        annulus is complete when its pixels that hold data and its pixels
+        without data in enclosed areas (``enclosed``) make at least
+        :data:`COMPLETE_FRACTION` of its unbounded count, and the enclosed
+        ones at most :data:`ENCLOSED_NO_DATA_SHARE` of it.
     scatter : ndarray or None, default=None
         The standard deviation (``ddof=0``) of the pixels each mean uses,
         after the masks and the clipping, in the units of the image; NaN where
         no pixel is used. None when the profile was built without it.
     sector_pixels : int, default=MINIMUM_SECTOR_PIXELS
         The smallest number of pixels of a sector that entered the errors.
+    enclosed : ndarray of int or None, default=None
+        The pixels of each annulus without data in areas that the data
+        enclose (:func:`enclosed_no_data`), which the completeness counts as
+        masked; they are not among ``in_image``. None when the profile was
+        built without it.
     """
 
     inner: NDArray[np.float64] = field(repr=False)
@@ -329,6 +353,7 @@ class Profile:
     complete: NDArray[np.bool_] = field(repr=False)
     scatter: NDArray[np.float64] | None = field(default=None, repr=False)
     sector_pixels: int = MINIMUM_SECTOR_PIXELS
+    enclosed: NDArray[np.int64] | None = field(default=None, repr=False)
 
     @property
     def complete_radius(self) -> float:
@@ -362,10 +387,13 @@ def elliptical_profile(
         The reference plane ``(level, gradient_x, gradient_y)`` about the
         centre of the ellipse, subtracted from every pixel.
     no_data : array-like of bool, optional
-        Pixels without data. They are left out of the means, and they count
-        as outside the image when the completeness of an annulus is
-        measured, so an annulus that crosses an area without data stops the
-        profile as an edge of the image does.
+        Pixels without data. They are left out of the means. When the
+        completeness of an annulus is measured, an area without data that
+        touches a border of the array counts as outside the image, so an
+        annulus that crosses it stops the profile as an edge of the image
+        does; an area that the data enclose (:func:`enclosed_no_data`) counts
+        as masked, up to :data:`ENCLOSED_NO_DATA_SHARE` of the annulus,
+        beyond which the annulus is incomplete.
     sector_pixels : int, default=MINIMUM_SECTOR_PIXELS
         The smallest number of pixels of a sector that enters the error of an
         annulus. The calibrated rule of :func:`fit_errors` is used with
@@ -406,7 +434,7 @@ def elliptical_profile(
         raise ValueError("A profile reads only finite pixels.")
 
     radius, angle = ellipse.coordinates(data.shape)
-    edges, index, in_image, unbounded, complete = _completeness(
+    edges, index, in_image, enclosed, unbounded, complete = _completeness(
         ellipse, radius, missing
     )
     count = edges.size - 1
@@ -452,6 +480,7 @@ def elliptical_profile(
         complete=complete,
         scatter=scatter,
         sector_pixels=int(sector_pixels),
+        enclosed=enclosed.astype(np.int64),
     )
 
 
@@ -467,7 +496,10 @@ def complete_radius(
     ellipse : Ellipse
         The annuli.
     no_data : array-like of bool, optional
-        Pixels without data, which count as outside the array.
+        Pixels without data. An area of them that touches a border of the
+        array counts as outside the array; an area that the data enclose
+        counts as masked, up to :data:`ENCLOSED_NO_DATA_SHARE` of an annulus,
+        as in :func:`elliptical_profile`.
 
     Returns
     -------
@@ -475,7 +507,7 @@ def complete_radius(
         The radius within which every annulus is complete; 0 when none is.
     """
     radius, _ = ellipse.coordinates(shape)
-    edges, _, _, _, complete = _completeness(
+    edges, _, _, _, _, complete = _completeness(
         ellipse, radius, _no_data(no_data, tuple(shape))
     )
     counted = np.flatnonzero(complete)
@@ -499,29 +531,96 @@ def _no_data(value: ArrayLike | None, shape: tuple[int, int]) -> NDArray[np.bool
     return missing
 
 
+def enclosed_no_data(no_data: ArrayLike) -> NDArray[np.bool_]:
+    """Return the pixels without data of the areas that the data enclose.
+
+    An area without data is a component of the pixels without data connected
+    along their edges. It is enclosed when none of its pixels lies on a
+    border of the array: the zeroed core of a saturated star inside the
+    image, not a chip gap or the unexposed edge of a mosaic that reaches the
+    border. The completeness of the annuli counts the enclosed pixels as
+    masked, up to :data:`ENCLOSED_NO_DATA_SHARE` of an annulus, and the other
+    pixels without data as outside the image. In the cutout stage the array
+    is the working region.
+
+    Parameters
+    ----------
+    no_data : array-like of bool
+        The pixels without data of a two-dimensional array.
+
+    Returns
+    -------
+    ndarray of bool
+        The pixels without data whose area touches no border of the array.
+
+    Raises
+    ------
+    ValueError
+        If ``no_data`` is not two-dimensional.
+    """
+    missing = np.asarray(no_data, dtype=bool)
+
+    if missing.ndim != 2:
+        raise ValueError(
+            "The pixels without data form a two-dimensional array; got "
+            f"{missing.ndim} dimensions."
+        )
+
+    if not np.any(missing):
+        return np.zeros(missing.shape, dtype=bool)
+
+    # The default structure of scipy.ndimage.label in two dimensions connects
+    # a pixel to its four edge neighbours.
+    areas, count = label(missing)
+    touching = np.zeros(count + 1, dtype=bool)
+
+    for border in (areas[0, :], areas[-1, :], areas[:, 0], areas[:, -1]):
+        touching[border] = True
+
+    # Label 0 is the pixels that hold data.
+    touching[0] = True
+
+    return ~touching[areas]
+
+
 def _completeness(
     ellipse: Ellipse, radius: NDArray[np.float64], no_data: NDArray[np.bool_]
 ) -> tuple:
     """Return the annuli of an array and which of them are complete.
 
     Returns the edges, the annulus of every pixel, the pixels of each annulus
-    in the array that hold data and on an unbounded grid, and the annuli that
-    count: complete, and inside every incomplete one.
+    in the array that hold data, its pixels without data in enclosed areas
+    (:func:`enclosed_no_data`), its pixels on an unbounded grid, and the
+    annuli that count: complete, and inside every incomplete one. An annulus
+    is complete when its pixels that hold data and its enclosed pixels make
+    at least :data:`COMPLETE_FRACTION` of its unbounded count, and its
+    enclosed pixels at most :data:`ENCLOSED_NO_DATA_SHARE` of it; the other
+    pixels without data count as outside the array. An annulus that holds no
+    pixel centre even on the unbounded grid, as the innermost annuli of a
+    flat ellipse can, is neither complete nor incomplete: it does not count
+    and does not end the annuli that count.
     """
     reach = min(1.1 * ellipse.inscribed_radius(radius.shape) + 2.0, float(radius.max()))
     edges = annulus_edges(max(reach, 1.0))
     count = edges.size - 1
     index = np.searchsorted(edges, radius, side="right") - 1
-    held = index[(index < count) & ~no_data]
+    within = index < count
+    held = index[within & ~no_data]
     in_image = np.bincount(held, minlength=count)[:count]
+    surrounded = within & enclosed_no_data(no_data)
+    enclosed = np.bincount(index[surrounded], minlength=count)[:count]
     unbounded = _unbounded_counts(ellipse, edges)
-    complete = (unbounded > 0) & (in_image >= COMPLETE_FRACTION * unbounded)
-    first_incomplete = np.flatnonzero(~complete)
+    empty = unbounded == 0
+    passes = (enclosed <= ENCLOSED_NO_DATA_SHARE * unbounded) & (
+        in_image + enclosed >= COMPLETE_FRACTION * unbounded
+    )
+    complete = ~empty & passes
+    first_incomplete = np.flatnonzero(~empty & ~passes)
 
     if first_incomplete.size:
         complete[first_incomplete[0] :] = False
 
-    return edges, index, in_image, unbounded, complete
+    return edges, index, in_image, enclosed, unbounded, complete
 
 
 def _unbounded_counts(ellipse: Ellipse, edges: NDArray[np.float64]) -> NDArray:
@@ -1151,6 +1250,7 @@ __all__ = [
     "CLIP_ITERATIONS",
     "CLIP_SIGMA",
     "COMPLETE_FRACTION",
+    "ENCLOSED_NO_DATA_SHARE",
     "FAR_SKY_FLOOR",
     "FAR_SKY_SECTOR_PIXELS",
     "LINEAR_BINS_UNTIL",
@@ -1167,6 +1267,7 @@ __all__ = [
     "complete_radius",
     "elliptical_profile",
     "ellipse_of_segment",
+    "enclosed_no_data",
     "fit_errors",
     "grown",
     "monotone_fit",

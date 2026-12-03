@@ -4,11 +4,16 @@ The detection smooths the image with a Gaussian kernel, sets a threshold of
 ``n_sigma`` noise scales above the sky of the smoothed image, keeps the
 connected areas of at least ``n_pixels`` pixels above it, and splits blended
 sources by multi-threshold deblending (AD-003, Photutils). It ports
-:func:`baymorph.core.detection.detect_sources_segmentation` with two changes:
+:func:`baymorph.core.detection.detect_sources_segmentation` with three
+changes:
 
 - the sky of the smoothed image is a plane fitted with sigma clipping, not a
   constant, and the threshold is measured on the image less that plane, so a
   sky gradient no longer raises the threshold and hides faint sources;
+- the threshold is measured on the sky alone: a second pass leaves out of the
+  fit of the plane and of its scale the segments of the first pass, each grown
+  in proportion to its size, so the light of a bright galaxy no longer raises
+  the threshold and hides the faint sources about it;
 - the map of segments before the deblending is kept beside the deblended
   map, so that a segment can be traced to the detection it was split from
   (:func:`baymorph.preparation.target.select_target_segment`).
@@ -28,9 +33,12 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from photutils.background import Background2D, MedianBackground
 from photutils.segmentation import deblend_sources, detect_sources
 from photutils.utils.exceptions import NoDetectionsWarning
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import find_objects, gaussian_filter
+
+from baymorph.preparation.profile import grown
 
 SMOOTHING_SIGMA = 2.0
 """Width, in pixels, of the Gaussian kernel that smooths the image."""
@@ -40,6 +48,61 @@ PLANE_CLIP_SIGMA = 3.0
 
 PLANE_MAX_ITERATIONS = 10
 """Largest number of clipping passes of the fit of the sky plane."""
+
+MINIMUM_GROWTH_PIXELS = 20.0
+"""Smallest growth, in pixels, of a segment of the first pass that the second
+pass leaves out of the fit of its plane: the growth of the masks of the sources
+in the cutout stage (``MASK_GROWTH_PIXELS``, AD-051). This module cannot import
+that constant, since the cutout stage imports this module; a test checks that
+the two agree."""
+
+MINIMUM_THRESHOLD_PIXELS = 10_000
+"""Fewest pixels that the second pass must leave to the fit of its plane and
+scale. The relative standard error of the scale of white noise smoothed by the
+kernel of :data:`SMOOTHING_SIGMA` is ``sqrt(pi * SMOOTHING_SIGMA**2 / N)`` for
+``N`` pixels, clipping aside: about 3.5 per cent at this count."""
+
+MESH_BOX_PIXELS = 32
+"""Side, in pixels, of the boxes of the median background of the mesh
+diagnostic. On a synthetic galaxy of n = 4 and R_e = 150 px filling a region of
+1451 px, the clipped scale of the smoothed image less a median of boxes of 32,
+64 and 128 px was 1.002, 1.021 and 1.085 times that of the sky alone: the
+smallest box removes the light of the galaxy best. The diagnostic is recorded
+and used by nothing."""
+
+THRESHOLD_ONE_PASS = "one pass"
+"""The rule of the threshold when one pass is asked: the plane and the scale
+of the whole smoothed image, the excluded pixels left out."""
+
+THRESHOLD_AREA_SCALED = "area-scaled"
+"""The rule of the threshold of the second pass: each segment of the first
+pass, of ``A`` pixels, grown by the larger of :data:`MINIMUM_GROWTH_PIXELS` and
+``sqrt(A / pi)``, is left out of the fit of the plane and of its scale. The
+wings of a galaxy reach beyond its segment by a distance that grows with the
+segment, and a fixed growth leaves them in the fit."""
+
+THRESHOLD_FIXED = "fixed"
+"""The rule of the threshold of the second pass when the area-scaled growth
+leaves fewer than :data:`MINIMUM_THRESHOLD_PIXELS` pixels: every segment of the
+first pass grown by :data:`MINIMUM_GROWTH_PIXELS`."""
+
+THRESHOLD_FIRST_PASS_KEPT = "pass 1 kept"
+"""The rule of the threshold when two passes are asked and the first is kept:
+the image has no noise, or even the fixed growth leaves fewer than
+:data:`MINIMUM_THRESHOLD_PIXELS` pixels, as in a crowded field or when the
+target fills the image; the threshold then errs high."""
+
+THRESHOLD_RULES = (
+    THRESHOLD_ONE_PASS,
+    THRESHOLD_AREA_SCALED,
+    THRESHOLD_FIXED,
+    THRESHOLD_FIRST_PASS_KEPT,
+)
+"""The rules by which the threshold of a detection was measured."""
+
+_TOO_FEW_BOXES = "All boxes contain <="
+"""The start of the message of the error by which Photutils refuses a
+background whose boxes all hold too few usable pixels."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -69,6 +132,35 @@ class Detection:
         The pixels left out of the detection.
     settings : dict
         The settings of the detection.
+    noise_first_pass : float, optional
+        The clipped scale of the first pass, about the plane of the whole
+        smoothed image; ``noise`` itself when not given, as for a detection
+        of one pass.
+    plane_first_pass : tuple of float, optional
+        The sky plane of the first pass; ``plane`` itself when not given.
+    threshold_passes : int, default=1
+        The passes asked of the threshold, 1 or 2.
+    threshold_rule : str, default=THRESHOLD_ONE_PASS
+        How the plane, the noise and the threshold were measured, one of
+        :data:`THRESHOLD_RULES`.
+    threshold_pixels : int, default=0
+        The pixels that entered the fit of the final plane and scale, before
+        the clipping: those that the excluded pixels, and in a second pass
+        the grown segments of the first, leave; 0 when not counted.
+    noise_mesh : float or None, default=None
+        The mesh diagnostic: the clipped scale of the smoothed image less a
+        median background of boxes of :data:`MESH_BOX_PIXELS` pixels, over
+        the pixels of the second pass. It is used by nothing; None when it
+        was not measured, for the reason given by ``noise_mesh_reason``.
+    threshold_warning : str or None, default=None
+        Why the threshold may err high, when the first pass was kept for
+        want of pixels; None otherwise.
+    noise_mesh_reason : str or None, default=None
+        Why ``noise_mesh`` is None; None when it was measured, or when the
+        detection was built from its parts.
+    threshold_reason : str or None, default=None
+        Why the second pass used the fixed growth or the first pass was
+        kept; None otherwise.
     """
 
     labels: NDArray[np.int32] = field(repr=False)
@@ -79,11 +171,78 @@ class Detection:
     threshold: float
     excluded: NDArray[np.bool_] = field(repr=False)
     settings: dict[str, Any]
+    noise_first_pass: float | None = None
+    plane_first_pass: tuple[float, float, float] | None = None
+    threshold_passes: int = 1
+    threshold_rule: str = THRESHOLD_ONE_PASS
+    threshold_pixels: int = 0
+    noise_mesh: float | None = None
+    threshold_warning: str | None = None
+    noise_mesh_reason: str | None = None
+    threshold_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        """Take the first pass to be the detection itself when not given."""
+        if self.noise_first_pass is None:
+            object.__setattr__(self, "noise_first_pass", float(self.noise))
+
+        if self.plane_first_pass is None:
+            object.__setattr__(
+                self,
+                "plane_first_pass",
+                tuple(float(value) for value in self.plane),
+            )
 
     @property
     def count(self) -> int:
         """int : The number of segments after the deblending."""
         return int(np.unique(self.labels[self.labels > 0]).size)
+
+    def threshold_record(self) -> dict[str, Any]:
+        """Return how the threshold was measured, JSON-serializable.
+
+        Returns
+        -------
+        dict
+            The passes asked, the rule used and why, the warning, the final
+            plane, noise and threshold and the pixels of their fit, those of
+            the first pass, the mesh diagnostic and the constants of the
+            rule. A threshold is ``n_sigma`` times its noise, or None when
+            the settings do not record ``n_sigma``.
+        """
+        n_sigma = self.settings.get("n_sigma")
+
+        def threshold_of(noise: float | None) -> float | None:
+            if noise is None or n_sigma is None:
+                return None
+
+            return float(n_sigma) * float(noise)
+
+        return {
+            "passes": int(self.threshold_passes),
+            "rule": self.threshold_rule,
+            "reason": self.threshold_reason,
+            "warning": self.threshold_warning,
+            "plane": [float(value) for value in self.plane],
+            "noise": float(self.noise),
+            "threshold": float(self.threshold),
+            "pixels": int(self.threshold_pixels),
+            "pixels_counted": "before the clipping",
+            "first_pass": {
+                "plane": [float(value) for value in self.plane_first_pass],
+                "noise": float(self.noise_first_pass),
+                "threshold": threshold_of(self.noise_first_pass),
+            },
+            "mesh": {
+                "noise": self.noise_mesh,
+                "threshold": threshold_of(self.noise_mesh),
+                "box_pixels": MESH_BOX_PIXELS,
+                "reason": self.noise_mesh_reason,
+                "use": "a diagnostic, used by nothing",
+            },
+            "minimum_growth_pixels": MINIMUM_GROWTH_PIXELS,
+            "minimum_threshold_pixels": MINIMUM_THRESHOLD_PIXELS,
+        }
 
 
 def detect(
@@ -94,8 +253,31 @@ def detect(
     n_pixels: int = 20,
     n_levels: int = 32,
     contrast: float = 0.001,
+    threshold_passes: int = 2,
 ) -> Detection:
     """Detect and deblend the sources of an image.
+
+    The first pass fits a plane with sigma clipping to the smoothed image,
+    the excluded pixels left out, and takes the clipped scale about it as the
+    noise; the threshold is ``n_sigma`` times the noise above the plane. On an
+    image dominated by a galaxy, the light of its wings raises that scale.
+    With two passes, the second measures the threshold on the sky alone: the
+    segments of the first pass, before the deblending, are each grown by
+    the larger of :data:`MINIMUM_GROWTH_PIXELS` and ``sqrt(A / pi)``, ``A``
+    the pixels of the segment, and left out with the excluded pixels; the
+    plane and the noise are fitted again on the other pixels
+    (:data:`THRESHOLD_AREA_SCALED`). When the grown segments leave fewer
+    than :data:`MINIMUM_THRESHOLD_PIXELS` pixels, every segment is grown by
+    :data:`MINIMUM_GROWTH_PIXELS` instead (:data:`THRESHOLD_FIXED`); when
+    that too leaves fewer, or the image has no noise, the first pass is kept
+    (:data:`THRESHOLD_FIRST_PASS_KEPT`), with a warning in the first case.
+    The sources are then detected and deblended on the smoothed image less
+    the final plane, whose excluded pixels hold 0.
+
+    The second pass also records the mesh diagnostic, the clipped scale of
+    the smoothed image less a Photutils median background of boxes of
+    :data:`MESH_BOX_PIXELS` pixels, over the pixels of that pass; it is used
+    by nothing.
 
     Parameters
     ----------
@@ -113,6 +295,9 @@ def detect(
     contrast : float, default=0.001
         Smallest fraction of the flux of a detection that a deblended segment
         holds.
+    threshold_passes : {1, 2}, default=2
+        The passes of the threshold: 2, the rule of the preparation, measures
+        it on the sky alone; 1 keeps the first pass, as before that rule.
 
     Returns
     -------
@@ -133,6 +318,7 @@ def detect(
 
     out = _excluded(excluded, data)
     check_detection_settings(n_sigma, n_pixels, n_levels, contrast)
+    _check_threshold_passes(threshold_passes)
 
     weights = gaussian_filter((~out).astype(float), sigma=SMOOTHING_SIGMA)
     smoothed = gaussian_filter(np.where(out, 0.0, data), sigma=SMOOTHING_SIGMA)
@@ -150,6 +336,7 @@ def detect(
         "contrast": float(contrast),
         "smoothing_sigma": SMOOTHING_SIGMA,
         "plane_clip_sigma": PLANE_CLIP_SIGMA,
+        "threshold_passes": int(threshold_passes),
     }
     found = None
 
@@ -160,6 +347,49 @@ def detect(
             found = detect_sources(
                 residual, threshold, n_pixels=int(n_pixels), mask=out
             )
+
+    first_plane, first_noise = plane, noise
+    rule = THRESHOLD_ONE_PASS
+    reason = None
+    warning = None
+    pixels = int(np.count_nonzero(~out))
+    mesh = None
+    mesh_reason = f"no second pass ({THRESHOLD_ONE_PASS})"
+
+    if threshold_passes == 2:
+        if noise == 0.0:
+            rule = THRESHOLD_FIRST_PASS_KEPT
+            reason = "no noise: the image has no noise, and so no sources"
+        else:
+            left_out, rule, reason = _left_out(found, out)
+
+            if left_out is None:
+                warning = (
+                    "The detection threshold is that of the first pass, which the "
+                    "light of the sources raises, so it may err high: the "
+                    f"segments of the first pass, grown by {MINIMUM_GROWTH_PIXELS:g} "
+                    f"pixels, leave fewer than {MINIMUM_THRESHOLD_PIXELS} pixels "
+                    "to measure it on the sky alone, as in a crowded field or "
+                    "when the target fills the image."
+                )
+            else:
+                plane, noise = fit_sky_plane(smoothed, left_out)
+                residual = smoothed - plane_image(plane, data.shape)
+                residual[out] = 0.0
+                threshold = float(n_sigma) * noise
+                pixels = int(np.count_nonzero(~left_out))
+                mesh, mesh_reason = _mesh_noise(smoothed, left_out)
+                found = None
+
+                if noise > 0.0:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", NoDetectionsWarning)
+                        found = detect_sources(
+                            residual, threshold, n_pixels=int(n_pixels), mask=out
+                        )
+
+        if rule == THRESHOLD_FIRST_PASS_KEPT:
+            mesh_reason = f"no second pass ({THRESHOLD_FIRST_PASS_KEPT})"
 
     if found is None:
         parents = np.zeros(data.shape, dtype=np.int32)
@@ -188,6 +418,15 @@ def detect(
         threshold=threshold,
         excluded=out,
         settings=settings,
+        noise_first_pass=first_noise,
+        plane_first_pass=first_plane,
+        threshold_passes=int(threshold_passes),
+        threshold_rule=rule,
+        threshold_pixels=pixels,
+        noise_mesh=mesh,
+        threshold_warning=warning,
+        noise_mesh_reason=mesh_reason,
+        threshold_reason=reason,
     )
 
 
@@ -292,6 +531,121 @@ def plane_image(
     )
 
 
+def _left_out(
+    found: Any, excluded: NDArray[np.bool_]
+) -> tuple[NDArray[np.bool_] | None, str, str | None]:
+    """Return the pixels that the second pass leaves out, its rule and why.
+
+    The pixels are the segments of the first pass, grown by the area-scaled
+    growth, and the excluded pixels; with the fixed growth when the
+    area-scaled one leaves fewer than :data:`MINIMUM_THRESHOLD_PIXELS`; None
+    when the fixed one does too, and the first pass is kept.
+    """
+    segments = (
+        np.zeros(excluded.shape, dtype=np.int32)
+        if found is None
+        else np.asarray(found.data, dtype=np.int32)
+    )
+    scaled, any_larger = _grown_segments(segments, area_scaled=True)
+    left_out = scaled | excluded
+    left = int(np.count_nonzero(~left_out))
+
+    if left >= MINIMUM_THRESHOLD_PIXELS:
+        return left_out, THRESHOLD_AREA_SCALED, None
+
+    why = (
+        f"the segments of the first pass grown by the area-scaled growth leave "
+        f"{left} pixels, fewer than {MINIMUM_THRESHOLD_PIXELS}"
+    )
+
+    if any_larger:
+        fixed, _ = _grown_segments(segments, area_scaled=False)
+        left_out = fixed | excluded
+        left = int(np.count_nonzero(~left_out))
+
+        if left >= MINIMUM_THRESHOLD_PIXELS:
+            return left_out, THRESHOLD_FIXED, why
+
+    why += (
+        f"; grown by {MINIMUM_GROWTH_PIXELS:g} pixels they leave {left}, fewer "
+        f"than {MINIMUM_THRESHOLD_PIXELS}"
+    )
+
+    return None, THRESHOLD_FIRST_PASS_KEPT, why
+
+
+def _grown_segments(
+    segments: NDArray[np.int32], *, area_scaled: bool
+) -> tuple[NDArray[np.bool_], bool]:
+    """Return the segments of a map grown by their growth, and whether any
+    segment grows by more than :data:`MINIMUM_GROWTH_PIXELS`.
+
+    With ``area_scaled``, a segment of ``A`` pixels grows by the larger of
+    :data:`MINIMUM_GROWTH_PIXELS` and ``sqrt(A / pi)``; otherwise every
+    segment grows by :data:`MINIMUM_GROWTH_PIXELS`. The segments of the
+    smallest growth are grown together; each larger one inside its bounding
+    box padded by its growth, which holds every pixel within that distance.
+    """
+    if not np.any(segments):
+        return np.zeros(segments.shape, dtype=bool), False
+
+    areas = np.bincount(segments.ravel())
+    radii = np.sqrt(areas / math.pi)
+    larger = np.flatnonzero(radii > MINIMUM_GROWTH_PIXELS)
+    larger = larger[larger > 0]
+
+    if not area_scaled or larger.size == 0:
+        return grown(segments > 0, MINIMUM_GROWTH_PIXELS), larger.size > 0
+
+    left_out = grown(
+        (segments > 0) & ~np.isin(segments, larger), MINIMUM_GROWTH_PIXELS
+    )
+    windows = find_objects(segments)
+    height, width = segments.shape
+
+    for number in larger:
+        growth = float(radii[number])
+        pad = int(math.floor(growth))
+        rows, columns = windows[int(number) - 1]
+        rows = slice(max(rows.start - pad, 0), min(rows.stop + pad, height))
+        columns = slice(max(columns.start - pad, 0), min(columns.stop + pad, width))
+        left_out[rows, columns] |= grown(segments[rows, columns] == number, growth)
+
+    return left_out, True
+
+
+def _mesh_noise(
+    smoothed: NDArray[np.float64], left_out: NDArray[np.bool_]
+) -> tuple[float | None, str | None]:
+    """Return the mesh diagnostic of the second pass, or None and why."""
+    height, width = smoothed.shape
+
+    if height < MESH_BOX_PIXELS or width < MESH_BOX_PIXELS:
+        # Photutils would shrink the box to the image without a word.
+        return None, (
+            f"the image, of {height} x {width} pixels, is smaller than a box of "
+            f"{MESH_BOX_PIXELS} pixels"
+        )
+
+    try:
+        background = Background2D(
+            smoothed,
+            MESH_BOX_PIXELS,
+            mask=left_out,
+            filter_size=3,
+            bkg_estimator=MedianBackground(),
+        )
+    except ValueError as error:
+        if not str(error).startswith(_TOO_FEW_BOXES):
+            raise
+
+        return None, f"Photutils refused the boxes of the median background: {error}"
+
+    _, scale = fit_sky_plane(smoothed - background.background, left_out)
+
+    return float(scale), None
+
+
 def _excluded(value: ArrayLike | None, data: NDArray[np.float64]) -> NDArray[np.bool_]:
     """Return the validated excluded pixels."""
     if value is None:
@@ -319,6 +673,16 @@ def _excluded(value: ArrayLike | None, data: NDArray[np.float64]) -> NDArray[np.
         raise ValueError("The detection excludes every pixel of the image.")
 
     return out
+
+
+def _check_threshold_passes(value: Any) -> None:
+    """Refuse a number of passes of the threshold other than 1 or 2."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, Integral)
+        or value not in (1, 2)
+    ):
+        raise ValueError(f"threshold_passes must be 1 or 2; got {value!r}.")
 
 
 def check_detection_settings(
@@ -353,9 +717,17 @@ def check_detection_settings(
 
 
 __all__ = [
+    "MESH_BOX_PIXELS",
+    "MINIMUM_GROWTH_PIXELS",
+    "MINIMUM_THRESHOLD_PIXELS",
     "PLANE_CLIP_SIGMA",
     "PLANE_MAX_ITERATIONS",
     "SMOOTHING_SIGMA",
+    "THRESHOLD_AREA_SCALED",
+    "THRESHOLD_FIRST_PASS_KEPT",
+    "THRESHOLD_FIXED",
+    "THRESHOLD_ONE_PASS",
+    "THRESHOLD_RULES",
     "Detection",
     "check_detection_settings",
     "detect",
