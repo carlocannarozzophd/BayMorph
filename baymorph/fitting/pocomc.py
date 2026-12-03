@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 from scipy.stats import (
     beta as beta_distribution,
+    loguniform,
     norm,
     uniform,
 )
@@ -20,6 +21,7 @@ from baymorph.fitting.execution import (
 from baymorph.fitting.parameters import ParameterSet
 from baymorph.fitting.priors import (
     BetaPrior,
+    LogUniformPrior,
     NormalPrior,
     UniformPrior,
 )
@@ -544,6 +546,20 @@ def _build_pocomc_prior(
 
         if isinstance(
             prior,
+            LogUniformPrior,
+        ):
+            # The density 1 / (x log(upper / lower)) on [lower, upper], whose
+            # quantile function is the transform of the prior.
+            distributions.append(
+                loguniform(
+                    a=prior.lower,
+                    b=prior.upper,
+                )
+            )
+            continue
+
+        if isinstance(
+            prior,
             BetaPrior,
         ):
             distributions.append(
@@ -573,7 +589,7 @@ def _build_pocomc_prior(
 
         raise TypeError(
             "pocoMC currently supports BayMorph UniformPrior, "
-            "BetaPrior, and NormalPrior sampled parameters. "
+            "LogUniformPrior, BetaPrior, and NormalPrior sampled parameters. "
             f"Parameter '{parameter.name}' uses "
             f"'{type(prior).__name__}'."
         )

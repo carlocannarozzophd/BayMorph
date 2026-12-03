@@ -64,6 +64,15 @@ and the project follows Semantic Versioning in spirit.
   a prior bound near which the posterior is skewed. The method is recorded
   as `logit_cube_laplace_psis_v3`.
 
+### Fixed
+
+* The pocoMC backend now accepts a `log_uniform` prior, the prior that the
+  observation advisor proposes for the flux and the effective radius. A fit
+  with one stopped with a `TypeError` as soon as pocoMC was given the prior,
+  so pocoMC could not fit those priors at all. The prior is given to pocoMC
+  as the log-uniform distribution of SciPy on the same bounds, whose quantile
+  function is the transform of the prior.
+
 ### Upgrading from 0.7.1
 
 * In code that reads the flags of a fast fit, read `interval_ends_imprecise`,

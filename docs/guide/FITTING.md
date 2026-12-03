@@ -285,8 +285,9 @@ resumes. Nautilus's `init.seed` and pocoMC's `init.random_state` are still
 read as the seed when `seed` is absent, and declaring both is an error;
 Dynesty's `init.rstate` is refused, and `seed` replaces it.
 
-pocoMC accepts only `uniform`, `normal` and `beta` priors: a fit with a
-`log_uniform` prior runs with Nautilus or Dynesty.
+pocoMC accepts the `uniform`, `log_uniform`, `normal` and `beta` priors of
+the sampled parameters; each is given to it as the SciPy distribution whose
+quantile function is the transform of the prior.
 
 All three samplers, in the evidence mode, return the same result: weighted
 posterior samples and the Bayesian evidence. With pocoMC every weighted

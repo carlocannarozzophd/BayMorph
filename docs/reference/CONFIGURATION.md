@@ -288,8 +288,8 @@ A prior of `x0` or `y0` is about the target only when it declares
 `relative_to`. The parameters without a declared
 prior keep their defaults.
 
-pocoMC accepts only `uniform`, `normal` and `beta` priors for the sampled
-parameters.
+pocoMC accepts the `uniform`, `log_uniform`, `normal` and `beta` priors of
+the sampled parameters.
 
 Angles may be written as `pi`, `pi/2`, `-pi/2` or `-pi`. A prior with
 `relative_to` is centred on the target seed transformed to cutout
