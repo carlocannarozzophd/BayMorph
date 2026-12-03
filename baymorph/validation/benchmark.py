@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, TypeVar
@@ -78,6 +78,18 @@ class TimedInferenceProblem(InferenceProblem):
         never reach the wrapped problem.
         """
         return self.problem.cyclic_coordinates
+
+    def extension_domain(
+        self,
+        samples: np.ndarray,
+        weights: np.ndarray,
+    ) -> Mapping[str, Any] | None:
+        """Return the extension domain declared by the wrapped problem.
+
+        The base class defines this method, so attribute delegation would
+        never reach the wrapped problem.
+        """
+        return self.problem.extension_domain(samples, weights)
 
     def prior_transform(
         self,

@@ -33,13 +33,20 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import pickle
 
 import numpy as np
 import pytest
 from scipy import integrate, stats
 
-from baymorph.fitting import make_sampler
+from baymorph.fitting import Parameter, ParameterSet, make_sampler
+from baymorph.fitting.image_problem import ImageInferenceProblem
+from baymorph.fitting.priors import UniformPrior
 from baymorph.fitting.problem import InferenceProblem
+from baymorph.likelihood import GaussianImageLikelihood
+from baymorph.models import validated_domains
+from baymorph.models.validated_domains import fast_extension_domain
+from baymorph.pipeline.real_fit import _build_image_inference_problem
 
 from baymorph.fitting import fast
 from baymorph.fitting.fast import (
@@ -82,8 +89,9 @@ UNRELIABLE = {
 def _domain_gate_off(request, monkeypatch):
     """Switch the extension domain off, except for the tests of the domain.
 
-    The toy problems of these tests have no image and no Sersic index, so they
-    lie outside the extension domain; the gate has its own tests below.
+    The toy problems of these tests declare no extension domain, so their
+    flagged first draws would never be drawn again; the gate has its own tests
+    below.
     """
     if "domain" not in request.node.name:
         monkeypatch.setattr(fast, "EXTENSION_DOMAIN_GATE", False)
@@ -256,9 +264,9 @@ def test_defaults_of_the_pareto_switch_and_the_extension_domain():
     assert fast.EXTENSION_DOMAIN_GATE is True
     assert fast.PARETO_K_CATASTROPHIC == 0.9
     assert fast.FLAGGED_EFFECTIVE_SAMPLE_SIZE == 400.0
-    assert fast.EXTENSION_DOMAIN_LARGEST_SIDE == 401
-    assert fast.EXTENSION_DOMAIN_MINIMUM_N == 5.0
-    assert fast.EXTENSION_DOMAIN_MINIMUM_Q == 0.85
+    assert validated_domains.FAST_EXTENSION_LARGEST_SIDE == 401
+    assert validated_domains.FAST_EXTENSION_MINIMUM_N == 5.0
+    assert validated_domains.FAST_EXTENSION_MINIMUM_Q == 0.85
 
 
 def test_unreliable_flags():
@@ -867,6 +875,21 @@ class SersicLikeProblem(BoxProblem):
     def image_shape(self) -> tuple[int, int]:
         return (self.side, self.side - 2)
 
+    def extension_domain(self, samples, weights):
+        return fast_extension_domain(
+            samples,
+            weights,
+            parameter_names=self.parameter_names,
+            image_shape=self.image_shape,
+        )
+
+
+class UndeclaredSersicLikeProblem(SersicLikeProblem):
+    """The same problem, declaring no domain of drawing again."""
+
+    def extension_domain(self, samples, weights):
+        return InferenceProblem.extension_domain(self, samples, weights)
+
 
 @pytest.mark.parametrize(
     ("n", "q", "side", "inside"),
@@ -921,8 +944,8 @@ def test_precise_flagged_draws_are_drawn_again_inside_the_domain(monkeypatch):
 
 def test_extension_domain_leaves_unflagged_draws_alone(monkeypatch):
     # Unflagged first draws with imprecise ends are drawn again wherever they
-    # lie, and the domain is not evaluated; a problem without n or q lies
-    # outside it, which matters only for flagged draws.
+    # lie, and the domain is not evaluated; a problem that declares no domain
+    # lies outside it, which matters only for flagged draws.
     monkeypatch.setattr(fast, "PRECISION_TOLERANCE", 0.0)
     diagnostics = _fit(_gaussian_problem(), seed=7, draws=2000).diagnostics
 
@@ -955,6 +978,128 @@ def test_precise_flagged_draws_are_drawn_again(monkeypatch):
     assert diagnostics["extension"]["first_run"]["precision_worst"] is not None
     assert diagnostics["draws_total"] == EXTENSION_FACTOR * draws
     assert diagnostics["reliable"] is True
+
+
+def test_problem_without_a_declared_domain_never_draws_flagged_draws_again(
+    monkeypatch,
+):
+    # The backend gives parameter names no meaning: a problem that declares no
+    # domain lies outside it, whatever its parameters, here n at 5.5.
+    draws = 500
+    monkeypatch.setattr(fast, "PRECISION_TOLERANCE", 0.0)
+    _forced_on_first_draws(monkeypatch, draws, effective_sample_size=300.0)
+    problem = UndeclaredSersicLikeProblem(5.5, 0.5, 201)
+    diagnostics = _fit(problem, seed=3, draws=draws).diagnostics
+
+    assert diagnostics["extension_domain"] == {"declared": False, "inside": False}
+    assert diagnostics["extension"] is None
+    assert FLAG_OUTSIDE_EXTENSION_DOMAIN in diagnostics["flags"]
+    assert diagnostics["reliable"] is False
+
+
+def test_extension_domain_record_must_say_whether_inside(monkeypatch):
+    draws = 500
+    _forced_on_first_draws(monkeypatch, draws, effective_sample_size=300.0)
+    problem = SersicLikeProblem(5.5, 0.5, 201)
+    monkeypatch.setattr(
+        problem, "extension_domain", lambda samples, weights: {"inside": 1}
+    )
+
+    with pytest.raises(TypeError, match="boolean 'inside'"):
+        _fit(problem, seed=3, draws=draws)
+
+
+def _no_model(**parameters):
+    return None
+
+
+def test_pipeline_problem_declares_the_extension_domain():
+    # The problem that the pipeline builds carries the domain of the model's
+    # parameters and image.
+    parameters = ParameterSet(
+        [
+            Parameter("n", prior=UniformPrior(0.5, 6.0)),
+            Parameter("q", prior=UniformPrior(0.2, 1.0)),
+        ]
+    )
+    problem = _build_image_inference_problem(
+        model_factory=_no_model,
+        parameters=parameters,
+        likelihood_cfg={"type": "gaussian"},
+        data_fit=np.zeros((5, 7)),
+        noise_fit=np.ones((5, 7)),
+        mask_fit=np.zeros((5, 7), dtype=bool),
+    )
+    rng = np.random.default_rng(2)
+    samples = np.column_stack([rng.normal(5.3, 0.1, 400), rng.uniform(0.3, 0.5, 400)])
+    weights = np.full(400, 1.0 / 400)
+    expected = fast_extension_domain(
+        samples, weights, parameter_names=["n", "q"], image_shape=(5, 7)
+    )
+
+    assert problem.extension_domain(samples, weights) == expected
+    assert expected["largest_side"] == 7
+    assert expected["inside"] is True
+    # The problem goes to the worker processes of a fit.
+    copy = pickle.loads(pickle.dumps(problem))
+    assert copy.extension_domain(samples, weights) == expected
+
+
+def test_extension_domain_of_a_model_without_n_and_q():
+    samples = np.random.default_rng(1).normal(size=(50, 2))
+    record = fast_extension_domain(
+        samples, np.ones(50), parameter_names=["re", "flux"], image_shape=(9, 9)
+    )
+
+    assert record == {
+        "largest_side": 9,
+        "median_n": None,
+        "median_q": None,
+        "inside": False,
+    }
+
+
+@pytest.mark.parametrize(("n", "inside"), [(5.5, True), (2.0, False)])
+def test_pareto_flagged_draws_and_the_extension_domain(monkeypatch, n, inside):
+    draws = 500
+    _forced_on_first_draws(monkeypatch, draws, pareto_k=0.8)
+    diagnostics = _fit(SersicLikeProblem(n, 0.5, 201), seed=3, draws=draws).diagnostics
+
+    assert diagnostics["extension_domain"]["inside"] is inside
+
+    if inside:
+        assert diagnostics["extension"]["reason"] == FLAG_PARETO
+    else:
+        assert diagnostics["extension"] is None
+        assert diagnostics["flags"] == [FLAG_PARETO, FLAG_OUTSIDE_EXTENSION_DOMAIN]
+        assert diagnostics["reliable"] is False
+
+
+@pytest.mark.parametrize(
+    ("n", "q", "inside"),
+    [(5.0, 0.5, True), (4.999, 0.5, False), (2.0, 0.85, True), (2.0, 0.849, False)],
+)
+def test_extension_domain_bounds_are_inclusive(n, q, inside):
+    samples = np.column_stack([np.full(10, n), np.full(10, q)])
+    record = fast_extension_domain(
+        samples, np.ones(10), parameter_names=["n", "q"], image_shape=None
+    )
+
+    assert record["largest_side"] is None
+    assert record["inside"] is inside
+
+
+def test_image_problem_refuses_a_domain_that_is_not_callable():
+    parameters = ParameterSet([Parameter("n", prior=UniformPrior(0.5, 6.0))])
+    likelihood = GaussianImageLikelihood(data=np.zeros((3, 3)), noise=np.ones((3, 3)))
+
+    with pytest.raises(TypeError, match="extension_domain must be callable"):
+        ImageInferenceProblem(
+            model_factory=_no_model,
+            parameters=parameters,
+            likelihood=likelihood,
+            extension_domain=3,
+        )
 
 
 # ---------------------------------------------------------------------------

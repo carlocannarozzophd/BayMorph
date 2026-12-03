@@ -162,8 +162,9 @@ modes or a fallback curvature, are never drawn again. Flagged first draws
 are drawn again only inside the validated domain of this repetition: an
 image of at most 401 pixels a side whose first draws put the median of `n`
 at 5 or more, or the median of `q` at 0.85 or more. Outside it the fit is
-unreliable and flagged `outside_extension_domain`, as is a model without
-`n` and `q`. The rule bounds how much the ends would move with other draws,
+unreliable and flagged `outside_extension_domain`, as is a model with no
+parameter named `n` or `q`, such as `double_sersic` and the bulge and disc
+families, whose parameters are named `n_bulge`, `q_disk` and so on. The rule bounds how much the ends would move with other draws,
 not how far they lie from the exact ones: a bias of the approximation is
 outside it (see the known limits below). The diagnostics of the result
 record the ratio of each end under `precision`, the number of draws of the

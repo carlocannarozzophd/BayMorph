@@ -26,8 +26,9 @@ bound keeps a finite mode in ``z``. The steps are:
 6. a bootstrap of the weighted draws estimates the Monte Carlo error of the
    ends of the 68 % and 95 % credible intervals of every parameter; when an
    error exceeds the precision rule, or when the draws are flagged without
-   being catastrophic, step 5 is repeated once with four times the draws,
-   from the same proposal and the same state of the generator.
+   being catastrophic and inside the domain that the problem declares, step
+   5 is repeated once with four times the draws, from the same proposal and
+   the same state of the generator.
 
 The products are weighted draws with their exact log-likelihoods, and
 diagnostics whose flags state when the approximation is unreliable. The
@@ -58,7 +59,7 @@ from baymorph.fitting.execution import (
 from baymorph.fitting.problem import InferenceProblem
 from baymorph.results import InferenceResult, PosteriorSamples
 from baymorph.stats.importance import pareto_smoothed_log_weights
-from baymorph.stats.weighted import periodic_branch_values, weighted_quantile
+from baymorph.stats.weighted import periodic_branch_values
 
 FloatArray = NDArray[np.float64]
 
@@ -112,14 +113,9 @@ is not drawn again."""
 EXTENSION_DOMAIN_GATE = True
 """Whether a fit whose first draws are flagged, by a Pareto shape above 0.7 or an
 effective sample size below :data:`FLAGGED_EFFECTIVE_SAMPLE_SIZE`, is drawn
-again only inside the extension domain (:func:`_extension_domain`). Outside it,
-such a fit is unreliable and is not drawn again."""
-EXTENSION_DOMAIN_LARGEST_SIDE = 401
-"""Largest side, in pixels, of an image inside the extension domain."""
-EXTENSION_DOMAIN_MINIMUM_N = 5.0
-"""Smallest median of ``n`` in the first draws inside the extension domain."""
-EXTENSION_DOMAIN_MINIMUM_Q = 0.85
-"""Smallest median of ``q`` in the first draws inside the extension domain."""
+again only inside the domain that its problem declares
+(:meth:`InferenceProblem.extension_domain`). Outside it, or when the problem
+declares no domain, such a fit is unreliable and is not drawn again."""
 MODE_MAHALANOBIS_DISTANCE = 3.0
 MODE_LOG_MASS_WINDOW = 20.0
 GRADIENT_STEP = 1e-2
@@ -159,8 +155,8 @@ REASON_EFFECTIVE_SAMPLE_SIZE = "effective_sample_size_below_400"
 size; not a flag."""
 
 # The Pareto shape and the effective sample size are those of the draws the
-# fit returns. A fit with a Pareto shape above 0.7 or an effective sample size
-# of at most 100 is unreliable and is not extended.
+# fit returns. A fit whose returned draws have a Pareto shape above 0.7 or an
+# effective sample size of at most 100 is unreliable.
 # A posterior with several modes is unreliable too: the starts may miss a
 # mode, and the masses the mixture gives to the modes it finds can be far
 # from the true ones while the Pareto shape and the effective sample size
@@ -1344,45 +1340,31 @@ def _precision_record(
     return record
 
 
-def _extension_domain(
+def _declared_domain(
     problem: InferenceProblem, posterior: PosteriorSamples
 ) -> dict[str, Any]:
-    """Return the record of the extension domain of a fit's first draws.
+    """Return the problem's record of the domain of the first draws.
 
-    The domain holds an image of at most :data:`EXTENSION_DOMAIN_LARGEST_SIDE`
-    pixels a side whose first draws put the weighted median of the parameter
-    ``n`` at :data:`EXTENSION_DOMAIN_MINIMUM_N` or more, or the weighted median
-    of ``q`` at :data:`EXTENSION_DOMAIN_MINIMUM_Q` or more. A problem without
-    an image shape has no limit of side; a problem with neither parameter lies
-    outside the domain.
+    The problem knows what its parameters mean and declares the domain; the
+    backend only asks. A problem that declares none lies outside.
+
+    Raises
+    ------
+    TypeError
+        If the record is not a mapping with a boolean ``inside``.
     """
-    shape = getattr(problem, "image_shape", None)
-    largest_side = None if shape is None else int(max(shape))
-    names = list(problem.parameter_names)
-    medians: dict[str, float | None] = {}
+    record = problem.extension_domain(posterior.samples, posterior.weights)
 
-    for name in ("n", "q"):
-        medians[name] = (
-            float(
-                weighted_quantile(
-                    posterior.samples[:, names.index(name)], 0.5, posterior.weights
-                )
-            )
-            if name in names
-            else None
+    if record is None:
+        return {"declared": False, "inside": False}
+
+    if not isinstance(record, Mapping) or not isinstance(record.get("inside"), bool):
+        raise TypeError(
+            "The extension domain of a problem must be a mapping with a "
+            "boolean 'inside'."
         )
 
-    side_inside = largest_side is None or largest_side <= EXTENSION_DOMAIN_LARGEST_SIDE
-    shape_inside = (
-        medians["n"] is not None and medians["n"] >= EXTENSION_DOMAIN_MINIMUM_N
-    ) or (medians["q"] is not None and medians["q"] >= EXTENSION_DOMAIN_MINIMUM_Q)
-
-    return {
-        "largest_side": largest_side,
-        "median_n": medians["n"],
-        "median_q": medians["q"],
-        "inside": bool(side_inside and shape_inside),
-    }
+    return dict(record)
 
 
 def _extension_reason(
@@ -1713,7 +1695,7 @@ def run_fast_inference(
         # Flagged first draws are drawn again only inside the extension
         # domain; outside it the fit is unreliable.
         if EXTENSION_DOMAIN_GATE and flagged and reason is not None:
-            domain = _extension_domain(problem, posterior)
+            domain = _declared_domain(problem, posterior)
 
             if not domain["inside"]:
                 reason = None
@@ -1839,7 +1821,7 @@ def run_fast_inference(
         print(f"ncall={total}  modes={len(modes)}  seconds={seconds:.1f}")
 
         if extension is not None:
-            print(f"interval ends imprecise: draws repeated with {extension['draws']}")
+            print(f"draws repeated with {extension['draws']} ({extension['reason']})")
 
         if precision is not None:
             print(

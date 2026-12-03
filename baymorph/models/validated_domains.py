@@ -30,16 +30,27 @@ ratio of every Sérsic-type component is at least
 ``EMPIRICAL_PSF_MINIMUM_AXIS_RATIO``. Configuration validation enforces them
 for the fit of one observation, and for the shared and independent priors of
 a joint fit.
+
+The fast mode draws a fit again with more draws when its first draws are
+flagged; this is validated only for an image of at most
+``FAST_EXTENSION_LARGEST_SIDE`` pixels a side whose first draws put the
+median of the Sérsic index ``n`` at ``FAST_EXTENSION_MINIMUM_N`` or more, or
+the median of the axis ratio ``q`` at ``FAST_EXTENSION_MINIMUM_Q`` or more
+(``fast_extension_domain``). The domain is read from the names of the
+parameters, so it applies to every model that names its Sérsic index ``n``
+or its axis ratio ``q``; a model with neither lies outside it.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import numpy as np
 
 from baymorph.models.core_sersic import core_scale_radius
+from baymorph.stats.weighted import weighted_quantile
 
 Bounds = tuple[float | None, float | None]
 
@@ -291,3 +302,72 @@ def minimum_core_scale(
     }
 
     return float(scales[index]), point
+
+
+FAST_EXTENSION_LARGEST_SIDE = 401
+"""Largest side, in pixels, of an image inside the domain of drawing again."""
+
+FAST_EXTENSION_MINIMUM_N = 5.0
+"""Smallest median of ``n`` in the first draws inside that domain."""
+
+FAST_EXTENSION_MINIMUM_Q = 0.85
+"""Smallest median of ``q`` in the first draws inside that domain."""
+
+
+def fast_extension_domain(
+    samples: np.ndarray,
+    weights: np.ndarray,
+    *,
+    parameter_names: Sequence[str],
+    image_shape: Sequence[int] | None = None,
+) -> dict[str, Any]:
+    """Return where the first draws of a fast fit lie against its domain.
+
+    The domain of drawing again holds an image of at most
+    :data:`FAST_EXTENSION_LARGEST_SIDE` pixels a side whose first draws put
+    the weighted median of ``n`` at :data:`FAST_EXTENSION_MINIMUM_N` or more,
+    or the weighted median of ``q`` at :data:`FAST_EXTENSION_MINIMUM_Q` or
+    more. The pipeline binds the names of the parameters and the shape of the
+    image to this function and gives it to the inference problem.
+
+    Parameters
+    ----------
+    samples : ndarray
+        First draws, shape ``(count, ndim)``, in the order of
+        ``parameter_names``.
+    weights : ndarray
+        Their weights, shape ``(count,)``.
+    parameter_names : sequence of str
+        Names of the sampled parameters.
+    image_shape : sequence of int, optional
+        Shape of the fitted image; without it the side is not limited.
+
+    Returns
+    -------
+    dict
+        ``largest_side`` (None without an image shape), ``median_n`` and
+        ``median_q`` (None for a parameter the model does not have) and
+        ``inside``.
+    """
+    names = list(parameter_names)
+    largest_side = None if image_shape is None else int(max(image_shape))
+    medians: dict[str, float | None] = {}
+
+    for name in ("n", "q"):
+        medians[name] = (
+            float(weighted_quantile(samples[:, names.index(name)], 0.5, weights))
+            if name in names
+            else None
+        )
+
+    side_inside = largest_side is None or largest_side <= FAST_EXTENSION_LARGEST_SIDE
+    shape_inside = (
+        medians["n"] is not None and medians["n"] >= FAST_EXTENSION_MINIMUM_N
+    ) or (medians["q"] is not None and medians["q"] >= FAST_EXTENSION_MINIMUM_Q)
+
+    return {
+        "largest_side": largest_side,
+        "median_n": medians["n"],
+        "median_q": medians["q"],
+        "inside": bool(side_inside and shape_inside),
+    }

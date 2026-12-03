@@ -24,7 +24,14 @@ and the project follows Semantic Versioning in spirit.
   `fit_summary.txt` gives the largest ratio and, when the draws were made
   again, their number.
   `interval_precision`, in `baymorph.fitting.fast`, computes the same
-  estimate from any weighted draws, such as those of a stored fit.
+  estimate from any weighted draws, such as those of a stored fit. An
+  inference problem declares, through its new `extension_domain` method, the
+  domain in which flagged first draws may be drawn again. The problem that
+  the pipeline builds for the fit of one image declares that of
+  `fast_extension_domain`, in `baymorph.models.validated_domains`. Any other
+  problem, a joint one or an `ImageInferenceProblem` built without its new
+  `extension_domain` argument, declares none, and its flagged first draws are
+  never drawn again.
 
 ### Changed
 

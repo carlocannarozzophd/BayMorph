@@ -145,7 +145,13 @@ your decision.
 `baymorph.fitting.fast`, estimates by a bootstrap the Monte Carlo error of the
 ends of the 68 % and 95 % credible intervals of any weighted draws, as the
 fast mode does for its own draws (see
-[Fitting](../guide/FITTING.md#the-inference-mode)).
+[Fitting](../guide/FITTING.md#the-inference-mode)). An inference problem
+declares through its `extension_domain` method the domain in which the fast
+mode may draw flagged first draws again. The problem that the pipeline
+builds for the fit of one image declares that of `fast_extension_domain`, in
+`baymorph.models.validated_domains`. Any other problem, a joint one or an
+`ImageInferenceProblem` built without its `extension_domain` argument,
+declares none, and its flagged first draws are never drawn again.
 
 ## Stability
 

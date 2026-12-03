@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from typing import Any
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -14,7 +17,24 @@ FloatArray = NDArray[np.float64]
 
 
 class ImageInferenceProblem(InferenceProblem):
-    """Bayesian inference problem for one image and one morphology model."""
+    """Bayesian inference problem for one image and one morphology model.
+
+    Parameters
+    ----------
+    model_factory : callable
+        Builds the morphology model from named parameter values.
+    parameters : ParameterSet
+        Sampled parameters, their priors and their order.
+    likelihood : ImageLikelihood
+        Likelihood of the image.
+    psf : optional
+        PSF applied to the model, when the likelihood does not apply it.
+    extension_domain : callable, optional
+        ``f(samples, weights)`` returning a mapping with a bool ``inside``:
+        the domain in which the fast backend may draw flagged first draws
+        again (see :meth:`InferenceProblem.extension_domain`). It must be
+        picklable for a fit in several processes. None declares no domain.
+    """
 
     def __init__(
         self,
@@ -23,9 +43,14 @@ class ImageInferenceProblem(InferenceProblem):
         parameters: ParameterSet,
         likelihood: ImageLikelihood,
         psf=None,
+        extension_domain: Callable[[FloatArray, FloatArray], Mapping[str, Any]]
+        | None = None,
     ) -> None:
         if not callable(model_factory):
             raise TypeError("model_factory must be callable.")
+
+        if extension_domain is not None and not callable(extension_domain):
+            raise TypeError("extension_domain must be callable or None.")
 
         if not isinstance(parameters, ParameterSet):
             raise TypeError(
@@ -49,6 +74,7 @@ class ImageInferenceProblem(InferenceProblem):
         self.parameters = parameters
         self.likelihood = likelihood
         self.psf = psf
+        self._extension_domain = extension_domain
 
     @property
     def ndim(self) -> int:
@@ -69,6 +95,20 @@ class ImageInferenceProblem(InferenceProblem):
     def image_shape(self) -> tuple[int, ...]:
         """Return the image shape required by the likelihood."""
         return self.likelihood.image_shape
+
+    def extension_domain(
+        self,
+        samples: FloatArray,
+        weights: FloatArray,
+    ) -> Mapping[str, Any] | None:
+        """Return the record of the predicate given at construction, or None.
+
+        See :meth:`InferenceProblem.extension_domain`.
+        """
+        if self._extension_domain is None:
+            return None
+
+        return self._extension_domain(samples, weights)
 
     def prior_transform(
         self,

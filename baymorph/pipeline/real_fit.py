@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import warnings
@@ -30,6 +31,7 @@ from baymorph.likelihood.vecchia_gaussian import (
 )
 from baymorph.models import get_model
 from baymorph.models.geometry import parameter_periods
+from baymorph.models.validated_domains import fast_extension_domain
 from baymorph.observation.background import background_parameter_names
 from baymorph.pipeline.checkpoint_signing import (
     baymorph_source_signature as _baymorph_source_signature,
@@ -1593,8 +1595,17 @@ def _build_image_inference_problem(
         effective_gain=effective_gain,
     )
 
+    # The domain in which the fast mode may draw flagged first draws again is
+    # read from the names of the model's parameters and the shape of the image.
     return ImageInferenceProblem(
-        model_factory=model_factory, parameters=parameters, likelihood=likelihood
+        model_factory=model_factory,
+        parameters=parameters,
+        likelihood=likelihood,
+        extension_domain=functools.partial(
+            fast_extension_domain,
+            parameter_names=tuple(parameters.names),
+            image_shape=tuple(likelihood.image_shape),
+        ),
     )
 
 
