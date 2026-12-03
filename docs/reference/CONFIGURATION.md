@@ -22,7 +22,10 @@ preparation and before any product of the fit changes; a fit of the fast
 mode does not read `fit.sampler`. The rule does not cover the other
 sections, such as `fit.likelihood`, `diagnostics` and `simulation`, nor the
 native sampler options of `fit.sampler.init` and `fit.sampler.run`, which
-BayMorph passes unchanged to the sampler.
+BayMorph passes unchanged to the sampler. Every top-level section is a
+mapping of its entries: a section written as a list, a number, a string, a
+boolean or `null`, such as a `fit:` line with nothing under it, is rejected
+with the type found.
 
 The completion marker of a fit records a digest of the whole configuration,
 so every key must be a string and every number finite, anywhere in the file:

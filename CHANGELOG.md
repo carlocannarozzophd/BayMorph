@@ -17,6 +17,15 @@ and the project follows Semantic Versioning in spirit.
   from 0.25, the proposed `c0` starts at 0 instead of -0.5, which
   configuration validation refused. A declared `c0` is never changed.
 
+### Fixed
+
+* A top-level section of a configuration written as a list, a number, a
+  string, a boolean or `null`, such as a `fit:` line with nothing under
+  it, is refused before any work with the section and the type found.
+  `fit: []` stopped the reading of the configuration with an
+  `AttributeError`, and a `diagnostics` section that was not a mapping was
+  accepted and then stopped the first stage of the run.
+
 ---
 
 ## [0.7.0] - 2026-12-02

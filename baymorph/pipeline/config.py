@@ -601,9 +601,21 @@ def validate_config(config: dict[str, Any]) -> None:
         ``fit.comparison.enabled`` is not a boolean, or if a number is not
         finite.
     TypeError
-        If a closed section is not a mapping, or if the configuration holds a
-        non-string key, a date or a set.
+        If a top-level section or a closed section is not a mapping, or if the
+        configuration holds a non-string key, a date or a set.
     """
+    # A section written as a list, a number, a string, a boolean or null would
+    # be read as a mapping below and stop on an AttributeError, or be kept and
+    # stop the run later; it is refused first, with the type found.
+    for section in TOP_LEVEL_SECTIONS:
+        if section in config and not isinstance(config[section], Mapping):
+            value = config[section]
+            found = "null" if value is None else type(value).__name__
+
+            raise TypeError(
+                f"Config section '{section}' must be a mapping, not {found}."
+            )
+
     missing = [key for key in REQUIRED_TOP_LEVEL_KEYS if key not in config]
 
     if missing:
