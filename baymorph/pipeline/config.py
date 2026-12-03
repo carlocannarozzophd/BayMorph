@@ -21,11 +21,15 @@ from baymorph.core.header_metadata import validate_declarations
 from baymorph.core.observation import Observation, resolve_seeing_fwhm_pixels
 from baymorph.fitting.backends import (
     resolve_configured_sampler_seed,
+    sampler_envelope_options,
     validate_native_sampler_options,
 )
 from baymorph.fitting.execution import resolve_sampler_execution
 from baymorph.fitting.fast import FAST_DEFAULTS, resolve_fast_settings
-from baymorph.likelihood.factory import normalize_likelihood_type
+from baymorph.likelihood.factory import (
+    NEAREST_NEIGHBOR_FACTORIZATION_OPTIONS,
+    normalize_likelihood_type,
+)
 from baymorph.pipeline.opening import validate_region
 from baymorph.pipeline.psf_candidate_screen import (
     DEFAULT_POINT_SOURCE_SCREEN,
@@ -163,10 +167,22 @@ CLOSED_SECTION_KEYS = {
 }
 """Entries of further sections, by dotted path; any other entry is refused.
 
-The sections ``data``, ``fit``, ``fit.background``, ``preparation.masking``,
-``preparation.noise`` and the two sections under ``psf.empirical`` are closed
-by their own checks.
+The sections ``data``, ``fit``, ``fit.background``, ``fit.sampler``,
+``preparation.masking``, ``preparation.noise`` and the two sections under
+``psf.empirical`` are closed by their own checks, and so are
+``fit.likelihood`` and its ``factorization`` under the correlated Gaussian
+likelihood.
 """
+
+LIKELIHOOD_KEYS = ("type", "include_normalization", "factorization", "effective_gain")
+"""Entries of ``fit.likelihood`` under the correlated Gaussian likelihood, the
+only type that a fit run from a configuration accepts. The entries of its
+``factorization`` are those of the nearest-neighbour factorization
+(``NEAREST_NEIGHBOR_FACTORIZATION_OPTIONS``)."""
+
+_LIKELIHOOD_KEYS_REFUSED_BY_THE_FIT = ("noise", "correlation_logdet", "calibration")
+"""Entries of ``fit.likelihood`` that the fit refuses, each with its own
+reason, so configuration validation leaves them to it."""
 
 
 DEFAULT_CONFIG = {
@@ -598,11 +614,13 @@ def validate_config(config: dict[str, Any]) -> None:
         top-level section or an entry of a closed section is unknown, if
         ``object.name`` is not one directory name, if ``fit.models`` is not a
         list of distinct registered model names, if ``outputs.overwrite`` or
-        ``fit.comparison.enabled`` is not a boolean, or if a number is not
-        finite.
+        ``fit.comparison.enabled`` is not a boolean, if
+        ``fit.comparison.metric`` is not ``bayes_factor``, or if a number is
+        not finite.
     TypeError
-        If a top-level section or a closed section is not a mapping, or if the
-        configuration holds a non-string key, a date or a set.
+        If a top-level section, a closed section or ``fit.likelihood`` is not
+        a mapping (``fit.likelihood`` may also be a string, the type), or if
+        the configuration holds a non-string key, a date or a set.
     """
     # A section written as a list, a number, a string, a boolean or null would
     # be read as a mapping below and stop on an AttributeError, or be kept and
@@ -842,6 +860,9 @@ def validate_config(config: dict[str, Any]) -> None:
 
         resolve_fast_settings(fit_config["fast"])
 
+    if "likelihood" in fit_config:
+        _refuse_unknown_likelihood_entries(fit_config["likelihood"])
+
     # An unknown entry of fit.background, such as a misspelt 'priors', would be
     # ignored silently; it is refused instead, and so is a section or a block
     # of priors that is not a mapping.
@@ -1028,6 +1049,17 @@ def validate_config(config: dict[str, Any]) -> None:
             f"{comparison_enabled!r}."
         )
 
+    # Another metric was refused only when the comparison was enabled, after
+    # every model had been fitted; it is refused here, whether or not the
+    # comparison is enabled.
+    comparison_metric = fit_config.get("comparison", {}).get("metric", "bayes_factor")
+
+    if not (isinstance(comparison_metric, str) and comparison_metric == "bayes_factor"):
+        raise ValueError(
+            f"Unsupported model-comparison metric {comparison_metric!r} in "
+            "fit.comparison.metric. Supported metric: 'bayes_factor'."
+        )
+
     _refuse_unrecordable_values(config, "")
 
 
@@ -1185,6 +1217,63 @@ def _refuse_unknown_entries(config: Mapping[str, Any]) -> None:
                 f"Unsupported configuration entries in section '{section}': "
                 f"{unknown}. Available entries: {sorted(known)}."
             )
+
+
+def _refuse_unknown_likelihood_entries(likelihood: Any) -> None:
+    """Refuse an unknown entry of ``fit.likelihood`` or of its factorization.
+
+    The fit refused such an entry only when it built the likelihood, after
+    the preparation and the PSF; it is refused here, with the accepted
+    entries. A string names the likelihood type. The entries checked are
+    those of the correlated Gaussian, the only type that a fit run from a
+    configuration accepts: the fit refuses another type with its own reason,
+    so its options, and ``effective_gain`` under it, are left to the fit.
+    ``noise``, ``correlation_logdet`` and ``calibration`` are left to the fit
+    as well, which refuses each with its own reason.
+    """
+    if likelihood is None or isinstance(likelihood, str):
+        return
+
+    if not isinstance(likelihood, Mapping):
+        raise TypeError(
+            "Config fit.likelihood must be a mapping, or a string that names "
+            f"the likelihood type, not {type(likelihood).__name__}."
+        )
+
+    likelihood_type = normalize_likelihood_type(
+        str(likelihood.get("type", "correlated_gaussian"))
+    )
+
+    if likelihood_type != "correlated_gaussian":
+        return
+
+    unknown = sorted(
+        set(likelihood)
+        - set(LIKELIHOOD_KEYS)
+        - set(_LIKELIHOOD_KEYS_REFUSED_BY_THE_FIT),
+        key=str,
+    )
+
+    if unknown:
+        raise ValueError(
+            "Unsupported configuration entries in section 'fit.likelihood': "
+            f"{unknown}. Available entries: {sorted(LIKELIHOOD_KEYS)}."
+        )
+
+    factorization = likelihood.get("factorization")
+
+    if not isinstance(factorization, Mapping):
+        return
+
+    known = NEAREST_NEIGHBOR_FACTORIZATION_OPTIONS
+    unknown = sorted(set(factorization) - set(known), key=str)
+
+    if unknown:
+        raise ValueError(
+            "Unsupported configuration entries in section "
+            f"'fit.likelihood.factorization': {unknown}. Available entries: "
+            f"{sorted(known)}."
+        )
 
 
 def _prior_support(prior) -> tuple[float, float]:
@@ -2046,7 +2135,11 @@ def normalize_inference_mode(mode: Any) -> str:
 def validate_sampler_config(sampler_config: dict[str, Any]) -> None:
     """Validate the BayMorph sampler-configuration envelope.
 
-    Native sampler keyword arguments are otherwise not interpreted here.
+    The envelope holds the entries of
+    :func:`~baymorph.fitting.backends.sampler_envelope_options`, ``name``,
+    ``seed``, ``execution``, ``init`` and ``run``, and ``mode`` for Dynesty;
+    any other entry is refused, in either inference mode. Native sampler
+    keyword arguments are otherwise not interpreted here.
     They are forwarded by the selected backend to the corresponding upstream
     constructor or run method. Two exceptions: the backend-neutral
     ``fit.sampler.seed`` owns the native seed or random state, and is
@@ -2087,6 +2180,19 @@ def validate_sampler_config(sampler_config: dict[str, Any]) -> None:
 
     elif "mode" in sampler_config:
         raise ValueError(f"Sampler {name!r} does not define a BayMorph mode.")
+
+    # An entry beside init and run was refused only when a fit of the
+    # evidence mode built its sampler, after the preparation and the PSF.
+    allowed = sampler_envelope_options(name)
+    unknown = sorted(set(sampler_config) - set(allowed), key=str)
+
+    if unknown:
+        raise ValueError(
+            "Unsupported configuration entries in section 'fit.sampler': "
+            f"{unknown}. Available entries: {sorted(allowed)}. The native "
+            "options of the sampler go under fit.sampler.init or "
+            "fit.sampler.run."
+        )
 
     resolve_configured_sampler_seed(name, sampler_config)
     validate_native_sampler_options(sampler_config)

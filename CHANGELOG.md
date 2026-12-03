@@ -16,6 +16,18 @@ and the project follows Semantic Versioning in spirit.
   over the prior of `q`, and says so in the proposal: with a declared `q`
   from 0.25, the proposed `c0` starts at 0 instead of -0.5, which
   configuration validation refused. A declared `c0` is never changed.
+* Three entries that a fit refused late are now refused when the
+  configuration is validated, before any work and in either inference
+  mode: a `fit.comparison.metric` other than `bayes_factor`, an unknown
+  entry of `fit.likelihood` or of its `factorization` under the
+  `correlated_gaussian` likelihood, and an entry of `fit.sampler` other
+  than `name`, `seed`, `execution`, `init` and `run`, and `mode` for
+  Dynesty. The metric was refused only after every model had been fitted,
+  and only when the comparison was enabled; the likelihood entries only
+  when the fit built the likelihood, after the preparation and the PSF;
+  the sampler entries only when a fit of the evidence mode built its
+  sampler. A `fit.likelihood` that is neither a mapping nor a string, the
+  type, is refused alike.
 
 ### Fixed
 
@@ -25,6 +37,15 @@ and the project follows Semantic Versioning in spirit.
   `fit: []` stopped the reading of the configuration with an
   `AttributeError`, and a `diagnostics` section that was not a mapping was
   accepted and then stopped the first stage of the run.
+
+### Upgrading from 0.7.0
+
+* Write `fit.comparison.metric` as `bayes_factor`, or omit it, also when
+  the comparison is disabled. Move a native sampler option written beside
+  `name` in `fit.sampler`, such as `nlive`, under `fit.sampler.init` or
+  `fit.sampler.run`, and remove `correlation_logdet_fingerprint` from
+  `fit.likelihood`, which 0.7.0 ignored: each is refused before any work,
+  also by a fit of the fast mode.
 
 ---
 

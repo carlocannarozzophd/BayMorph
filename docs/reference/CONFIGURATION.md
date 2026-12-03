@@ -14,18 +14,21 @@ The top-level sections are `object`, `data`, `outputs`, `preparation`, `psf`,
 with the accepted sections. The same holds for an unknown entry of `object`,
 `data`, `data.cutout`, `outputs`, `preparation` and each of its subsections,
 `psf`, `psf.gaussian`, `psf.empirical` and its two subsections, `fit`,
-`fit.comparison`, `fit.background`, `fit.fast`, `fit.sampler.execution` and
-`fit.fast.execution`: a misspelt key would otherwise leave its default in
-force. An unknown entry of `fit.sampler` outside `init` and `run` is refused
-later, when a fit of the evidence mode builds its sampler, after the
-preparation and before any product of the fit changes; a fit of the fast
-mode does not read `fit.sampler`. The rule does not cover the other
-sections, such as `fit.likelihood`, `diagnostics` and `simulation`, nor the
-native sampler options of `fit.sampler.init` and `fit.sampler.run`, which
-BayMorph passes unchanged to the sampler. Every top-level section is a
-mapping of its entries: a section written as a list, a number, a string, a
-boolean or `null`, such as a `fit:` line with nothing under it, is rejected
-with the type found.
+`fit.comparison`, `fit.background`, `fit.fast`, `fit.sampler`,
+`fit.sampler.execution` and `fit.fast.execution`: a misspelt key would
+otherwise leave its default in force. The entries of `fit.sampler` are `name`,
+`seed`, `execution`, `init` and `run`, and `mode` for Dynesty; another entry
+is rejected in either inference mode, although a fit of the fast mode does not
+read `fit.sampler`. Under the `correlated_gaussian` type, the only one that a
+fit run from a configuration accepts, an unknown entry of `fit.likelihood` or
+of its `factorization` is rejected as well; the fit rejects the other types,
+and the entries `noise`, `correlation_logdet` and `calibration`, each with its
+own reason. The rule does not cover the other sections, such as `diagnostics`
+and `simulation`, nor the native sampler options of `fit.sampler.init` and
+`fit.sampler.run`, which BayMorph passes unchanged to the sampler. Every
+top-level section is a mapping of its entries: a section written as a list, a
+number, a string, a boolean or `null`, such as a `fit:` line with nothing
+under it, is rejected with the type found.
 
 The completion marker of a fit records a digest of the whole configuration,
 so every key must be a string and every number finite, anywhere in the file:
@@ -153,6 +156,7 @@ subsections are rejected.
 | `fit.likelihood.include_normalization` | boolean | `true` | Normalize the correlated Gaussian likelihood, which every fit requires. |
 | `fit.likelihood.factorization.type` | string | `nearest_neighbor` | Factorization of the sky correlation. |
 | `fit.likelihood.factorization.max_neighbors` | integer | `24` | Neighbours of the factorization; fits use 24. |
+| `fit.likelihood.factorization.min_conditional_variance` | number | `1e-12` | Smallest variance of a pixel given its neighbours, as a fraction of its marginal variance, that the factorization accepts: a pixel at or below it stops the build of the factorization. It lies between 0 and 1, both excluded. |
 | `fit.likelihood.effective_gain` | mapping | required, no default | Source of the effective gain of the noise model; see below. |
 | `fit.sampler.name` | `nautilus`, `dynesty`, `pocomc` | `nautilus` | Nested sampler of the evidence mode. |
 | `fit.comparison.enabled` | boolean | `false` | Compare models by Bayes factor; requires `fit.models` to be exactly `single_sersic` and `double_sersic`, and the evidence mode. Only `true` or `false` is accepted: `1` or a quoted `"true"` is rejected. |

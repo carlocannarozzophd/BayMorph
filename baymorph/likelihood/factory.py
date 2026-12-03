@@ -22,6 +22,15 @@ from baymorph.likelihood.vecchia_gaussian import (
     VecchiaFactorization,
 )
 
+NEAREST_NEIGHBOR_FACTORIZATION_OPTIONS = (
+    "type",
+    "max_neighbors",
+    "min_conditional_variance",
+)
+"""Entries of the ``factorization`` block of the correlated Gaussian
+likelihood that :func:`make_likelihood` reads for the nearest-neighbour
+factorization; any other entry is refused."""
+
 
 def make_likelihood(
     config: Mapping[str, Any] | str | None,

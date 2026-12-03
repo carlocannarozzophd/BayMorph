@@ -275,7 +275,9 @@ def test_resolve_config_preserves_user_nested_overrides():
         "fit": {
             "models": ["single_sersic", "double_sersic"],
             "sampler": {
-                "nlive": 1000,
+                "init": {
+                    "n_live": 1000,
+                },
             },
         },
     }
@@ -286,7 +288,7 @@ def test_resolve_config_preserves_user_nested_overrides():
     assert resolved["preparation"]["detection"]["n_levels"] == 32
     assert resolved["fit"]["models"] == ["single_sersic", "double_sersic"]
     assert resolved["fit"]["sampler"]["name"] == "nautilus"
-    assert resolved["fit"]["sampler"]["nlive"] == 1000
+    assert resolved["fit"]["sampler"]["init"]["n_live"] == 1000
 
 
 def test_resolve_config_preserves_psf_candidate_selection_overrides():

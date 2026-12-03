@@ -24,6 +24,13 @@ from baymorph.results import InferenceResult
 SAMPLER_SEED_BOUND = 2**32
 """Exclusive upper bound of a sampler seed: ``0 <= seed < 2**32``."""
 
+SAMPLER_ENVELOPE_OPTIONS = ("name", "seed", "execution", "init", "run")
+"""Entries of the configuration of a nested sampler that BayMorph owns.
+
+A backend may own more, such as Dynesty's ``mode``
+(:func:`sampler_envelope_options`); the native options of the sampler go
+under ``init`` and ``run``."""
+
 _NATIVE_SEED_OPTIONS = {
     "nautilus": "seed",
     "pocomc": "random_state",
@@ -287,12 +294,8 @@ class _NativeSamplerBackend(InferenceBackend):
         )
 
         allowed_envelope = {
-            "name",
+            *SAMPLER_ENVELOPE_OPTIONS,
             *self.envelope_options,
-            "seed",
-            "execution",
-            "init",
-            "run",
         }
 
         unknown = sorted(
@@ -533,6 +536,42 @@ class NautilusBackend(_NativeSamplerBackend):
     backend_name = "nautilus"
     display_name = "Nautilus"
     fitter_class = NautilusFitter
+
+
+def sampler_envelope_options(name: str) -> tuple[str, ...]:
+    """Return the entries that the configuration of a nested sampler may hold.
+
+    Parameters
+    ----------
+    name : str
+        Sampler name, ``"nautilus"``, ``"dynesty"`` or ``"pocomc"``.
+
+    Returns
+    -------
+    tuple of str
+        ``SAMPLER_ENVELOPE_OPTIONS`` and the options that the backend of the
+        sampler owns besides, such as Dynesty's ``mode``. The backend refuses
+        any other entry when it is built.
+
+    Raises
+    ------
+    ValueError
+        If the sampler is not one of the three nested samplers.
+    """
+    normalized = str(name).strip().lower()
+    backend = {
+        "dynesty": DynestyBackend,
+        "nautilus": NautilusBackend,
+        "pocomc": PocoMCBackend,
+    }.get(normalized)
+
+    if backend is None:
+        raise ValueError(
+            f"Unknown sampler {name!r}. Available samplers: dynesty, nautilus, "
+            "pocomc."
+        )
+
+    return (*SAMPLER_ENVELOPE_OPTIONS, *backend.envelope_options)
 
 
 def _make_dynesty_backend(
