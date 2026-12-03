@@ -1415,6 +1415,12 @@ def serve(project: Path, *, port: int = 0, open_browser: bool = True) -> int:
     exit a running fit is stopped, and the previous signal handlers are
     restored.
 
+    Python's own SIGINT handler is installed even when the server inherits
+    SIGINT ignored, as a server started in the background of a script does:
+    Ctrl-C then stops the server, and a fit child starts with SIGINT at its
+    default (``exec`` resets a caught signal, not an ignored one), so that
+    Cancel can interrupt it.
+
     Parameters
     ----------
     project : pathlib.Path
@@ -1440,6 +1446,10 @@ def serve(project: Path, *, port: int = 0, open_browser: bool = True) -> int:
     try:
         for signum in (signal.SIGTERM, signal.SIGHUP):
             previous[signum] = signal.signal(signum, stop)
+
+        previous[signal.SIGINT] = signal.signal(
+            signal.SIGINT, signal.default_int_handler
+        )
 
         print(f"BayMorph app (preview) for {server.project}", flush=True)
         print(f"Open {server.url}", flush=True)

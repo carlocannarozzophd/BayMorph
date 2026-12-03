@@ -130,6 +130,18 @@ def _assert_group_gone(pgid: int) -> None:
         time.sleep(0.02)
 
 
+@pytest.fixture(autouse=True)
+def default_sigint():
+    """Start the fake children with SIGINT at its default, as serve() does.
+
+    A child keeps an ignored SIGINT of the test process across ``exec``, and a
+    test process started in the background of a script has SIGINT ignored.
+    """
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, previous)
+
+
 @pytest.fixture
 def project(tmp_path):
     root = tmp_path / "project"

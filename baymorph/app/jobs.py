@@ -356,7 +356,9 @@ class JobRunner:
     writes. A thread then escalates: if the child still runs after
     :attr:`interrupt_grace_seconds`, or has exited leaving processes in its
     group, the group receives SIGTERM, and after
-    :attr:`terminate_grace_seconds` SIGKILL.
+    :attr:`terminate_grace_seconds` SIGKILL. The child keeps an ignored SIGINT
+    of the server process across ``exec``; :func:`baymorph.app.server.serve`
+    makes sure that SIGINT is not ignored.
     """
 
     interrupt_grace_seconds: float = 10.0

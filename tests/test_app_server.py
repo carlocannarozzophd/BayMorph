@@ -1717,6 +1717,56 @@ def test_serve_runs_until_sigterm(project: Path) -> None:
         child.stderr.close()
 
 
+def test_serve_handles_sigint_even_when_started_with_it_ignored(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe = (
+        "import signal\n"
+        "print(signal.getsignal(signal.SIGINT) is signal.default_int_handler)\n"
+    )
+    seen = []
+
+    class FakeServer:
+        url = "http://127.0.0.1:1/?token=t"
+
+        def __init__(self, folder: Path) -> None:
+            self.project = folder
+
+        def serve_forever(self) -> None:
+            seen.append(signal.getsignal(signal.SIGINT))
+            # A fit child: its own session, as the job runner starts it.
+            child = subprocess.run(
+                [sys.executable, "-c", probe],
+                start_new_session=True,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+            seen.append(child.stdout.strip())
+
+        def stop_job(self) -> bool:
+            return False
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        server_module, "make_server", lambda folder, **_: FakeServer(folder)
+    )
+    monkeypatch.delenv("BAYMORPH_USETEX", raising=False)
+    # As a server started in the background of a script inherits it.
+    original = signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    try:
+        assert server_module.serve(project, open_browser=False) == 0
+        assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGINT, original)
+
+    assert seen == [signal.default_int_handler, "True"]
+
+
 # -- with the real engine ----------------------------------------------------
 
 
