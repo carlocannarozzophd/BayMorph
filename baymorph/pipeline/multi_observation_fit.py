@@ -14,6 +14,7 @@ import yaml
 from baymorph.fitting import make_sampler
 from baymorph.fitting.model_factories import ObservedModelFactory
 from baymorph.fitting.multi_observation_problem import MultiObservationInferenceProblem
+from baymorph.fitting.parameters import periodic_parameter_ranges
 from baymorph.fitting.representations import RepresentationFactory
 from baymorph.likelihood import ImageLikelihood, make_likelihood
 from baymorph.likelihood.multi_observation import MultiObservationLikelihood
@@ -540,7 +541,9 @@ def _run_multi_observation_inference(
     """Execute the configured inference backend for one joint problem.
 
     ``before_sampling`` is called once the signed checkpoint and the backend
-    are validated, and before the sampler starts.
+    are validated, and before the sampler starts. The period and the range of
+    every cyclic parameter are recorded in the diagnostics of the result, as
+    for the fit of one image.
     """
     sampler_config = fit_config.get("sampler")
 
@@ -572,7 +575,15 @@ def _run_multi_observation_inference(
     if before_sampling is not None:
         before_sampling()
 
-    return backend.fit(progress_label=(f"multi_observation_{model_name}"))
+    result = backend.fit(progress_label=(f"multi_observation_{model_name}"))
+
+    # The summaries of a periodic parameter need its period and range.
+    periodic = periodic_parameter_ranges(context.problem.parameter_layout.parameter_set)
+
+    if periodic:
+        result.diagnostics["periodic_parameters"] = periodic
+
+    return result
 
 
 def _build_multi_observation_problem(

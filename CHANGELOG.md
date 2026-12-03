@@ -100,6 +100,18 @@ and the project follows Semantic Versioning in spirit.
   `baymorph run` prepared every image, built the PSFs and measured the
   noise, and only the fit refused the configuration; the configuration
   maker wrote a joint configuration that the fit then refused.
+* In a joint fit of several images, the posterior summary of a shared or
+  independent position angle whose prior is uniform over its period is now
+  taken on the branch of its posterior, as in the fit of one image. The
+  joint result records the period and the range of these angles, which
+  `InferenceResult.summary` and `median_parameters` read. Before, every
+  joint summary was linear, and a posterior near +/- pi/2, which lies on
+  both ends of the range, gave a median near the middle of the range with a
+  very wide interval. A hierarchical or wavelength-coupled angle is still
+  not periodic, and the posteriors of each image that `physical_posterior`
+  returns record no period. The sampling is unchanged. A joint result saved
+  by an earlier version records no periodic parameters, so its summaries
+  stay linear.
 
 ### Upgrading from 0.7.0
 

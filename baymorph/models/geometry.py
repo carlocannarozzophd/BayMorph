@@ -202,3 +202,42 @@ def sky_parameter_names(
     return tuple(
         names
     )
+
+
+def sky_parameter_periods(
+    model_name: str,
+) -> dict[str, float]:
+    """Return the declared periods of the sky-frame parameters of a model.
+
+    The sky frame renames parameters (:func:`sky_parameter_names`), not
+    their periods: ``position_angle`` and ``position_angle_<suffix>`` have the
+    period of the detector-frame angles ``theta`` and ``theta_<suffix>`` they
+    replace, pi, since an ellipse rotated by half a turn is the same ellipse
+    in either frame (:func:`parameter_periods`). A periodic parameter that
+    keeps its name keeps its period.
+
+    Raises
+    ------
+    ValueError
+        If the model is unknown or does not define a geometry contract.
+    """
+    from baymorph.models.registry import get_model
+
+    definition = get_model(
+        model_name
+    )
+    periods = parameter_periods(
+        model_name
+    )
+
+    return {
+        sky_name: periods[name]
+        for name, sky_name in zip(
+            definition.parameter_names,
+            sky_parameter_names(
+                model_name
+            ),
+            strict=True,
+        )
+        if name in periods
+    }

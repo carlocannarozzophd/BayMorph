@@ -192,6 +192,7 @@ class MultiObservationParameterLayout:
                                 observation,
                             ),
                             prior=parameter.prior,
+                            period=parameter.period,
                         )
                     )
 

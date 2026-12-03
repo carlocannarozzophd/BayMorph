@@ -30,8 +30,13 @@ of `baymorph.validation` use the same rule. Samples and weights must be
 finite: a posterior with a NaN or infinite sample is refused when it is
 built, with the names of the parameters that hold one.
 
-In a fit of one image, every model declares the period of its position
-angles, π, and `bulge_disk_spiral` also that of the phase of its arms, π. A
+Every model declares the period of its position angles, π, and
+`bulge_disk_spiral` also that of the phase of its arms, π. The fit of one
+image gives it to each of these parameters. A joint fit of several images
+gives it to a shared angle and to the angle of each image of an independent
+coupling, such as `position_angle` and `position_angle__g` in the sky frame,
+but not to an angle with a hierarchical or wavelength coupling (see
+[Several Observations](MULTI_OBSERVATION.md#limits)). A
 parameter with a declared period whose prior is uniform over one period,
 such as `theta` from −π/2 to π/2, is periodic: a posterior near the ends of
 the range lies on both of them, where linear quantiles mean nothing. Its summary is taken on the branch of the posterior: the

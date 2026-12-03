@@ -14,7 +14,11 @@ from baymorph.fitting.multi_observation import (
 from baymorph.fitting.observation_covariates import wavelength_covariate
 from baymorph.fitting.parameters import Parameter
 from baymorph.models import get_model
-from baymorph.models.geometry import sky_parameter_names
+from baymorph.models.geometry import (
+    parameter_periods,
+    sky_parameter_names,
+    sky_parameter_periods,
+)
 from baymorph.models.validated_domains import psf_validated_domain
 from baymorph.observation.background import background_parameter_names
 from baymorph.pipeline.config import (
@@ -372,6 +376,8 @@ def build_multi_observation_parameter_layout(
     else:
         morphology_names = tuple(model_definition.parameter_names)
 
+    periods = multi_observation_parameter_periods(model_name, parameter_frame)
+
     background_names = background_parameter_names(
         multi_observation_background_model(config)
     )
@@ -404,7 +410,10 @@ def build_multi_observation_parameter_layout(
 
     for name in parameter_names:
         specification = _parse_parameter_specification(
-            name=name, config=parameters[name], observations=observations
+            name=name,
+            config=parameters[name],
+            observations=observations,
+            period=periods.get(name),
         )
 
         if name in background_names and specification.coupling != "independent":
@@ -570,6 +579,46 @@ def multi_observation_parameter_frame(config: Mapping[str, Any]) -> str:
     return frame
 
 
+def multi_observation_parameter_periods(
+    model_name: str, parameter_frame: str
+) -> dict[str, float]:
+    """Return the declared periods of the joint parameters of a model.
+
+    Parameters
+    ----------
+    model_name : str
+        Registered model of the joint fit.
+    parameter_frame : {"detector", "sky"}
+        Frame of the joint parameters
+        (:func:`multi_observation_parameter_frame`).
+
+    Returns
+    -------
+    dict of str to float
+        Period of each periodic parameter, keyed by its name in that frame:
+        :func:`baymorph.models.geometry.parameter_periods` in the detector
+        frame, :func:`baymorph.models.geometry.sky_parameter_periods` in the
+        sky frame, where ``position_angle`` replaces ``theta`` and
+        ``position_angle_<suffix>`` replaces ``theta_<suffix>``. The position
+        angle of an ellipse has period pi in both frames.
+
+    Raises
+    ------
+    ValueError
+        If the frame is neither ``"detector"`` nor ``"sky"``, or the model
+        has no geometry contract in the sky frame.
+    """
+    if parameter_frame == "sky":
+        return sky_parameter_periods(model_name)
+
+    if parameter_frame == "detector":
+        return parameter_periods(model_name)
+
+    raise ValueError(
+        "fit.multi_observation.parameter_frame must be 'detector' or 'sky'."
+    )
+
+
 def _multi_observation_fit_section(fit_config: Mapping[str, Any]) -> Mapping[str, Any]:
     """Return the canonical multi-observation fit configuration."""
     section = fit_config.get("multi_observation")
@@ -599,9 +648,15 @@ def _observation_names(config: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def _parse_parameter_specification(
-    *, name: str, config: Any, observations: tuple[str, ...]
+    *, name: str, config: Any, observations: tuple[str, ...], period: float | None
 ) -> MultiObservationParameterSpec:
-    """Parse one explicit parameter-coupling specification."""
+    """Parse one explicit parameter-coupling specification.
+
+    ``period`` is the declared period of the parameter, or None. It is given
+    to the shared parameter and to the parameter of each observation of an
+    independent coupling. A hierarchical or wavelength coupling declares a
+    physical prior, not a parameter, so it carries no period.
+    """
     if not isinstance(config, Mapping):
         raise TypeError(f"Parameter '{name}' configuration must be a mapping.")
 
@@ -613,7 +668,7 @@ def _parse_parameter_specification(
         )
 
         return MultiObservationParameterSpec.shared_parameter(
-            Parameter(name, prior=parse_prior_config(config["prior"]))
+            Parameter(name, prior=parse_prior_config(config["prior"]), period=period)
         )
 
     if coupling == "independent":
@@ -643,7 +698,7 @@ def _parse_parameter_specification(
             name,
             {
                 observation: Parameter(
-                    name, prior=parse_prior_config(priors[observation])
+                    name, prior=parse_prior_config(priors[observation]), period=period
                 )
                 for observation in observations
             },
@@ -682,6 +737,7 @@ __all__ = [
     "build_multi_observation_parameter_layout",
     "multi_observation_background_model",
     "multi_observation_parameter_frame",
+    "multi_observation_parameter_periods",
     "parse_prior_config",
     "resolve_multi_observation_config",
     "resolve_multi_observation_observation_configs",

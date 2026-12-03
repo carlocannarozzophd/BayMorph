@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import baymorph.pipeline.multi_observation_fit as joint_fit
+from baymorph.fitting.multi_observation import MultiObservationParameterLayout
 
 MODEL = "single_sersic"
 
@@ -60,9 +61,14 @@ def stub_joint_fit(monkeypatch):
 
         return SimpleNamespace(fit=fit)
 
+    # A layout without parameters: no periodic parameter to record after a
+    # sampling.
+    empty_problem = SimpleNamespace(
+        parameter_layout=MultiObservationParameterLayout(observations=("g", "r"))
+    )
     stubs = {
         "_build_multi_observation_context": lambda raw_config, *, base_dir: (
-            SimpleNamespace(problem=object(), observation_configs={})
+            SimpleNamespace(problem=empty_problem, observation_configs={})
         ),
         "_require_evidence_safe_likelihoods": lambda **kwargs: None,
         "_estimate_pre_fit_noise_diagnostics": lambda **kwargs: {},

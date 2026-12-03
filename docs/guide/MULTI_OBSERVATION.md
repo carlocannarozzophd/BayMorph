@@ -242,6 +242,14 @@ wavelength parameter appears once per image, as `<name>__<image>` like an
 independent parameter, with the weights of the joint posterior, in place of
 its sampled coordinates.
 
+A shared or independent position angle whose prior is uniform over one
+period is summarized by `result.posterior.summary` on the branch of its
+posterior, as in the fit of one image (see
+[Results](RESULTS.md#parameter-estimates)). The posteriors that
+`physical_posterior` returns record no period, so their summaries are linear
+unless the period and the lower end of the range are given, as in
+`physical["g"].summary("position_angle", period=np.pi, lower=-np.pi / 2)`.
+
 ## Limits
 
 - The noise of different images is assumed independent: the joint
@@ -259,9 +267,9 @@ its sampled coordinates.
   single observations. A joint configuration with `fit.mode: fast` or with
   any `fit.fast` section is refused, and so is `baymorph run --mode fast` on
   a joint configuration.
-- The summaries of a joint posterior are linear for every parameter,
-  position angles included: a posterior that lies on both ends of the range
-  of its angle gives a median near the middle of the range and a very wide
-  interval. The summary on the branch of the posterior, described in
-  [Results](RESULTS.md#parameter-estimates), applies to the fit of one
-  image.
+- A position angle with a hierarchical or wavelength coupling is not
+  periodic, and the values of each image that `physical_posterior` returns
+  carry no period. Their summaries are linear unless the period and the
+  range are given (see [Results](#results)): a posterior that lies on both
+  ends of the range of its angle gives a median near the middle of the
+  range and a very wide interval.
