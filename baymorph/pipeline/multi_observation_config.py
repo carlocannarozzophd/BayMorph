@@ -23,9 +23,11 @@ from baymorph.models.validated_domains import psf_validated_domain
 from baymorph.observation.background import background_parameter_names
 from baymorph.pipeline.config import (
     DEFAULT_CONFIG,
+    _refuse_unknown_likelihood_entries,
     _require_psf_validated_support,
     load_config,
     resolve_config,
+    validate_sampler_config,
 )
 from baymorph.pipeline.prior_config import _require_exact_keys, parse_prior_config
 
@@ -66,6 +68,22 @@ def resolve_multi_observation_observation_configs(
                 "'effective_gain': AD-047 requires each observation to "
                 "declare its own gain in its own fit.likelihood."
             )
+
+        # An unknown entry of the joint block was refused only through an
+        # observation that inherits it, and ignored when every observation
+        # declares its own block; it is refused here, as in one image.
+        _refuse_unknown_likelihood_entries(global_likelihood)
+
+    # The joint sampler is read only when the fit builds it, after every
+    # image is prepared; its envelope is validated here, by the rule of the
+    # fit of one image. The fit selects Nautilus when no name is given.
+    sampler_config = fit_config.get("sampler")
+
+    if sampler_config is not None:
+        if not isinstance(sampler_config, Mapping):
+            raise TypeError("Multi-observation fit.sampler must be a mapping.")
+
+        validate_sampler_config({"name": "nautilus", **sampler_config})
 
     background_model = multi_observation_background_model(config)
 

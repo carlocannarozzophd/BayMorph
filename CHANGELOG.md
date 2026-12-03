@@ -61,6 +61,13 @@ and the project follows Semantic Versioning in spirit.
   refused. A finished fit made by another BayMorph source or other library
   versions is refused, as before, and the error now gives that reason
   rather than a change of configuration.
+* A joint configuration now refuses an unknown entry of its `fit.sampler`
+  or of its `fit.likelihood` when it is read, by every stage of the runner
+  and by the joint fit, before any image is prepared, with the rules of the
+  fit of one image. Its sampler entries were refused only when the fit
+  built the sampler, after every image was prepared, and an unknown entry
+  of its likelihood block only through an image that inherited the block;
+  when every image declared its own block, the entry was ignored.
 
 ### Fixed
 
@@ -134,6 +141,9 @@ and the project follows Semantic Versioning in spirit.
   `fit.sampler.run`, and remove `correlation_logdet_fingerprint` from
   `fit.likelihood`, which 0.7.0 ignored: each is refused before any work,
   also by a fit of the fast mode.
+* In a joint configuration, move a native sampler option written beside
+  `name` in `fit.sampler`, such as `nlive`, under `fit.sampler.init` or
+  `fit.sampler.run`, as in the configuration of one image.
 
 ---
 

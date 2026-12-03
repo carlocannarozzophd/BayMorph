@@ -173,10 +173,9 @@ def _config():
             },
             "sampler": {
                 "name": "dynesty",
-                "nlive": 50,
-                "sample": "auto",
                 "seed": 4,
-                "n_processes": 1,
+                "execution": {"processes": 1},
+                "init": {"nlive": 50, "sample": "auto"},
             },
             "multi_observation": {
                 "parameters": {},

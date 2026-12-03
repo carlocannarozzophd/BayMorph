@@ -139,7 +139,11 @@ its completion marker under `outputs.root`, in the folder
 `outputs.analysis_name`, and a joint configuration without it is refused
 before any image is prepared. A joint configuration that holds a value its
 completion marker cannot record, such as a NaN or a Python object given as
-a native sampler option, is refused before any work too.
+a native sampler option, is refused before any work too, and so is an
+unknown entry of its `fit.sampler` or `fit.likelihood`, by the rules of the
+fit of one image (see the [configuration reference](../reference/CONFIGURATION.md)):
+a native sampler option goes under `fit.sampler.init` or
+`fit.sampler.run`.
 
 To make a parameter hierarchical, write `coupling: hierarchical` with one
 `prior`, the prior of each image's value. For `coupling: wavelength`, also
