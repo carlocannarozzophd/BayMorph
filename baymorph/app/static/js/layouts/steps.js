@@ -1,9 +1,10 @@
 // The Step by step layout: a header, the stepper on the left with a summary under each
 // step, and one sheet per step, closed by Back and Continue. The sheet holds a figure
-// column (the viewer, mounted once, and the controls of the step) and a column of
-// sections. It mounts the same components as every layout, each in a host of its own.
+// column (the viewer, mounted once, and the controls of the step) and the numbered
+// sections of the step; on Run, the sections alone. It mounts the same components as
+// every layout, each in a host of its own.
 import { el } from "../dom.js";
-import { STEP_TITLES, stepIndex } from "../flow.js";
+import { STEP_TITLES, declaredGain, stepIndex } from "../flow.js";
 import { STEPS } from "../router.js";
 import openView, { fileChip } from "../components/open.js";
 import viewer from "../components/viewer.js";
@@ -18,6 +19,46 @@ import notices from "../components/notices.js";
 import { stepFooter, stepper } from "../components/journey.js";
 import { brand, componentsOf, keyedHost, mountIn, unmountAll } from "./frame.js";
 
+// The effective gain inside the decision box: «Decision needed» shows while the gain is
+// not declared (the layout marks #app with data-gain), the plain section once it is. The
+// wrapper keeps the component's name and functions.
+function decision(component) {
+  return {
+    name: component.name,
+    functions: component.functions,
+    mount(element, store) {
+      const body = el("div", { class: "decide-body" });
+      element.append(el("div", { class: "decide" },
+        el("div", { class: "decide-box" },
+          el("p", { class: "decide-tag", dataset: { out: "gain-decision" } }, "Decision needed"),
+          body)));
+      const unmount = component.mount(body, store);
+      return () => {
+        if (typeof unmount === "function") unmount();
+        element.replaceChildren();
+      };
+    },
+  };
+}
+
+// A component under a section heading of the layout, numbered with the other sections
+// of the step. The wrapper keeps the component's name and functions.
+function titled(title, component) {
+  return {
+    name: component.name,
+    functions: component.functions,
+    mount(element, store) {
+      const body = el("div", { class: "titled-body" });
+      element.append(el("section", { class: ["sec", "titled"] }, el("h3", {}, title), body));
+      const unmount = component.mount(body, store);
+      return () => {
+        if (typeof unmount === "function") unmount();
+        element.replaceChildren();
+      };
+    },
+  };
+}
+
 // The mount table: where each component lives in this layout.
 const HEADER = [fileChip, gainChip];
 const HEADER_END = [layoutSwitch];
@@ -27,13 +68,13 @@ const FIGURE_TOOLS = {
   open: [switches],
   masks: [layers, switches],
   run: [],
-  results: [switches, figures],
+  results: [switches, figures, productList],
 };
 const SECTIONS = {
-  open: [openView, gainView, configView],
+  open: [openView, decision(gainView), configView],
   masks: [maskPanel],
-  run: [runView, consoleView, runs],
-  results: [resultsView, productList],
+  run: [runView, titled("Console", consoleView), titled("Runs", runs)],
+  results: [resultsView],
 };
 const FOOTER = [stepFooter];
 const FOOTER_END = { results: [products] };
@@ -113,6 +154,8 @@ function mount(root, store) {
       count.replaceChildren(el("b", {}, `Step ${number}`), ` of ${STEPS.length}`);
       title.textContent = `Step ${number} · ${STEP_TITLES[step]}`;
     }
+    const gain = declaredGain(state) ? "declared" : "needed";
+    if (root.dataset.gain !== gain) root.dataset.gain = gain;
     toolHost.render(state);
     sectionHost.render(state);
     footHost.render(state);
@@ -129,6 +172,7 @@ function mount(root, store) {
     root.replaceChildren();
     root.removeAttribute("data-overlay");
     root.removeAttribute("data-step");
+    root.removeAttribute("data-gain");
   };
 }
 
