@@ -33,6 +33,7 @@ export function initialState(layout = "pro") {
         fitting_mask: { visible: true, opacity: 0.6 },
       },
       bottomTab: "console",
+      folds: {},
       overlay: null,
       selectedRun: null,
       resultsModel: null,

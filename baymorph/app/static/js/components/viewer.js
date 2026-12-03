@@ -4,10 +4,12 @@
 import { el, formatNumber } from "../dom.js";
 import { maps, swatch } from "../maps.js";
 
-const GROUND = "#070D13";
-const GROUND_RGB = [0x07, 0x0d, 0x13];
-const HATCH_RGB = [0xa0, 0xb2, 0xbe];
-const BOX_COLOUR = "#F2F7F8";
+// The colours of the centre come from the layout's tokens (CSS custom properties, hex):
+// --well the ground, --hatch the lines of masked pixels, --box the cutout box, and
+// --residual-map the diverging map of the residual (d_dark on a dark ground, d_light on
+// a light one). These are the dark defaults, used when a token is missing.
+const THEME_DEFAULTS = { well: "#070D13", hatch: "#A0B2BE", box: "#F2F7F8", residual: "d_dark" };
+const RESIDUAL_MAPS = ["d_dark", "d_light"];
 const LIMIT = 4;
 const POSITION_NOTE = "zero-based, as the command line";
 const HIDDEN = "Overlays hidden: the open image is not the image of these results.";
@@ -61,6 +63,35 @@ export function currentPanels() {
 
 // -- colours -------------------------------------------------------------------------
 
+// [r, g, b] of a #RGB or #RRGGBB colour, or null.
+function rgbOf(text) {
+  const value = String(text || "").trim();
+  let match = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(value);
+  if (match) return match.slice(1).map((digit) => parseInt(digit + digit, 16));
+  match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(value);
+  return match ? match.slice(1).map((pair) => parseInt(pair, 16)) : null;
+}
+
+// The theme of the centre, read from the tokens of an element.
+function themeOf(element) {
+  const style = getComputedStyle(element);
+  const colour = (name, fallback) => {
+    const text = style.getPropertyValue(name).trim();
+    return rgbOf(text) ? text : fallback;
+  };
+  const well = colour("--well", THEME_DEFAULTS.well);
+  const hatch = colour("--hatch", THEME_DEFAULTS.hatch);
+  const residual = style.getPropertyValue("--residual-map").trim();
+  return {
+    well,
+    wellRgb: rgbOf(well),
+    hatchRgb: rgbOf(hatch),
+    box: colour("--box", THEME_DEFAULTS.box),
+    residual: RESIDUAL_MAPS.includes(residual) ? residual : THEME_DEFAULTS.residual,
+    key: `${well}|${hatch}|${residual}`,
+  };
+}
+
 function stretchOf(kind) {
   if (kind === "log") return (t) => Math.log10(1 + 999 * t) / 3;
   if (kind === "linear") return (t) => t;
@@ -70,7 +101,7 @@ function stretchOf(kind) {
 
 // An offscreen bitmap of an array, row 0 at the bottom; colour(value, index) writes
 // an RGB triplet into rgb, or returns false for the ground colour.
-function bitmapOf(array, colour) {
+function bitmapOf(array, colour, groundRgb) {
   const { rows, columns, values } = array;
   const canvas = document.createElement("canvas");
   canvas.width = columns;
@@ -85,7 +116,7 @@ function bitmapOf(array, colour) {
       const index = row * columns + column;
       const offset = 4 * (line + column);
       const painted = colour(values[index], index, rgb);
-      const source = painted ? rgb : GROUND_RGB;
+      const source = painted ? rgb : groundRgb;
       data[offset] = source[0];
       data[offset + 1] = source[1];
       data[offset + 2] = source[2];
@@ -113,7 +144,7 @@ function imageColour(lo, hi, kind, lut) {
   };
 }
 
-// The standardized residual from −4 to +4 in d_dark; masked pixels stay ground.
+// The standardized residual from −4 to +4 in a diverging map; masked pixels stay ground.
 function residualColour(lut, mask) {
   return (value, index, rgb) => {
     if (!lut || !Number.isFinite(value) || (mask && mask[index] === 1)) return false;
@@ -167,8 +198,8 @@ function limitsOf(data, mask) {
   return { lo: at(0.5), hi: at(99.5) };
 }
 
-// A "/" hatch tile in #A0B2BE on transparency, in device pixels.
-function hatchTile(ratio) {
+// A "/" hatch tile in the hatch colour on transparency, in device pixels.
+function hatchTile(ratio, rgb) {
   const period = Math.max(3, Math.round(6 * ratio));
   const width = Math.max(1, Math.round(2 * ratio));
   const tile = document.createElement("canvas");
@@ -180,9 +211,9 @@ function hatchTile(ratio) {
     for (let x = 0; x < period; x += 1) {
       if ((x + y) % period < width) {
         const offset = 4 * (y * period + x);
-        image.data[offset] = HATCH_RGB[0];
-        image.data[offset + 1] = HATCH_RGB[1];
-        image.data[offset + 2] = HATCH_RGB[2];
+        image.data[offset] = rgb[0];
+        image.data[offset + 1] = rgb[1];
+        image.data[offset + 2] = rgb[2];
         image.data[offset + 3] = 255;
       }
     }
@@ -230,12 +261,12 @@ function arrayRect(t) {
   };
 }
 
-function drawBitmap(canvas, size, bitmap, t) {
+function drawBitmap(canvas, size, bitmap, t, ground) {
   const context = canvas.getContext("2d");
   context.setTransform(1, 0, 0, 1, 0, 0);
   context.globalAlpha = 1;
   context.globalCompositeOperation = "source-over";
-  context.fillStyle = GROUND;
+  context.fillStyle = ground;
   context.fillRect(0, 0, canvas.width, canvas.height);
   if (!bitmap || !t) return;
   context.setTransform(size.sx, 0, 0, size.sy, 0, 0);
@@ -248,7 +279,7 @@ function drawBitmap(canvas, size, bitmap, t) {
 let scratch = null;
 
 // Hatch the pixels of a mask bitmap placed at rect (CSS px), at an opacity.
-function drawHatch(canvas, size, bitmap, rect, opacity) {
+function drawHatch(canvas, size, bitmap, rect, opacity, rgb) {
   if (!scratch) scratch = document.createElement("canvas");
   scratch.width = canvas.width;
   scratch.height = canvas.height;
@@ -258,7 +289,7 @@ function drawHatch(canvas, size, bitmap, rect, opacity) {
   work.drawImage(bitmap, rect.left, rect.top, rect.width, rect.height);
   work.setTransform(1, 0, 0, 1, 0, 0);
   work.globalCompositeOperation = "source-in";
-  work.fillStyle = work.createPattern(hatchTile(size.sx), "repeat");
+  work.fillStyle = work.createPattern(hatchTile(size.sx, rgb), "repeat");
   work.fillRect(0, 0, scratch.width, scratch.height);
   work.globalCompositeOperation = "source-over";
   const context = canvas.getContext("2d");
@@ -268,11 +299,11 @@ function drawHatch(canvas, size, bitmap, rect, opacity) {
   context.globalAlpha = 1;
 }
 
-function drawBox(canvas, size, rect, opacity) {
+function drawBox(canvas, size, rect, opacity, colour) {
   const context = canvas.getContext("2d");
   context.setTransform(size.sx, 0, 0, size.sy, 0, 0);
   context.globalAlpha = opacity;
-  context.strokeStyle = BOX_COLOUR;
+  context.strokeStyle = colour;
   context.lineWidth = 1.5;
   context.setLineDash([5, 4]);
   context.strokeRect(rect.left, rect.top, rect.width, rect.height);
@@ -419,6 +450,8 @@ const viewer = {
       });
     };
 
+    let theme = themeOf(root);
+
     // The DOM of each mode, built once per mode.
     const build = (next) => {
       observer.disconnect();
@@ -448,7 +481,7 @@ const viewer = {
           el("p", { class: "rkey", dataset: { out: "residual-key" } },
             el("span", { class: "rk-lab", text: "(data − model)/σ" }),
             el("span", { class: "rk-scale" }, el("span", { class: "rk-end", text: "−4" }),
-              el("span", { class: "rk-bar" }, swatch("d_dark", 64, 8)),
+              el("span", { class: "rk-bar" }, swatch(theme.residual, 64, 8)),
               el("span", { class: "rk-end", text: "+4" }))),
           el("p", { class: "key" }, el("span", { class: ["sw", "hatch"] }),
             "masked: excluded from the likelihood"),
@@ -477,15 +510,15 @@ const viewer = {
       const percentiles = (meta && meta.image.display_percentiles) || {};
       const lo = percentiles["p0.5"];
       const hi = percentiles["p99.5"];
-      const params = `${ui.map}|${ui.stretch}|${lo}|${hi}`;
+      const params = `${ui.map}|${ui.stretch}|${lo}|${hi}|${theme.key}`;
       const bitmap = cached("image", pixels, params,
-        () => bitmapOf(pixels, imageColour(lo, hi, ui.stretch, lut)));
+        () => bitmapOf(pixels, imageColour(lo, hi, ui.stretch, lut), theme.wellRgb));
       const size = prepare(parts.canvas);
       if (size.width < 1 || size.height < 1) return;
       const place = { origin: pixels.origin, block: pixels.block };
       const t = panelTransform({ width: size.width, height: size.height, columns: pixels.columns,
         rows: pixels.rows, zoom: ui.zoom, pan: ui.pan });
-      drawBitmap(parts.canvas, size, bitmap, t);
+      drawBitmap(parts.canvas, size, bitmap, t, theme.well);
       shownPanels = [{
         name: "image",
         element: parts.canvas,
@@ -508,11 +541,12 @@ const viewer = {
         const mask = state.results.arrays.fitting_mask;
         if (layers.fitting_mask.visible && mask) {
           const maskImage = cached("overlay-mask", mask, "mask", () => maskBitmap(mask));
-          drawHatch(parts.overlay, overlaySize, maskImage, rect, layers.fitting_mask.opacity);
+          drawHatch(parts.overlay, overlaySize, maskImage, rect, layers.fitting_mask.opacity,
+            theme.hatchRgb);
           keys.push(swatchKey("hatch", "fitting_mask: excluded from the likelihood"));
         }
         if (layers.cutout.visible) {
-          drawBox(parts.overlay, overlaySize, rect, layers.cutout.opacity);
+          drawBox(parts.overlay, overlaySize, rect, layers.cutout.opacity, theme.box);
           keys.push(swatchKey("box", "cutout box"));
         }
       } else if (payload) {
@@ -534,14 +568,16 @@ const viewer = {
       const limitsParams = "limits";
       const limits = cached("limits", arrays.data, limitsParams,
         () => limitsOf(arrays.data, arrays.fitting_mask));
-      const params = `${ui.map}|${ui.stretch}|${limits.lo}|${limits.hi}`;
+      const params = `${ui.map}|${ui.stretch}|${limits.lo}|${limits.hi}|${theme.key}`;
       const colour = () => imageColour(limits.lo, limits.hi, ui.stretch, tables[ui.map]);
+      const ground = theme.wellRgb;
       const bitmaps = {
-        data: cached("data", arrays.data, params, () => bitmapOf(arrays.data, colour())),
-        model: cached("model", arrays.model, params, () => bitmapOf(arrays.model, colour())),
-        residual: cached("residual", arrays.norm_residual, "residual",
+        data: cached("data", arrays.data, params, () => bitmapOf(arrays.data, colour(), ground)),
+        model: cached("model", arrays.model, params,
+          () => bitmapOf(arrays.model, colour(), ground)),
+        residual: cached("residual", arrays.norm_residual, `residual|${theme.key}`,
           () => bitmapOf(arrays.norm_residual,
-            residualColour(tables.d_dark, arrays.fitting_mask.values))),
+            residualColour(tables[theme.residual], arrays.fitting_mask.values), ground)),
       };
       const mask = cached("mask", arrays.fitting_mask, "mask",
         () => maskBitmap(arrays.fitting_mask));
@@ -554,14 +590,14 @@ const viewer = {
         if (size.width < 1 || size.height < 1) continue;
         const t = panelTransform({ width: size.width, height: size.height, columns: array.columns,
           rows: array.rows, zoom: ui.zoom, pan: ui.pan });
-        drawBitmap(canvas, size, bitmaps[name], t);
-        if (name === "residual") drawHatch(canvas, size, mask, arrayRect(t), 1);
+        drawBitmap(canvas, size, bitmaps[name], t, theme.well);
+        if (name === "residual") drawHatch(canvas, size, mask, arrayRect(t), 1, theme.hatchRgb);
         shownPanels.push({ name, element: canvas, transform: t, origin: { ...array.origin },
           block: array.block, frame: array.frame, array });
       }
       const footprint = payload.footprint;
       const radial = (payload.products || []).find((item) => item.key === "radial_profile");
-      parts.pointer.textContent = radial ? `Radial profile: ${radial.name} in FIGURES` : "";
+      parts.pointer.textContent = radial ? `Radial profile: ${radial.name}, with the figures` : "";
       parts.pointer.hidden = !radial;
       const shape = footprint.shape;
       setStrip([el("div", { class: "keys" },
@@ -588,6 +624,11 @@ const viewer = {
 
     const render = () => {
       frame = 0;
+      const next = themeOf(root);
+      if (next.key !== theme.key) {
+        theme = next;
+        if (mode === "results") build("results");
+      }
       const state = store.get();
       const { ui } = state;
       if (ui.step === "results") {
@@ -603,7 +644,7 @@ const viewer = {
       }
       const image = state.session && state.session.image;
       if (!image) {
-        messageMode("No image is open: open a FITS file in the Inspector.");
+        messageMode("No image is open: open a FITS file in the Open step.");
         return;
       }
       if (!state.image.pixels || state.image.key !== image.sha256) {

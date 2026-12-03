@@ -2,16 +2,17 @@
 // region visible at once. It draws the region frames and titles and mounts the
 // components of its table, each in a host of its own.
 import { el } from "../dom.js";
-import { dismiss } from "../store.js";
 import openView, { fileChip } from "../components/open.js";
 import viewer from "../components/viewer.js";
 import switches, { layers, layoutSwitch, stepTabs } from "../components/switches.js";
-import configView, { gainChip } from "../components/config.js";
+import configView, { gainChip, gainView } from "../components/config.js";
 import runView, { runButton } from "../components/run.js";
 import consoleView, { runs } from "../components/console.js";
 import resultsView, { maskCounts, maskPanel } from "../components/results.js";
 import figures, { cornerLarge } from "../components/figures.js";
 import products, { productList } from "../components/products.js";
+import notices from "../components/notices.js";
+import { brand, componentsOf, keyedHost, mountIn, unmountAll } from "./frame.js";
 
 const SPACER = "spacer";
 
@@ -22,8 +23,8 @@ const LEFT = [
   ["View", switches],
   ["Mask", maskCounts],
 ];
-const CENTRE = [viewer];
-const OVERLAY = { corner_large: cornerLarge };
+const CENTRE = [viewer, notices];
+const OVERLAY = { corner_large: [cornerLarge] };
 const BOTTOM = {
   console: [consoleView],
   runs: [runs],
@@ -35,51 +36,23 @@ const TABS = [
   ["figures", "Figures"],
 ];
 const INSPECTOR = {
-  open: [openView, configView],
+  open: [openView, gainView, configView],
   masks: [maskPanel],
   run: [runView],
   results: [resultsView],
 };
 
 function components() {
-  const all = [
-    ...TOPBAR.filter((entry) => entry !== SPACER),
-    ...LEFT.map(([, component]) => component),
-    ...CENTRE,
-    ...Object.values(OVERLAY),
-    ...Object.values(BOTTOM).flat(),
-    ...Object.values(INSPECTOR).flat(),
-  ];
-  return [...new Set(all)];
-}
-
-// Mount one component in a host of its own; returns the record to unmount it.
-function mountIn(parent, component, store) {
-  const host = el("div", { dataset: { component: component.name } });
-  parent.append(host);
-  const unmount = component.mount(host, store);
-  return { host, unmount };
-}
-
-function unmountAll(mounted) {
-  for (const { host, unmount } of mounted.splice(0)) {
-    if (typeof unmount === "function") unmount();
-    host.remove();
-  }
+  return componentsOf(TOPBAR, LEFT, CENTRE, OVERLAY, BOTTOM, INSPECTOR);
 }
 
 function mount(root, store) {
-  const mounted = { fixed: [], inspector: [], bottom: [], overlay: [] };
+  const mounted = { fixed: [], bottom: [] };
   root.replaceChildren();
   root.removeAttribute("data-overlay");
 
   // Top bar.
-  const topbar = el(
-    "header",
-    { class: "toolbar", dataset: { region: "topbar" } },
-    el("div", { class: "brand" }, el("img", { src: "/icons/favicon.svg", alt: "BayMorph" }),
-      el("span", { text: "BayMorph" })),
-  );
+  const topbar = el("header", { class: "toolbar", dataset: { region: "topbar" } }, brand());
   root.append(topbar);
   for (const entry of TOPBAR) {
     if (entry === SPACER) topbar.append(el("span", { class: "spacer" }));
@@ -100,13 +73,15 @@ function mount(root, store) {
   const centre = el("main", { class: "canvas", dataset: { region: "centre" } });
   root.append(centre);
   for (const component of CENTRE) mounted.fixed.push(mountIn(centre, component, store));
-  const notices = el("div", {
-    class: "notices",
-    dataset: { out: "notices" },
-    "aria-live": "polite",
-  });
   const overlayHost = el("div", { class: "overlayhost" });
-  centre.append(notices, overlayHost);
+  centre.append(overlayHost);
+  const overlay = keyedHost(overlayHost, OVERLAY, store, (state) => state.ui.overlay, {
+    onChange: (current) => {
+      if (current) root.dataset.overlay = current;
+      else root.removeAttribute("data-overlay");
+      overlayHost.classList.toggle("on", Boolean(current));
+    },
+  });
 
   // Bottom dock.
   const tabs = el("div", { class: "tabs", role: "tablist" });
@@ -127,24 +102,21 @@ function mount(root, store) {
   const inspectorBody = el("div", { class: "insp-body" });
   root.append(el("aside", { class: ["dock", "inspector"], dataset: { region: "inspector" } },
     el("h2", { class: "dock-title" }, "Inspector", stepTag), inspectorBody));
+  const inspector = keyedHost(inspectorBody, INSPECTOR, store, (state) => state.ui.step, {
+    fallback: "open",
+    onChange: () => {
+      stepTag.textContent = store.get().ui.step;
+      inspectorBody.scrollTop = 0;
+    },
+  });
 
-  let shown = { step: null, tab: null, overlay: undefined, notices: null };
+  let shownTab = null;
 
   const render = (state) => {
-    const { ui } = state;
+    inspector.render(state);
 
-    if (ui.step !== shown.step) {
-      unmountAll(mounted.inspector);
-      stepTag.textContent = ui.step;
-      for (const component of INSPECTOR[ui.step] || INSPECTOR.open) {
-        mounted.inspector.push(mountIn(inspectorBody, component, store));
-      }
-      inspectorBody.scrollTop = 0;
-      shown.step = ui.step;
-    }
-
-    const tab = BOTTOM[ui.bottomTab] ? ui.bottomTab : "console";
-    if (tab !== shown.tab) {
+    const tab = BOTTOM[state.ui.bottomTab] ? state.ui.bottomTab : "console";
+    if (tab !== shownTab) {
       unmountAll(mounted.bottom);
       bottomBody.replaceChildren();
       bottomBody.className = tab === "figures" ? "bottom-body figs-body" : "bottom-body";
@@ -156,42 +128,10 @@ function mount(root, store) {
         button.classList.toggle("on", on);
         button.setAttribute("aria-selected", on ? "true" : "false");
       }
-      shown.tab = tab;
+      shownTab = tab;
     }
 
-    const overlay = OVERLAY[ui.overlay] ? ui.overlay : null;
-    if (overlay !== shown.overlay) {
-      unmountAll(mounted.overlay);
-      if (overlay) {
-        root.dataset.overlay = overlay;
-        overlayHost.classList.add("on");
-        mounted.overlay.push(mountIn(overlayHost, OVERLAY[overlay], store));
-      } else {
-        root.removeAttribute("data-overlay");
-        overlayHost.classList.remove("on");
-      }
-      shown.overlay = overlay;
-    }
-
-    const noticeKey = JSON.stringify([state.connection, ui.notices]);
-    if (noticeKey !== shown.notices) {
-      const items = ui.notices.map((notice) => el("div", { class: ["notice", notice.kind] },
-        el("span", { class: "text", text: notice.text }),
-        el("button", {
-          type: "button",
-          class: "dismiss",
-          dataset: { ctl: "dismiss-notice", arg: notice.id },
-          "aria-label": "Dismiss",
-          text: "×",
-          on: { click: () => dismiss(store, notice.id) },
-        })));
-      if (state.connection === "retrying") {
-        items.unshift(el("div", { class: ["notice", "info"] },
-          el("span", { class: "text", text: "Reconnecting to the server…" })));
-      }
-      notices.replaceChildren(...items);
-      shown.notices = noticeKey;
-    }
+    overlay.render(state);
   };
 
   render(store.get());
@@ -199,10 +139,11 @@ function mount(root, store) {
 
   return () => {
     unsubscribe();
+    inspector.unmount();
+    overlay.unmount();
     for (const list of Object.values(mounted)) unmountAll(list);
     root.replaceChildren();
     root.removeAttribute("data-overlay");
-    shown = { step: null, tab: null, overlay: undefined, notices: null };
   };
 }
 

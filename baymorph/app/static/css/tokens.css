@@ -46,4 +46,13 @@
   --ring: 0 0 0 2px var(--app), 0 0 0 4px var(--accent-text);
   --ms-line: var(--line);
   --ms-text: var(--text-2);
+  --menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --sw-edge: rgba(242, 247, 248, 0.25);
+  --readout-bg: rgba(16, 28, 40, 0.92);
+  --notice-bg: rgba(16, 28, 40, 0.96);
+  --row-line: rgba(34, 53, 74, 0.6);
+  --cap-bg: rgba(7, 13, 19, 0.85);
+  /* the centre's canvases read --well, --hatch and --box as hex colours, and this map
+     for the residual: d_dark on a dark ground, d_light on a light one */
+  --residual-map: d_dark;
 }

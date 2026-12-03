@@ -1,0 +1,253 @@
+/* The Step by step layout: a light page. Header 60 px; the stepper 280 px (208 px below
+   1440 px of width); the sheet of the step with its figure column, its sections and its
+   footer. Every rule is scoped by body[data-layout="steps"]. */
+
+body[data-layout="steps"] {
+  --app: #F2F7F8;
+  --dock: #FFFFFF;
+  --dock-head: #FFFFFF;
+  --deep: #F2F7F8;
+  --line: #D5E1E5;
+  --field-line: #B9CAD1;
+  --dashed: #8AA1AD;
+  --well: #FFFFFF;
+  --text: #0B2A4A;
+  --text-2: #45627A;
+  --accent: #02587B;
+  --accent-text: #02587B;
+  --on-accent: #FFFFFF;
+  --current: #02587B;
+  --on-current: #FFFFFF;
+  --warn: #8A5A12;
+  --error: #B4441C;
+  --hatch: #606E7A;
+  --box: #F2F7F8;
+  --ring: 0 0 0 2px var(--app), 0 0 0 4px #0699B4;
+  --ms-line: var(--line);
+  --ms-text: var(--text-2);
+  --menu-shadow: 0 12px 32px rgba(11, 42, 74, 0.18);
+  --sw-edge: rgba(11, 42, 74, 0.25);
+  --readout-bg: rgba(255, 255, 255, 0.94);
+  --notice-bg: rgba(255, 255, 255, 0.97);
+  --row-line: #E3ECEF;
+  --cap-bg: rgba(255, 255, 255, 0.9);
+  --residual-map: d_light;
+}
+
+body[data-layout="steps"] #app {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  grid-template-rows: 60px minmax(0, 1fr);
+}
+
+/* ---------- regions ---------- */
+
+body[data-layout="steps"] .toolbar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  height: 60px;
+}
+
+body[data-layout="steps"] .side {
+  grid-column: 1;
+  grid-row: 2;
+  overflow: auto;
+  padding: 24px 20px;
+  border-right: 1px solid var(--line);
+}
+
+body[data-layout="steps"] .page {
+  grid-column: 2;
+  grid-row: 2;
+  position: relative;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 24px 24px;
+}
+
+body[data-layout="steps"] .steptitle {
+  margin: 4px 0 12px;
+  font-size: 26px;
+  line-height: 34px;
+  font-weight: 700;
+}
+
+body[data-layout="steps"] .sheet {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--dock);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+body[data-layout="steps"] .sheetbody {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 360px minmax(0, 1fr);
+  gap: 24px;
+  padding: 20px 24px;
+}
+
+body[data-layout="steps"] #app[data-step="run"] .sheetbody {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+body[data-layout="steps"] #app[data-step="run"] .figcol {
+  display: none;
+}
+
+body[data-layout="steps"] .figcol,
+body[data-layout="steps"] .sections {
+  min-height: 0;
+  overflow: auto;
+}
+
+body[data-layout="steps"] .figcol {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* the viewer: its strip (48 px) above one square */
+body[data-layout="steps"] .figure {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: 408px;
+  container-type: size;
+}
+
+body[data-layout="steps"] .figure .stage {
+  --fs: min(100cqw, 100cqh - 56px);
+  top: 56px;
+  left: calc((100cqw - var(--fs)) / 2);
+  width: var(--fs);
+  height: var(--fs);
+}
+
+body[data-layout="steps"] .figure .quad {
+  --sq: min((100cqw - 12px) / 2, (100cqh - 68px) / 2);
+  position: absolute;
+  top: 52px;
+  left: calc((100cqw - 2 * var(--sq) - 12px) / 2);
+  grid-template-columns: var(--sq) var(--sq);
+}
+
+body[data-layout="steps"] .figure .quad .sq {
+  width: var(--sq);
+  height: var(--sq);
+}
+
+body[data-layout="steps"] .sheetfoot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 24px;
+  border-top: 1px solid var(--line);
+}
+
+body[data-layout="steps"] .sheetfoot > [data-component="journey.stepFooter"] {
+  flex: 1;
+  min-width: 0;
+}
+
+body[data-layout="steps"] .stepfoot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+/* the large corner plot covers the body of the sheet */
+body[data-layout="steps"] .overlayhost {
+  inset: 0 0 64px;
+  background: var(--dock);
+  border-radius: 12px 12px 0 0;
+}
+
+body[data-layout="steps"] .overlayhost .cornerlarge {
+  --cs: min(640px, 100cqh - 56px);
+  padding: 16px 24px;
+}
+
+body[data-layout="steps"] .overlayhost .cornerlarge img {
+  width: var(--cs);
+  height: var(--cs);
+}
+
+body[data-layout="steps"] .notices {
+  left: auto;
+  bottom: auto;
+  top: 12px;
+  right: 24px;
+}
+
+/* ---------- the stepper ---------- */
+
+body[data-layout="steps"] .stepper ol {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+body[data-layout="steps"] .stepbtn {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+}
+
+body[data-layout="steps"] .stepbtn .num {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 2px solid var(--text-2);
+  border-radius: 50%;
+  font-weight: 700;
+}
+
+body[data-layout="steps"] .stepitem[data-state="current"] .num,
+body[data-layout="steps"] .stepitem[data-state="done"] .num {
+  border-color: var(--current);
+  background: var(--current);
+  color: var(--on-current);
+}
+
+body[data-layout="steps"] .stepbtn .head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 16px;
+  line-height: 24px;
+}
+
+body[data-layout="steps"] .stepbtn .summary {
+  display: block;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 1280 x 800 ---------- */
+
+@media (max-width: 1439px) {
+  body[data-layout="steps"] #app {
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+
+  body[data-layout="steps"] .sheetbody {
+    grid-template-columns: 300px minmax(0, 1fr);
+  }
+
+  body[data-layout="steps"] .figure {
+    height: 348px;
+  }
+}

@@ -317,7 +317,7 @@ code,
   background: var(--dock-head);
   border: 1px solid var(--field-line);
   border-radius: 6px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--menu-shadow);
   padding: 4px;
   z-index: 20;
 }
@@ -532,7 +532,7 @@ code,
 }
 
 .sw.hatch {
-  border: 1px solid rgba(242, 247, 248, 0.25);
+  border: 1px solid var(--sw-edge);
   background: repeating-linear-gradient(-45deg, var(--hatch) 0 1.4px, transparent 1.4px 3.5px)
     var(--well);
 }
@@ -715,7 +715,7 @@ code,
   padding: 2px 8px;
   border: 1px solid var(--line);
   border-radius: 4px;
-  background: rgba(16, 28, 40, 0.92);
+  background: var(--readout-bg);
   color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
@@ -806,7 +806,7 @@ code,
 .rkey .rk-bar {
   display: block;
   flex: none;
-  border: 1px solid rgba(242, 247, 248, 0.25);
+  border: 1px solid var(--sw-edge);
 }
 
 .rkey .rk-bar canvas {
@@ -908,7 +908,7 @@ code,
   border: 1px solid var(--line);
   border-left: 3px solid var(--accent-text);
   border-radius: 4px;
-  background: rgba(16, 28, 40, 0.96);
+  background: var(--notice-bg);
   color: var(--text);
 }
 
@@ -1423,7 +1423,7 @@ table {
 }
 
 .dense td {
-  border-bottom: 1px solid rgba(34, 53, 74, 0.6);
+  border-bottom: 1px solid var(--row-line);
 }
 
 .dense td.mono,
@@ -1698,7 +1698,7 @@ table {
   right: 8px;
   top: 36px;
   padding: 0 4px;
-  background: rgba(7, 13, 19, 0.85);
+  background: var(--cap-bg);
   color: var(--text-2);
 }
 

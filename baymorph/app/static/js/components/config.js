@@ -1,4 +1,4 @@
-// Configuration part of the Open inspector, and the effective-gain chip of the top bar.
+// The configuration file, the effective-gain decision and the effective-gain chip.
 //
 // The editor holds the saved file's text, or the user's unsaved draft (ui.configDraft); a
 // fit always runs the saved file, so a draft is saved before any run and is never discarded
@@ -64,23 +64,18 @@ function setValue(input, value) {
 
 let groups = 0;
 
+// The configuration file: path, Load, Validate, Save, Discard, Save as and the editor.
 const configView = {
   name: "config.default",
-  functions: ["config_load", "config_validate", "config_save", "config_save_as", "gain"],
+  functions: ["config_load", "config_validate", "config_save", "config_save_as"],
   mount(element, store) {
-    groups += 1;
-    const group = `gain-source-${groups}`;
     let alive = true;
     let busy = false;
     let configMessage = "";
-    let gainMessage = "";
-    let sources = [];
-    let shownSources = null;
     const refresh = () => {
       if (alive) render(store.get());
     };
 
-    // Configuration -------------------------------------------------------------------------
     const pathInput = el("input", {
       class: "input",
       type: "text",
@@ -132,7 +127,7 @@ const configView = {
       dataset: { field: "yaml" },
       on: { input: () => edit(editor.value) },
     });
-    const configSection = el("section", { class: "sec" },
+    element.append(el("section", { class: "sec" },
       el("h3", {}, "Configuration"),
       el("label", { class: "field" }, el("span", { class: "k" }, "path"), pathInput),
       el("div", { class: "btnrow" }, loadButton, validateButton, saveButton, discardButton),
@@ -144,39 +139,8 @@ const configView = {
       draftNote,
       message,
       validation,
-      editor);
+      editor));
 
-    // Effective gain ------------------------------------------------------------------------
-    const sourceRow = el("div", { class: "row", role: "radiogroup", "aria-label": "Source" });
-    const valueLabel = el("span", { class: "k" }, "gain");
-    const valueInput = el("input", {
-      class: "input",
-      type: "number",
-      step: "any",
-      min: "0",
-      dataset: { field: "gain-value" },
-      on: {
-        input: () => store.setUi({
-          gainDraft: { source: gainChoice(store.get()).source, value: valueInput.value },
-        }),
-      },
-    });
-    const applyButton = button("Apply", "gain", () => run(apply));
-    const applyReason = el("p", { class: "why" });
-    const gainError = el("p", { class: ["msg", "error"] });
-    const gainBlock = el("div", { class: "gain" },
-      el("h3", {}, "Effective gain"),
-      sourceRow,
-      el("div", { class: "row" },
-        el("label", { class: "field" }, valueLabel, valueInput),
-        applyButton),
-      applyReason,
-      gainError,
-      el("p", { class: "note" }, GAIN_NOTE));
-
-    element.append(gainBlock, configSection);
-
-    // Actions -------------------------------------------------------------------------------
     async function run(action) {
       if (busy) return;
       busy = true;
@@ -256,6 +220,115 @@ const configView = {
       }
     }
 
+    function render(state) {
+      const config = state.session && state.session.config;
+      const draft = state.ui.configDraft;
+      const base = state.ui.configBase;
+      setValue(pathInput, state.ui.configPath);
+      pathInput.placeholder = config ? config.path : "configs/<name>.yaml";
+      loadButton.disabled = busy || draft !== null
+        || !(state.ui.configPath.trim() || (config && config.path));
+      setText(loadReason, draft !== null ? LOAD_REASON : "");
+      validateButton.disabled = busy || !config;
+      saveButton.disabled = busy || draft === null || !base;
+      discardButton.disabled = draft === null;
+      setValue(nameInput, state.ui.saveAsName);
+      saveAsButton.disabled = busy || !config || !state.ui.saveAsName.trim();
+      commentsWarning.hidden = !state.ui.commentsDropped;
+      const elsewhere = draft !== null && base && config && base.path !== config.path;
+      draftNote.hidden = !elsewhere;
+      setText(draftNote, elsewhere ? `This draft belongs to ${base.path}.` : "");
+      setText(message, configMessage);
+      message.hidden = !configMessage;
+
+      const shown = state.ui.validation
+        ? { label: "editor", result: state.ui.validation }
+        : config ? { label: "saved file", result: config.validation } : null;
+      validation.replaceChildren(...(shown && shown.result ? [
+        el("span", { class: "k" }, `${shown.label}: `),
+        String(shown.result.message ?? (shown.result.valid ? "valid" : "not valid")),
+      ] : []));
+      validation.classList.toggle("ok", Boolean(shown && shown.result && shown.result.valid));
+      validation.classList.toggle("error",
+        Boolean(shown && shown.result && shown.result.valid === false));
+
+      editor.readOnly = !config;
+      editor.placeholder = config ? "" : NO_CONFIG;
+      setValue(editor, editorText(state));
+    }
+
+    render(store.get());
+    const unsubscribe = store.subscribe(render);
+    return () => {
+      alive = false;
+      unsubscribe();
+      element.replaceChildren();
+    };
+  },
+};
+
+// The one decision the user must take: the effective gain (its source, and the value of
+// the sources that carry one). Apply writes the change into the editor as a draft,
+// through the server; nothing is written until Save.
+export const gainView = {
+  name: "config.gain",
+  functions: ["gain"],
+  mount(element, store) {
+    groups += 1;
+    const group = `gain-source-${groups}`;
+    let alive = true;
+    let busy = false;
+    let gainMessage = "";
+    let sources = [];
+    let shownSources = null;
+    const refresh = () => {
+      if (alive) render(store.get());
+    };
+
+    const sourceRow = el("div", { class: "row", role: "radiogroup", "aria-label": "Source" });
+    const valueLabel = el("span", { class: "k" }, "gain");
+    const valueInput = el("input", {
+      class: "input",
+      type: "number",
+      step: "any",
+      min: "0",
+      dataset: { field: "gain-value" },
+      on: {
+        input: () => store.setUi({
+          gainDraft: { source: gainChoice(store.get()).source, value: valueInput.value },
+        }),
+      },
+    });
+    const applyButton = el("button", {
+      class: "btn",
+      type: "button",
+      dataset: { fn: "gain" },
+      on: { click: () => run(apply) },
+    }, "Apply");
+    const applyReason = el("p", { class: "why" });
+    const gainError = el("p", { class: ["msg", "error"] });
+    element.append(el("div", { class: "gain" },
+      el("h3", {}, "Effective gain"),
+      sourceRow,
+      el("div", { class: "row" },
+        el("label", { class: "field" }, valueLabel, valueInput),
+        applyButton),
+      applyReason,
+      gainError,
+      el("p", { class: "note" }, GAIN_NOTE)));
+
+    async function run(action) {
+      if (busy) return;
+      busy = true;
+      refresh();
+      try {
+        await action();
+      } finally {
+        busy = false;
+        refresh();
+      }
+    }
+
     async function apply() {
       const state = store.get();
       const config = state.session && state.session.config;
@@ -295,7 +368,6 @@ const configView = {
       }
     }
 
-    // Rendering -----------------------------------------------------------------------------
     function renderSources(choice, disabled) {
       const key = sources.join("|");
       if (key !== shownSources) {
@@ -330,39 +402,6 @@ const configView = {
     function render(state) {
       const config = state.session && state.session.config;
       const draft = state.ui.configDraft;
-      const base = state.ui.configBase;
-      setValue(pathInput, state.ui.configPath);
-      pathInput.placeholder = config ? config.path : "configs/<name>.yaml";
-      loadButton.disabled = busy || draft !== null
-        || !(state.ui.configPath.trim() || (config && config.path));
-      setText(loadReason, draft !== null ? LOAD_REASON : "");
-      validateButton.disabled = busy || !config;
-      saveButton.disabled = busy || draft === null || !base;
-      discardButton.disabled = draft === null;
-      setValue(nameInput, state.ui.saveAsName);
-      saveAsButton.disabled = busy || !config || !state.ui.saveAsName.trim();
-      commentsWarning.hidden = !state.ui.commentsDropped;
-      const elsewhere = draft !== null && base && config && base.path !== config.path;
-      draftNote.hidden = !elsewhere;
-      setText(draftNote, elsewhere ? `This draft belongs to ${base.path}.` : "");
-      setText(message, configMessage);
-      message.hidden = !configMessage;
-
-      const shown = state.ui.validation
-        ? { label: "editor", result: state.ui.validation }
-        : config ? { label: "saved file", result: config.validation } : null;
-      validation.replaceChildren(...(shown && shown.result ? [
-        el("span", { class: "k" }, `${shown.label}: `),
-        String(shown.result.message ?? (shown.result.valid ? "valid" : "not valid")),
-      ] : []));
-      validation.classList.toggle("ok", Boolean(shown && shown.result && shown.result.valid));
-      validation.classList.toggle("error",
-        Boolean(shown && shown.result && shown.result.valid === false));
-
-      editor.readOnly = !config;
-      editor.placeholder = config ? "" : NO_CONFIG;
-      setValue(editor, editorText(state));
-
       const choice = gainChoice(state);
       const valueKey = VALUE_KEYS[choice.source];
       renderSources(choice, !config);

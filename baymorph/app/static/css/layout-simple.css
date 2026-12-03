@@ -1,0 +1,215 @@
+/* The Simple layout: the image first, on the logo's navy ground. Header 64 px; the stage
+   on the left; one glass panel on the right (540 px, 460 px below 1440 px of width); the
+   journey rail, 56 px, at the bottom. Every rule is scoped by body[data-layout="simple"]. */
+
+body[data-layout="simple"] {
+  --app: #0A2C50;
+  --dock: #082341;
+  --dock-head: #0B2A4A;
+  --deep: #071F3A;
+  --line: #1F4566;
+  --field-line: #3C6A8A;
+  --dashed: #5F8BA6;
+  --well: #0A2C50;
+  --text: #F2F7F8;
+  --text-2: #A9C3D1;
+  --accent: #0699B4;
+  --accent-text: #96D8DF;
+  --on-accent: #071F3A;
+  --current: #0699B4;
+  --on-current: #071F3A;
+  --warn: #FCD39F;
+  --error: #FC9770;
+  --hatch: #A0B2BE;
+  --box: #F2F7F8;
+  --ring: 0 0 0 2px var(--app), 0 0 0 4px #6EB8CE;
+  --ms-line: rgba(150, 216, 223, 0.5);
+  --ms-text: var(--text-2);
+  --menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --sw-edge: rgba(242, 247, 248, 0.25);
+  --readout-bg: rgba(8, 35, 65, 0.92);
+  --notice-bg: rgba(8, 35, 65, 0.96);
+  --row-line: rgba(150, 216, 223, 0.1);
+  --cap-bg: rgba(7, 31, 58, 0.85);
+  --residual-map: d_dark;
+  background: radial-gradient(circle at 40% 45%, #0E3A63 0%, #0A2C50 45%, #071F3A 100%);
+}
+
+body[data-layout="simple"] #app {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 540px;
+  grid-template-rows: 64px minmax(0, 1fr) 56px;
+}
+
+/* ---------- regions ---------- */
+
+body[data-layout="simple"] .toolbar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  height: 64px;
+  background: #071F3A;
+}
+
+body[data-layout="simple"] .stagearea {
+  grid-column: 1;
+  grid-row: 2;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+}
+
+body[data-layout="simple"] .stageview {
+  position: absolute;
+  inset: 16px 24px 96px 64px;
+  container-type: size;
+}
+
+body[data-layout="simple"] .stageview .stage {
+  --fs: min(100cqw, 100cqh - 56px);
+  top: 56px;
+  left: 0;
+  width: var(--fs);
+  height: var(--fs);
+}
+
+body[data-layout="simple"] .stageview .quad {
+  --sq: min((100cqw - 16px) / 2, (100cqh - 72px) / 2);
+  position: absolute;
+  top: 52px;
+  left: 0;
+  grid-template-columns: var(--sq) var(--sq);
+}
+
+body[data-layout="simple"] .stageview .quad .sq {
+  width: var(--sq);
+  height: var(--sq);
+}
+
+body[data-layout="simple"] .stagetools {
+  position: absolute;
+  left: 64px;
+  right: 24px;
+  bottom: 16px;
+  max-height: 72px;
+  overflow: hidden;
+}
+
+body[data-layout="simple"] .panel {
+  grid-column: 2;
+  grid-row: 2;
+  min-height: 0;
+  margin: 16px 24px 16px 0;
+  display: flex;
+  flex-direction: column;
+  background: rgba(8, 35, 65, 0.82);
+  border: 1px solid rgba(150, 216, 223, 0.18);
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+body[data-layout="simple"] .paneltitle {
+  padding: 20px 28px 8px;
+  font-size: 30px;
+  line-height: 38px;
+  font-weight: 300;
+}
+
+body[data-layout="simple"] .panelhead {
+  padding: 0 28px;
+}
+
+body[data-layout="simple"] .panelbody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 28px 16px;
+}
+
+body[data-layout="simple"] .panelfoot {
+  padding: 12px 28px 16px;
+  border-top: 1px solid rgba(150, 216, 223, 0.1);
+}
+
+body[data-layout="simple"] .stepfoot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+body[data-layout="simple"] .stepfoot .stepno {
+  display: none;
+}
+
+body[data-layout="simple"] .railbox {
+  grid-column: 1 / -1;
+  grid-row: 3;
+}
+
+body[data-layout="simple"] .rail ol {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+}
+
+body[data-layout="simple"] .rail .track {
+  width: 160px;
+  height: 1px;
+  background: rgba(150, 216, 223, 0.5);
+}
+
+body[data-layout="simple"] .railbtn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+body[data-layout="simple"] .railbtn .dot {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--accent-text);
+  border-radius: 50%;
+}
+
+body[data-layout="simple"] .railitem[data-state="current"] .dot,
+body[data-layout="simple"] .railitem[data-state="done"] .dot {
+  background: var(--accent-text);
+}
+
+body[data-layout="simple"] .railitem[data-state="current"] .label {
+  font-weight: 700;
+}
+
+/* the large corner plot covers the stage */
+body[data-layout="simple"] .overlayhost {
+  inset: 16px 24px 16px 64px;
+  background: var(--app);
+  container-type: size;
+}
+
+body[data-layout="simple"] .overlayhost .cornerlarge {
+  --cs: min(640px, 100cqh - 56px, 100cqw);
+}
+
+body[data-layout="simple"] .overlayhost .cornerlarge img {
+  width: var(--cs);
+  height: var(--cs);
+}
+
+body[data-layout="simple"] .notices {
+  left: auto;
+  bottom: auto;
+  top: 12px;
+  right: 24px;
+}
+
+/* ---------- 1280 x 800 ---------- */
+
+@media (max-width: 1439px) {
+  body[data-layout="simple"] #app {
+    grid-template-columns: minmax(0, 1fr) 460px;
+  }
+}
