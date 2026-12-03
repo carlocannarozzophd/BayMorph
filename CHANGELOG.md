@@ -156,6 +156,15 @@ and the project follows Semantic Versioning in spirit.
   returns record no period. The sampling is unchanged. A joint result saved
   by an earlier version records no periodic parameters, so its summaries
   stay linear.
+* A preparation made by 0.6.0 is no longer reused. 0.7.0 corrected the sky
+  scale and the sky plateau that the preparation computes for an image in
+  small physical units, such as erg/s/cm2/A, yet it reused without a word
+  the preparation of such an image made by 0.6.0: on a simulated image
+  scaled to such values, the background of that preparation was 0.32
+  percent high and its noise map 1.68 percent high at every pixel. The prepared products now
+  record a new version of their identity, and a preparation of an earlier
+  version, made by 0.7.0 or earlier, is refused before it is used, with a
+  message that names its version.
 
 ### Upgrading from 0.7.0
 
@@ -178,6 +187,16 @@ and the project follows Semantic Versioning in spirit.
 * Correct a `data.target_position` that lies outside the image, which 0.7.0
   accepted by preparing the detected source nearest to it: the preparation
   now refuses it before it writes any file.
+* Prepare every image again: a preparation made by 0.7.0 or earlier is
+  refused, also when its image, mask and settings are unchanged. Give the
+  analysis a new `object.name`, so that the earlier products stay as they
+  are, or set `outputs.overwrite: true`. The background and the noise map
+  of an image in small physical units prepared by 0.6.0 change, and so do
+  the fits made on them. Under `outputs.overwrite: true`, `fit()` then
+  refuses the sky correlation `correlated_gaussian_noise.npz` and the
+  factorizations in `correlated_gaussian_vecchia/` measured on the earlier
+  preparation: delete both from `image_preparation/`, or use a new
+  `object.name`.
 
 ---
 

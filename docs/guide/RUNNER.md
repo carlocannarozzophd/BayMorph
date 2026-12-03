@@ -92,7 +92,14 @@ The preparation and PSF stages can be run again at no cost: when the
 products of the same configuration already exist and still match their
 inputs, the runner loads them and says so instead of rebuilding them; when
 they no longer match, it stops with an error rather than use them. An
-interrupted analysis therefore continues by running it again.
+interrupted analysis therefore continues by running it again. A
+preparation that records another version of the identity of the prepared
+products is refused too, with an error that names both versions: a release
+raises that version when its preparation makes other products from the
+same inputs, and every preparation made by 0.7.0 or earlier records an
+earlier one. Prepare the image again under a new `object.name`, or with
+`outputs.overwrite: true`, which keeps the measured sky correlation (see
+below).
 
 A finished fit is never overwritten by accident. With
 `outputs.overwrite: false`, the default, `fit()` reloads the finished fit of

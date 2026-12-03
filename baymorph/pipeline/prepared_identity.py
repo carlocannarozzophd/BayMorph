@@ -20,7 +20,13 @@ from baymorph.pipeline.opening import (
     open_configured_observation,
 )
 
-PREPARED_INPUT_IDENTITY_VERSION = 2
+# Version of the identity of the prepared products. A release whose preparation
+# makes other products from the same inputs raises it, so that products of the
+# earlier preparation are refused rather than reused. Version 3 refuses every
+# product of version 2, written by 0.7.0 and earlier: 0.7.0 changed the sky
+# scale and the sky plateau of an image in small physical units without raising
+# it, and reused such a preparation made by 0.6.0.
+PREPARED_INPUT_IDENTITY_VERSION = 3
 
 _CONTENT_IDENTITIES: dict[tuple, dict[str, Any]] = {}
 
@@ -382,12 +388,35 @@ def validate_prepared_input_identity(
     The saved generator identity records which BayMorph sources produced the
     preparation bundle.  It is provenance, not part of the scientific input
     identity consumed by later inference code.  Fit-only source changes may
-    therefore use a self-consistent saved bundle without rewriting it.
+    therefore use a self-consistent saved bundle without rewriting it.  A
+    change of the preparation that makes other products from the same inputs
+    raises :data:`PREPARED_INPUT_IDENTITY_VERSION` instead, and products of
+    another version are refused before the inputs are read.
+
+    Raises
+    ------
+    RuntimeError
+        If the saved identity is not a mapping, records another identity
+        version, lacks its generator provenance, or does not match the
+        current FITS, curated mask or preparation settings.
     """
     if not isinstance(saved_identity, Mapping):
         raise RuntimeError(
             "Saved image-preparation products have no immutable input "
             "identity. Re-run image preparation before inference."
+        )
+
+    saved_version = saved_identity.get("schema_version")
+
+    if saved_version != PREPARED_INPUT_IDENTITY_VERSION:
+        raise RuntimeError(
+            "Saved image-preparation products were made by another version of "
+            f"the preparation (input identity version {saved_version!r}; this "
+            f"BayMorph reads version {PREPARED_INPUT_IDENTITY_VERSION}), which "
+            "can compute other products from the same inputs; they cannot be "
+            "used for inference. Re-run image preparation in a new output "
+            "namespace, such as a new object.name, or with "
+            "outputs.overwrite: true."
         )
 
     saved_generator = saved_identity.get("generator")

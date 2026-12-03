@@ -210,6 +210,43 @@ def test_fit_only_source_change_preserves_producer_provenance(
     assert validate_prepared_input_identity(identity, config) is None
 
 
+def test_validation_refuses_products_of_another_identity_version(tmp_path):
+    """Products of another version of the preparation are never reused.
+
+    0.6.0 and 0.7.0 both wrote version 2, although 0.7.0 computes other sky
+    scales and sky plateaus than 0.6.0 for an image in small physical units,
+    so 0.7.0 reused a preparation of 0.6.0. Version 3 refuses it, whatever
+    else matches and before the inputs are read; an identity of the current
+    version is accepted.
+    """
+    image_path = tmp_path / "source.fits"
+    _write_science_fits(image_path)
+    config = _config(tmp_path, image_path)
+    current = build_prepared_input_identity(config)
+    earlier = {
+        **current,
+        "schema_version": 2,
+        "generator": {**current["generator"], "package_version": "0.6.0"},
+    }
+
+    assert PREPARED_INPUT_IDENTITY_VERSION == 3
+    assert validate_prepared_input_identity(current, config) is None
+
+    with pytest.raises(
+        RuntimeError,
+        match=(
+            r"made by another version of the preparation \(input identity "
+            r"version 2; this BayMorph reads version 3\)"
+        ),
+    ):
+        validate_prepared_input_identity(earlier, config)
+
+    image_path.unlink()
+
+    with pytest.raises(RuntimeError, match="another version of the preparation"):
+        validate_prepared_input_identity(earlier, config)
+
+
 def test_validation_requires_saved_generator_provenance(tmp_path):
     """A preparation bundle must retain its producer identity."""
     image_path = tmp_path / "source.fits"

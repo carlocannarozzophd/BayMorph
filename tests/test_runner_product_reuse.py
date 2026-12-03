@@ -10,6 +10,7 @@ import pytest
 import yaml
 from astropy.io import fits
 
+import baymorph.pipeline.prepared_identity as prepared_identity
 from baymorph import BayMorphRunner
 from baymorph.pipeline import (
     pipeline_paths,
@@ -80,6 +81,20 @@ def _preparation_state(
         for path in sorted(directory.iterdir())
         if path.is_file()
     }
+
+
+def _saved_identity_version(
+    runner: BayMorphRunner,
+) -> object:
+    """Return the identity version recorded by the persisted preparation."""
+    directory = pipeline_paths(runner.config)["image_preparation"]["dir"]
+    metadata = json.loads(
+        (directory / "image_preparation_metadata.json").read_text(
+            encoding="utf-8",
+        )
+    )
+
+    return metadata["input_identity"]["schema_version"]
 
 
 def _empirical_psf_runner(
@@ -249,6 +264,60 @@ def test_prepare_image_rejects_products_from_different_inputs(
         match="do not match the current immutable inputs",
     ):
         runner.prepare_image()
+
+
+def test_prepare_image_refuses_products_of_an_earlier_identity_version(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A preparation of an earlier identity version is refused, then rebuilt.
+
+    The products are written with the inputs and settings of the run, as a
+    release of identity version 2 wrote them. Reuse refuses them and leaves
+    them untouched; ``outputs.overwrite: true`` prepares the image again,
+    and that preparation is reused.
+    """
+    runner = _simulated_runner(
+        tmp_path,
+        overwrite=False,
+    )
+    runner.simulate()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            prepared_identity,
+            "PREPARED_INPUT_IDENTITY_VERSION",
+            2,
+        )
+        runner.prepare_image()
+
+    earlier = _preparation_state(runner)
+
+    assert _saved_identity_version(runner) == 2
+
+    with pytest.raises(
+        RuntimeError,
+        match="made by another version of the preparation",
+    ):
+        runner.prepare_image()
+
+    assert _preparation_state(runner) == earlier
+
+    _simulated_runner(
+        tmp_path,
+        overwrite=True,
+    ).prepare_image()
+    rebuilt = _preparation_state(runner)
+
+    assert rebuilt != earlier
+    assert (
+        _saved_identity_version(runner)
+        == prepared_identity.PREPARED_INPUT_IDENTITY_VERSION
+    )
+
+    runner.prepare_image()
+
+    assert _preparation_state(runner) == rebuilt
 
 
 def test_psf_stages_reuse_accepted_products(
