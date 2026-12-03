@@ -41,6 +41,22 @@ def test_app_is_absent_from_the_help_of_baymorph(
         assert re.search(rf"^\s+{command}\s", text, re.MULTILINE), command
 
 
+def test_the_usage_line_lists_every_public_command() -> None:
+    # The metavar is written by hand, to keep app out of the usage line: a new
+    # public command must be added to it, or it would drop out of that line.
+    parser = _build_parser()
+    (commands,) = [
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    ]
+    listed = [choice.dest for choice in commands._choices_actions]
+
+    assert tuple(listed) == PUBLIC_COMMANDS
+    assert commands.metavar == "{" + ",".join(listed) + "}"
+    assert set(commands.choices) == {*PUBLIC_COMMANDS, "app"}
+
+
 def test_the_help_of_app_says_it_is_a_preview(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

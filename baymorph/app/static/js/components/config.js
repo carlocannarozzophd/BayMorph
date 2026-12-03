@@ -7,7 +7,7 @@
 
 import { get, mutate, post } from "../api.js";
 import { el } from "../dom.js";
-import { declaredGain } from "../flow.js";
+import { currentSummary, declaredGain } from "../flow.js";
 
 const LOAD_REASON = "Save, save as or discard your edits first.";
 const APPLY_REASON = "The gain is applied to the saved file: save or discard your edits first.";
@@ -31,13 +31,6 @@ function editorText(state) {
   const config = state.session && state.session.config;
   if (state.ui.configDraft !== null) return state.ui.configDraft;
   return config ? config.text : "";
-}
-
-function currentSummary(state) {
-  const config = state.session && state.session.config;
-  const summary = state.summary;
-  if (!config || !summary.data || summary.key !== `${config.path}|${config.sha256}`) return null;
-  return summary.data;
 }
 
 function valueText(value) {
@@ -270,9 +263,10 @@ const configView = {
 
 // The one decision the user must take: the effective gain (its source, and the value of
 // the sources that carry one). Apply writes the change into the editor as a draft,
-// through the server; nothing is written until Save. Until the saved configuration
-// declares a gain, the section is marked data-state="needed" and its heading reads
+// through the server; nothing is written until Save. While the saved configuration
+// declares no gain, the section is marked data-state="needed" and its heading reads
 // «Effective gain» then «needs your decision»; each layout draws that state its own way.
+// Before a configuration's summary is read the state is "pending", drawn plainly.
 export const gainView = {
   name: "config.gain",
   functions: ["gain"],
@@ -413,8 +407,10 @@ export const gainView = {
       const draft = state.ui.configDraft;
       const choice = gainChoice(state);
       const valueKey = VALUE_KEYS[choice.source];
-      const needed = !declaredGain(state);
-      const mark = needed ? "needed" : "declared";
+      // undefined while no configuration's summary is read: neither needed nor declared
+      const gain = declaredGain(state);
+      const needed = gain === null;
+      const mark = gain === undefined ? "pending" : needed ? "needed" : "declared";
       if (box.dataset.state !== mark) box.dataset.state = mark;
       if (need.hidden === needed) need.hidden = !needed;
       renderSources(choice, !config);

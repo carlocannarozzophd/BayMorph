@@ -455,13 +455,27 @@ function savedLayout() {
       fromCookie = null;
     }
   }
-  return fromCookie || layoutName(localStorage.getItem(LAYOUT_KEY)) || DEFAULT_LAYOUT;
+  return fromCookie || layoutName(storedLayout()) || DEFAULT_LAYOUT;
+}
+
+// The localStorage copy, or null: a browser that blocks site data throws on any access to
+// it, and the page must still start, with the cookie or the default.
+function storedLayout() {
+  try {
+    return localStorage.getItem(LAYOUT_KEY);
+  } catch {
+    return null;
+  }
 }
 
 function saveLayout(name) {
   document.cookie =
     `${LAYOUT_KEY}=${name}; Max-Age=${LAYOUT_MAX_AGE}; Path=/; SameSite=Strict`;
-  localStorage.setItem(LAYOUT_KEY, name);
+  try {
+    localStorage.setItem(LAYOUT_KEY, name);
+  } catch {
+    // Site data blocked: the cookie, when allowed, still keeps the choice.
+  }
 }
 
 // -- start ---------------------------------------------------------------------------

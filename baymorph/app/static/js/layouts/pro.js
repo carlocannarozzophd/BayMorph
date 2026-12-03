@@ -115,7 +115,7 @@ function mount(root, store) {
   const render = (state) => {
     inspector.render(state);
 
-    const tab = BOTTOM[state.ui.bottomTab] ? state.ui.bottomTab : "console";
+    const tab = Object.hasOwn(BOTTOM, state.ui.bottomTab) ? state.ui.bottomTab : "console";
     if (tab !== shownTab) {
       unmountAll(mounted.bottom);
       bottomBody.replaceChildren();

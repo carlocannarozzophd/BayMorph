@@ -6,6 +6,7 @@
 
 import { mutate } from "../api.js";
 import { el } from "../dom.js";
+import { currentSummary } from "../flow.js";
 import { consoleRun, notify, runningRun } from "../store.js";
 import { clockTime, labelNodes } from "./results.js";
 
@@ -73,13 +74,6 @@ export function shellQuote(text) {
 }
 
 // The summary of the loaded configuration, or null while it is missing or stale.
-function currentSummary(state) {
-  const config = state.session && state.session.config;
-  const summary = state.summary;
-  if (!config || !summary.data || summary.key !== `${config.path}|${config.sha256}`) return null;
-  return summary.data;
-}
-
 function fastRefused(state) {
   const summary = currentSummary(state);
   return Boolean(summary && summary.comparison_enabled === true);

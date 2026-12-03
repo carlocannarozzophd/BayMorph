@@ -960,3 +960,60 @@ def test_the_run_states_read_as_the_package_means_them(app, browser) -> None:
     press(browser, f'{INSPECTOR} [data-fn="cancel"]')
     run_state(browser, "cancelled", 30)
     assert browser.problems() == []
+
+
+def test_a_subscriber_that_throws_does_not_stop_the_others(app, browser) -> None:
+    start_page(browser, app, 1440, 900)
+    browser.eval(
+        "(() => { const store = window.__baymorph.store; window.__counted = 0;"
+        " store.subscribe(() => { throw new Error('a broken subscriber'); });"
+        " store.subscribe(() => { window.__counted += 1; });"
+        " store.setUi({ zoom: 2 }); })()"
+    )
+
+    # The subscriber after the broken one still runs, and the error is reported.
+    browser.wait("window.__counted > 0")
+    assert browser.eval(f"{STATE}.ui.zoom") == 2
+    assert any("a broken subscriber" in problem for problem in browser.problems())
+
+
+def test_the_viewer_display_statistics_agree_with_the_engine(app, browser) -> None:
+    start_page(browser, app, 1440, 900)
+    noisy = np.random.default_rng(20261203).normal(10.0, 2.0, 500)
+    noisy[:5] = 900.0
+    source = [1] * 5 + [0] * 495
+    cases = [
+        ([], None),
+        ([7.0] * 9, None),
+        ([1.0, 1.0, 1.0, 2.0], None),
+        ([5.0], None),
+        ([-1.7e308, -1.0e308, -0.3e308], None),
+        ([3.0, float("nan"), 4.0, 9.0, 3.5, 4.5], None),
+        (noisy.tolist(), None),
+        (noisy.tolist(), source),
+        # Every pixel masked: the viewer falls back to every finite pixel.
+        (noisy.tolist(), [1] * 500),
+    ]
+
+    for values, mask in cases:
+        # NaN is not JSON: the page builds it from null.
+        listed = json.dumps([None if value != value else value for value in values])
+        computed = browser.eval(
+            "import('/js/components/viewer.js').then((viewer) =>"
+            f" viewer.displayStatistics({listed}.map((v) => v === null ? NaN : v),"
+            f" {json.dumps(mask)}))"
+        )
+        array = np.asarray(values, dtype=float)
+
+        if mask is not None and not all(mask):
+            array = array[np.asarray(mask) == 0]
+
+        expected = engine._display_statistics(array[np.isfinite(array)])
+
+        if expected["median"] is None:
+            assert computed == expected, values[:6]
+        else:
+            for name, value in expected.items():
+                assert computed[name] == pytest.approx(value, rel=1e-12, abs=0.0)
+
+    assert browser.problems() == []

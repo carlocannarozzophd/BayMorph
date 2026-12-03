@@ -392,13 +392,23 @@ def fold_shown(page, key: str, is_open: bool) -> None:
 def fold_choice(page, key: str) -> bool | None:
     """The user's recorded choice for the row ``key``, or None when there is none.
 
-    Read after the toggle events already queued have run.
+    Read after the toggle events already queued have run; a choice that must
+    appear is awaited with :func:`fold_chosen` instead.
     """
     name = json.dumps(key)
     return page.eval(
         "new Promise((resolve) => setTimeout(() => resolve("
         f"Object.hasOwn({STATE}.ui.folds, {name}) ? {STATE}.ui.folds[{name}] : null"
         "), 100))"
+    )
+
+
+def fold_chosen(page, key: str, choice: bool) -> None:
+    """Wait until the user's recorded choice for the row ``key`` is ``choice``."""
+    name = json.dumps(key)
+    page.wait(
+        f"Object.hasOwn({STATE}.ui.folds, {name}) && "
+        f"{STATE}.ui.folds[{name}] === {json.dumps(choice)}"
     )
 
 
@@ -544,13 +554,13 @@ def test_the_simple_flow_from_the_image_to_the_results(
     # A press on the row's title is the user's choice, kept from then on.
     press(browser, f'{PANEL} [data-ctl="fold"][data-arg="configuration"]')
     fold_shown(browser, "configuration", False)
-    assert fold_choice(browser, "configuration") is False
+    fold_chosen(browser, "configuration", False)
     open_fold(browser, "configuration")
-    assert fold_choice(browser, "configuration") is True
+    fold_chosen(browser, "configuration", True)
     press(browser, f'{PANEL} [data-fn="config_save"]')
     gate_open(browser)
     # Saved and valid, the row stays as the user left it.
-    assert fold_choice(browser, "configuration") is True
+    fold_chosen(browser, "configuration", True)
     fold_shown(browser, "configuration", True)
     gain_box(browser, "declared")
     assert style_of(browser, GAIN, "boxShadow") == "none"

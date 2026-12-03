@@ -62,10 +62,17 @@ export function createStore(initial) {
   let queued = false;
   const subscribers = new Set();
 
+  // A subscriber that throws is reported (console, the window's error event) and the
+  // others still run: one broken component must not stop the image and results loaders.
   const emit = () => {
     queued = false;
     for (const fn of [...subscribers]) {
-      if (subscribers.has(fn)) fn(state);
+      if (!subscribers.has(fn)) continue;
+      try {
+        fn(state);
+      } catch (error) {
+        reportError(error);
+      }
     }
   };
   const schedule = () => {
