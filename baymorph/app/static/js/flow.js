@@ -74,6 +74,12 @@ function anyResults(state) {
   return state.results.key !== null || runs.some(finishedWithResults);
 }
 
+// Whether a reason a step waits for reports a state («A fit is running.») rather than
+// something the user must do.
+export function reportsState(reason) {
+  return reason === RUNNING;
+}
+
 // Why the «Continue» of a step waits, or "" when it may go on. The last step has none.
 export function continueGate(state, step) {
   if (step === "open") {
@@ -104,6 +110,7 @@ export function stepState(state, step) {
     return continueGate(state, "open") === "" ? "done" : "next";
   }
   if (step === "run") return continueGate(state, "run") === "" ? "done" : "next";
+  if (step === "results") return state.results.payload ? "done" : "next";
   return "next";
 }
 

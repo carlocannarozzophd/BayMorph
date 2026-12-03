@@ -4,6 +4,8 @@
    body[data-layout="steps"]. */
 
 body[data-layout="steps"] {
+  /* native controls drawn for a light ground */
+  color-scheme: light;
   --app: #F2F7F8;
   --dock: #FFFFFF;
   --dock-head: #FFFFFF;
@@ -26,7 +28,8 @@ body[data-layout="steps"] {
   --ring: 0 0 0 2px #FFFFFF, 0 0 0 5px #0699B4;
   --ms-line: var(--line);
   --ms-text: var(--text-2);
-  --menu-shadow: 0 12px 32px rgba(11, 42, 74, 0.18);
+  /* the Export menu opens upward from the footer: its shadow goes up */
+  --menu-shadow: 0 -12px 32px rgba(11, 42, 74, 0.18);
   --sw-edge: rgba(11, 42, 74, 0.25);
   --readout-bg: rgba(255, 255, 255, 0.94);
   --notice-bg: rgba(255, 255, 255, 0.97);
@@ -92,12 +95,6 @@ body[data-layout="steps"] .toolbar .brand {
 
 body[data-layout="steps"] .toolbar .brand img {
   height: 36px;
-}
-
-body[data-layout="steps"] .toolbar .brand span {
-  font-size: 18px;
-  line-height: 24px;
-  font-weight: 700;
 }
 
 body[data-layout="steps"] .toolbar .chip,
@@ -362,13 +359,13 @@ body[data-layout="steps"] .notices {
   right: 24px;
 }
 
-/* ---------- the figure: the strip (48 px) above one square ---------- */
+/* ---------- the figure: the strip (68 px) above one square ---------- */
 
 body[data-layout="steps"] .figure {
   position: relative;
   flex: none;
   width: 100%;
-  height: 396px;
+  height: 416px;
   container-type: size;
 }
 
@@ -391,9 +388,15 @@ body[data-layout="steps"] .figure .strip .hint {
   margin-left: 0;
 }
 
+/* the image's strip: the overlay keys and the display hint wrap to four lines in the
+   figure column (the results' strip keeps 48 px) */
+body[data-layout="steps"] .figure .strip:not(.two) {
+  height: 68px;
+}
+
 body[data-layout="steps"] .figure .stage {
-  --fs: min(100cqw, 100cqh - 56px);
-  top: 56px;
+  --fs: min(100cqw, 100cqh - 76px);
+  top: 76px;
   left: calc((100cqw - var(--fs)) / 2);
   width: var(--fs);
   height: var(--fs);
@@ -402,8 +405,8 @@ body[data-layout="steps"] .figure .stage {
 
 /* no image yet, or results still loading: the message in an empty square */
 body[data-layout="steps"] .figure .viewer .empty {
-  --fs: min(100cqw, 100cqh - 56px);
-  top: 56px;
+  --fs: min(100cqw, 100cqh - 76px);
+  top: 76px;
   right: auto;
   left: calc((100cqw - var(--fs)) / 2);
   width: var(--fs);
@@ -535,8 +538,6 @@ body[data-layout="steps"] .figs:has(> p.muted:not([hidden])) > .fig.corner {
 }
 
 body[data-layout="steps"] .fig .cap {
-  top: auto;
-  bottom: 8px;
   font-size: 13px;
   line-height: 19px;
 }
@@ -665,63 +666,59 @@ body[data-layout="steps"] .sections .dense thead th {
   border-bottom: 1px solid var(--text-2);
 }
 
-/* the effective gain: under its heading, the decision box while the gain is not declared */
-body[data-layout="steps"] .decide {
-  position: relative;
+/* the effective gain: a plain section once declared; until then the decision box, with
+   the heading inside it */
+body[data-layout="steps"] .sections .gain {
   margin-bottom: 18px;
-  padding-top: 30px;
-}
-
-body[data-layout="steps"] .decide .gain {
   padding: 0;
   border-bottom: 0;
   background: none;
-  box-shadow: none;
 }
 
-body[data-layout="steps"] .decide .gain > h3 {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  margin: 0;
-}
-
-body[data-layout="steps"] .decide-tag {
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 700;
-  color: var(--text);
-}
-
-body[data-layout="steps"] #app[data-gain="needed"] .decide-box {
+body[data-layout="steps"] .sections .gain[data-state="needed"] {
   padding: 10px 14px 12px;
   border: 1px solid var(--decide-line);
   border-radius: 8px;
   background: var(--decide-bg);
 }
 
-body[data-layout="steps"] #app[data-gain="declared"] .decide-tag {
-  display: none;
+/* «needs your decision» after the title, in bold, on a line of its own when it must */
+body[data-layout="steps"] .sections .gain > h3 {
+  flex-wrap: wrap;
 }
 
-body[data-layout="steps"] .decide .gain .row {
+body[data-layout="steps"] .sections .gain .need {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+body[data-layout="steps"] .sections .gain .row {
   gap: 8px 10px;
   margin-top: 6px;
 }
 
 /* the typed value and Apply on one line */
-body[data-layout="steps"] .decide .gain .row > .field {
+body[data-layout="steps"] .sections .gain .row > .field {
   flex: 1 1 160px;
   grid-template-columns: auto minmax(0, 1fr);
   margin-top: 0;
 }
 
-body[data-layout="steps"] .decide .gain .note {
+body[data-layout="steps"] .sections .gain .note {
   margin-top: 6px;
   font-size: 13px;
   line-height: 19px;
   color: var(--text);
+}
+
+/* an unreliable verdict: the Reliability section in the decision box */
+body[data-layout="steps"] .sections .sec[data-state="unreliable"] {
+  padding: 10px 14px 12px;
+  border: 1px solid var(--decide-line);
+  border-radius: 8px;
+  background: var(--decide-bg);
 }
 
 /* choices as pills; the radio itself stays visible, focusable and clickable */
@@ -786,6 +783,22 @@ body[data-layout="steps"] .sheet .btn.primary:disabled {
   border: 1px dashed var(--text-2);
   background: var(--placeholder);
   color: var(--text-2);
+}
+
+/* Run and Cancel, the step's own action, a size up */
+body[data-layout="steps"] .sections [data-part="command"] .btnrow .btn {
+  height: 38px;
+}
+
+/* the type and about columns of the prior tables in the sheet's text size */
+body[data-layout="steps"] .sections .dense.priors2 td.ty,
+body[data-layout="steps"] .sections .dense.priors2 td.src {
+  font-size: 13px;
+}
+
+/* the cutout box's swatch: the dashed box on the ink, as it shows on the image */
+body[data-layout="steps"] .sw.box {
+  background: var(--text);
 }
 
 /* ---------- Open: the image and its header left, the gain and the configuration right ---- */
@@ -1036,7 +1049,7 @@ body[data-layout="steps"] .overlayhost .closebtn {
   }
 
   body[data-layout="steps"] .figure {
-    height: 336px;
+    height: 356px;
   }
 
   body[data-layout="steps"] #app[data-step="results"] .sheetbody {

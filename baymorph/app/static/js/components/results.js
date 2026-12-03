@@ -198,6 +198,15 @@ function labelList(payload, names) {
   return names.flatMap((name, index) => [index ? ", " : null, labelOf(payload, name)]);
 }
 
+// A path relative to the project root when it lies inside it, else as given.
+function inProject(state, path) {
+  const root = state.session && state.session.project;
+  if (typeof root !== "string" || root === "" || !path.startsWith(root)) return path;
+  const rest = path.slice(root.length);
+  if (rest[0] !== "/" && rest[0] !== "\\") return path;
+  return rest.slice(1) || path;
+}
+
 function runSection(state, store, group) {
   const results = state.results;
   const payload = results.payload;
@@ -226,14 +235,16 @@ function runSection(state, store, group) {
       el("span", { class: "mono" }, name)));
   }
   const outcome = payload.outcome || {};
+  const output = payload.products_dir;
   const list = pairs([
     ["run", runText],
     ["mode", plain(payload.mode)],
     ["model", model],
     ["status", plain(outcome.status)],
-    ["output", plain(payload.products_dir)],
+    ["output", typeof output === "string" ? inProject(state, output) : plain(output)],
   ], ["kv", "runsum"]);
   list.lastChild.classList.add("path");
+  if (typeof output === "string") list.lastChild.title = output;
   const reason = outcome.reason === null || outcome.reason === undefined ? null
     : el("p", { class: "msg warn", dataset: { out: "outcome-reason" } }, plain(outcome.reason));
   return section("Run", null, list, reason);
@@ -250,7 +261,10 @@ function reliabilitySection(payload) {
     ["seconds", formatNumber(inference.seconds)],
   ], ["kv", "set"]);
   list.dataset.out = "reliability";
-  return section("Reliability", "fast", list);
+  const block = section("Reliability", "fast", list);
+  // An unreliable verdict is marked on the section, for each layout to signal it.
+  if (inference.reliable === false) block.dataset.state = "unreliable";
+  return block;
 }
 
 function flagsSection(payload) {
@@ -269,7 +283,7 @@ function flagsSection(payload) {
     return el("li", { class: isRaised && marks ? "warn" : null, dataset: { arg: name, state } },
       el("span", {},
         el("span", { class: "mono" }, String(name)),
-        marks ? el("div", { class: "muted" }, "makes the fit unreliable") : null),
+        marks ? el("div", { class: "muted" }, "makes the fit unreliable when raised") : null),
       el("span", { class: isRaised ? "st warn" : "st" }, status));
   });
   return section("Flags", null,

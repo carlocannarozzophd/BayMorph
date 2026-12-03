@@ -60,6 +60,11 @@ REASON = f'{FOOTER} [data-out="continue-reason"]'
 EXPORT = f'{FOOTER} [data-fn="products"]'
 BACK = f'{FOOTER} [data-ctl="back"]'
 OPEN_BUTTON = f'{PANEL} [data-fn="open"]:not([data-arg])'
+RUN_BUTTON = f'{PANEL} [data-fn="run_fast"]'
+RUN_REASON = f'{PANEL} [data-out="run-reason"]'
+# Run and Cancel, whatever the mode: Run's function name follows the mode.
+RUN_ANY = '[data-part="command"] .btnrow .btn.primary'
+CANCEL = '[data-part="command"] [data-fn="cancel"]'
 
 # The gain of the packaged example: «absent» is a declaration, so the copy
 # without it reaches the gain gate.
@@ -73,8 +78,118 @@ NO_GAIN = (
 )
 UNSAVED = "Save the configuration to continue: the fit runs the saved file."
 RUNNING = "A fit is running."
+RUNNING_LABEL = "Running…"
 NO_EDITING = "Mask editing is not yet available in this preview."
-NEEDS_DECISION = "Effective gain · needs your decision"
+NEEDS_DECISION = "needs your decision"
+GAIN = f"{PANEL} .gain"
+# The colour of the warm glow of the gain box, #FC9770.
+GLOW = "rgb(252, 151, 112)"
+
+# A colour token of the current layout as the browser computes it, rgb().
+TOKEN = """
+((name) => {
+  const probe = document.createElement("span");
+  probe.style.setProperty("color", "var(" + name + ")");
+  document.body.append(probe);
+  const value = getComputedStyle(probe).color;
+  probe.remove();
+  return value;
+})(%s)
+"""
+
+# The wordmark of the header, the logo's alternative text and the header's height.
+WORDMARK = """
+(() => {
+  const mark = document.querySelector(".brand .wm");
+  const style = getComputedStyle(mark);
+  return {
+    text: mark.textContent,
+    weight: style.fontWeight,
+    bold: getComputedStyle(mark.querySelector("b")).fontWeight,
+    size: style.fontSize,
+    spacing: style.letterSpacing,
+    alt: document.querySelector(".brand img").getAttribute("alt"),
+    header: document.querySelector('[data-region="topbar"]')
+      .getBoundingClientRect().height,
+  };
+})()
+"""
+
+# The colour scheme of the page and the accent of its first radio and checkbox.
+CONTROLS = """
+(() => {
+  const radio = document.querySelector('input[type="radio"]');
+  const box = document.querySelector('input[type="checkbox"]');
+  return {
+    scheme: getComputedStyle(document.body).colorScheme,
+    radio: radio && getComputedStyle(radio).accentColor,
+    checkbox: box && getComputedStyle(box).accentColor,
+  };
+})()
+"""
+
+# The first button of the stretch, map and zoom switches: left and top, in pixels.
+SWITCHES = """
+["switch_stretch", "switch_map", "zoom"].map((fn) => {
+  const box = document.querySelector(`[data-fn="${fn}"]`).getBoundingClientRect();
+  return [Math.round(box.left), Math.round(box.top)];
+})
+"""
+
+# In the prior tables of a region: the width of «log_uniform», the widest prior type,
+# in the type column's font; that column's room; and the cells cut short.
+TYPE_ROOM = """
+((scope) => {
+  const cell = document.querySelector(scope + " table.priors2 td.ty");
+  const style = getComputedStyle(cell);
+  const context = document.createElement("canvas").getContext("2d");
+  context.font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily]
+    .join(" ");
+  return {
+    size: style.fontSize,
+    needed: context.measureText("log_uniform").width,
+    room: cell.clientWidth - parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight),
+    cut: Array.from(document.querySelectorAll(scope + " table.priors2 td"))
+      .filter((td) => td.scrollWidth > td.clientWidth).map((td) => td.textContent),
+  };
+})(%s)
+"""
+
+# Whether each element lies inside the visible box of the panel body.
+IN_PANEL = """
+((selectors) => {
+  const panel = document.querySelector('[data-region="panel-body"]');
+  const box = panel.getBoundingClientRect();
+  return selectors.map((selector) => {
+    const item = panel.querySelector(selector).getBoundingClientRect();
+    return item.height > 0 && item.top >= box.top && item.bottom <= box.bottom;
+  });
+})(%s)
+"""
+
+# The output row of the Results panel: its text, title, height and line height.
+OUTPUT_ROW = """
+(() => {
+  const row = document.querySelector('[data-region="panel-body"] .runsum dd.path');
+  return {
+    text: row.textContent,
+    title: row.title,
+    height: row.getBoundingClientRect().height,
+    line: parseFloat(getComputedStyle(row).lineHeight),
+  };
+})()
+"""
+
+# Whether the stage's switches and the key line under the residual map keep apart.
+APART = """
+(() => {
+  const tools = document.querySelector(".stagetools").getBoundingClientRect();
+  const key = document.querySelector(".stageview .strip.two").getBoundingClientRect();
+  return tools.bottom <= key.top || key.bottom <= tools.top ||
+    tools.right <= key.left || key.right <= tools.left;
+})()
+"""
 
 # Whether the element is shown and reads the text exactly.
 SHOWN_TEXT = """
@@ -86,19 +201,17 @@ SHOWN_TEXT = """
 })(%s, %s)
 """
 
-# The label of the gain decision once the layout's mark is the given one
-# ("needed" or "declared") and the label asks for the decision exactly when it
-# is needed; false before.
+# The text of the gain's «needs your decision» once its section is marked with
+# the given state ("needed" or "declared") and the text shows exactly when the
+# gain is needed; false before.
 GAIN_BOX = """
 ((selector, mark) => {
-  const label = document.querySelector(selector);
-  if (label === null) return false;
-  const need = label.querySelector(".need");
-  const asks = need !== null && !need.hidden &&
-    need.getBoundingClientRect().width > 0;
-  const root = document.getElementById("app");
-  return root.dataset.gain === mark && asks === (mark === "needed") &&
-    label.textContent;
+  const need = document.querySelector(selector);
+  if (need === null) return false;
+  const box = need.closest(".gain");
+  const asks = !need.hidden && need.getBoundingClientRect().width > 0;
+  return box !== null && box.dataset.state === mark &&
+    asks === (mark === "needed") && need.textContent;
 })(%s, %s)
 """
 
@@ -158,6 +271,81 @@ def disabled(page, selector: str) -> bool:
     return page.eval(f"document.querySelector({json.dumps(selector)}).disabled")
 
 
+def style_of(page, selector: str, name: str) -> str:
+    """A computed style property (camel case) of the first match of ``selector``."""
+    return page.eval(
+        f"getComputedStyle(document.querySelector({json.dumps(selector)}))"
+        f"[{json.dumps(name)}]"
+    )
+
+
+def data_of(page, selector: str, key: str) -> str | None:
+    """The ``data-*`` value ``key`` of the first match of ``selector``, or None."""
+    return page.eval(
+        f"document.querySelector({json.dumps(selector)}).dataset[{json.dumps(key)}]"
+    )
+
+
+def token(page, name: str) -> str:
+    """The colour of the custom property ``name`` in the current layout, rgb()."""
+    return page.eval(TOKEN % json.dumps(name))
+
+
+def accessible_name(page, selector: str) -> str:
+    """The accessible name Chrome computes for the first match of ``selector``."""
+    root = page.send("DOM.getDocument", depth=0)["root"]["nodeId"]
+    node = page.send("DOM.querySelector", nodeId=root, selector=selector)["nodeId"]
+    nodes = page.send(
+        "Accessibility.getPartialAXTree", nodeId=node, fetchRelatives=False
+    )["nodes"]
+    return nodes[0].get("name", {}).get("value", "")
+
+
+def wordmark(page, header: float) -> None:
+    """Check the wordmark of the lockup and the header's height."""
+    mark = page.eval(WORDMARK)
+    assert mark["text"] == "BayMorph"
+    assert (mark["weight"], mark["bold"]) == ("300", "700")
+    assert (mark["size"], mark["spacing"]) == ("18px", "-0.18px")
+    assert mark["alt"] == ""
+    assert mark["header"] == header
+
+
+def controls(page, scheme: str, kinds: tuple[str, ...] = ("radio",)) -> None:
+    """Check the colour scheme and the accent of the native controls ``kinds``."""
+    found = page.eval(CONTROLS)
+    accent = token(page, "--accent")
+    assert found["scheme"] == scheme
+
+    for kind in kinds:
+        assert found[kind] == accent
+
+
+def in_reading_order(boxes: list[list[int]]) -> bool:
+    """Whether boxes (left, top) follow one another on a line, or line after line."""
+    for (left, top), (next_left, next_top) in zip(boxes, boxes[1:]):
+        same_line = abs(next_top - top) < 8
+
+        if not (next_top > top if not same_line else next_left > left):
+            return False
+
+    return True
+
+
+def type_fits(page, scope: str, size: str) -> None:
+    """Check that «log_uniform» fits the type column and that no cell is cut."""
+    room = page.eval(TYPE_ROOM % json.dumps(scope))
+    assert room["size"] == size
+    assert room["needed"] <= room["room"]
+    assert room["cut"] == []
+
+
+def in_panel(page, *selectors: str) -> list[bool]:
+    """Whether each element lies inside the panel body's visible box, at its top."""
+    panel_to_top(page)
+    return page.eval(IN_PANEL % json.dumps(list(selectors)))
+
+
 def gate(page, text: str, seconds: float = 10.0) -> None:
     """Wait until Continue waits for ``text``, and check that it is disabled."""
     shown_text(page, REASON, text, seconds)
@@ -195,7 +383,31 @@ def open_fold(page, key: str) -> None:
     page.wait(f"document.querySelector({details}).open === true")
 
 
+def fold_shown(page, key: str, is_open: bool) -> None:
+    """Wait until the folded row ``key`` of the panel is open, or closed."""
+    details = json.dumps(f'{PANEL} details[data-fold="{key}"]')
+    page.wait(f"document.querySelector({details}).open === {json.dumps(is_open)}")
+
+
+def fold_choice(page, key: str) -> bool | None:
+    """The user's recorded choice for the row ``key``, or None when there is none.
+
+    Read after the toggle events already queued have run.
+    """
+    name = json.dumps(key)
+    return page.eval(
+        "new Promise((resolve) => setTimeout(() => resolve("
+        f"Object.hasOwn({STATE}.ui.folds, {name}) ? {STATE}.ui.folds[{name}] : null"
+        "), 100))"
+    )
+
+
 def open_image(page) -> None:
+    # The project's folder list and the gain's sources arrive after the mount and
+    # push the Open button down: wait for both, so the click lands where the button
+    # stays.
+    for entry in ('[data-ctl="file-entry"]', '[data-field="gain-source"]'):
+        page.wait(f"document.querySelector({json.dumps(f'{PANEL} {entry}')}) !== null")
     page.type(f'{PANEL} [data-field="open-path"]', "data/galaxy.fits", seconds=10.0)
     press(page, OPEN_BUTTON)
     page.wait(f"{STATE}.session.image && {STATE}.image.pixels", 15)
@@ -268,6 +480,7 @@ def test_the_simple_flow_from_the_image_to_the_results(
     start_page(browser, app, width, height)
     press(browser, SIMPLE)
     browser.wait("document.body.dataset.layout === 'simple'")
+    wordmark(browser, 64)
     assert browser.eval("window.__baymorph.completeness") == {
         "simple": True,
         "steps": True,
@@ -276,6 +489,12 @@ def test_the_simple_flow_from_the_image_to_the_results(
 
     # Open: the image, the configuration without a gain, then the gain.
     gate(browser, NO_IMAGE)
+    # The Configuration row is open while the step waits for a configuration; the
+    # rows the code opens record no choice of the user.
+    fold_shown(browser, "configuration", True)
+    browser.screenshot(shots / f"simple_{width}_first_launch.png")
+    assert fold_choice(browser, "configuration") is None
+    assert fold_choice(browser, "open-file") is None
     spacing = browser.eval(CONTINUE_GAP)
     assert 0 < spacing["gap"] <= spacing["space"] + 0.5
     open_image(browser)
@@ -295,17 +514,46 @@ def test_the_simple_flow_from_the_image_to_the_results(
 
     load_config(browser, "configs/nogain.yaml")
     gate(browser, NO_GAIN)
+    # The loaded configuration is saved and valid: the row closes by itself (the
+    # shot below records it).
+    fold_shown(browser, "configuration", False)
+    assert fold_choice(browser, "configuration") is None
+    # The gain's heading asks for the decision, in the box with the warm glow.
     assert gain_box(browser, "needed") == NEEDS_DECISION
+    assert GLOW in style_of(browser, GAIN, "boxShadow")
+    heading = accessible_name(browser, f"{GAIN} > h3")
+    assert "effective gain needs your decision" in heading.lower()
+    # Native controls on a dark ground, in the layout's accent; the four sources on
+    # one line, so that «absent» never wraps alone.
+    controls(browser, "dark")
+    tops = browser.eval(
+        f"Array.from(document.querySelectorAll({json.dumps(GAIN + ' .sources label')}))"
+        ".map((label) => Math.round(label.getBoundingClientRect().top))"
+    )
+    assert len(tops) == 4 and len(set(tops)) == 1
     panel_to_top(browser)
     browser.screenshot(shots / f"simple_{width}_open.png")
     assert overflow(browser) == []
 
     declare_gain(browser, "2.5")
     gate(browser, UNSAVED)
+    # The edited configuration waits for Save: the row opens by itself.
+    fold_shown(browser, "configuration", True)
+    browser.screenshot(shots / f"simple_{width}_unsaved.png")
+    assert fold_choice(browser, "configuration") is None
+    # A press on the row's title is the user's choice, kept from then on.
+    press(browser, f'{PANEL} [data-ctl="fold"][data-arg="configuration"]')
+    fold_shown(browser, "configuration", False)
+    assert fold_choice(browser, "configuration") is False
     open_fold(browser, "configuration")
+    assert fold_choice(browser, "configuration") is True
     press(browser, f'{PANEL} [data-fn="config_save"]')
     gate_open(browser)
+    # Saved and valid, the row stays as the user left it.
+    assert fold_choice(browser, "configuration") is True
+    fold_shown(browser, "configuration", True)
     gain_box(browser, "declared")
+    assert style_of(browser, GAIN, "boxShadow") == "none"
     saved = (app.project / "configs" / "nogain.yaml").read_text(encoding="utf-8")
     assert "      source: declared\n      gain: 2.5\n" in saved
 
@@ -316,24 +564,49 @@ def test_the_simple_flow_from_the_image_to_the_results(
         f".includes({json.dumps(NO_EDITING)})"
     )
     assert browser.eval(f"document.querySelector({json.dumps(BACK)}).hidden") is False
+    controls(browser, "dark", ("checkbox",))
     browser.screenshot(shots / f"simple_{width}_masks.png")
     assert overflow(browser) == []
 
     # Run: the declared gain in the panel head; Continue and Run wait for the fit.
     go_on(browser, "run")
     shown_text(browser, '[data-out="gain-chip"]', "effective gain: declared 2.5")
+    # Run and Cancel above the fold, before the configuration's sections.
+    tables = json.dumps(f"{PANEL} table.priors2")
+    browser.wait(f"document.querySelector({tables}) !== null")
+    assert in_panel(browser, RUN_ANY, CANCEL) == [True, True]
+    type_fits(browser, PANEL, "12px")
     app.plan(wait=True)
     run_id = run_fast(browser)
     run_state(browser, "running")
+    assert disabled(browser, f"{PANEL} {CANCEL}") is False
+    assert in_panel(browser, RUN_ANY, CANCEL, '[data-out="run-status"]') == [
+        True,
+        True,
+        True,
+    ]
     gate(browser, RUNNING)
-    assert disabled(browser, f'{PANEL} [data-fn="run_fast"]') is True
-    shown_text(browser, f'{PANEL} [data-out="run-reason"]', RUNNING)
+    assert disabled(browser, RUN_BUTTON) is True
+    shown_text(browser, RUN_REASON, RUNNING)
+    # The running fit reads as a state: the button says so, the reasons are
+    # secondary text.
+    assert text_of(browser, RUN_BUTTON) == RUNNING_LABEL
+    assert data_of(browser, RUN_BUTTON, "state") == "running"
+    assert style_of(browser, RUN_BUTTON, "cursor") == "progress"
+    secondary = token(browser, "--text-2")
+
+    for reason in (RUN_REASON, REASON):
+        assert data_of(browser, reason, "kind") == "status"
+        assert style_of(browser, reason, "color") == secondary
+
     browser.screenshot(shots / f"simple_{width}_run.png")
     assert overflow(browser) == []
 
     # Results: the title, the panel, the triptych and the corner on the stage.
     app.release()
     run_state(browser, "finished")
+    shown_text(browser, RUN_BUTTON, "Run")
+    assert data_of(browser, RUN_BUTTON, "state") is None
     go_on(browser, "results")
     results_loaded(browser, run_id)
     title = f"Results · {MODEL} · fast"
@@ -364,6 +637,11 @@ def test_the_simple_flow_from_the_image_to_the_results(
         ".map((item) => item.dataset.arg)"
     )
     assert flags == FAST_FLAGS
+    notes = browser.eval(
+        "Array.from(document.querySelectorAll('[data-out=\"flags\"] li .muted'))"
+        ".map((note) => note.textContent)"
+    )
+    assert notes and set(notes) == {"makes the fit unreliable when raised"}
     browser.wait(
         f"(() => {{ const b = document.querySelector({json.dumps(EXPORT)});"
         " return b !== null && b.disabled === false; })()"
@@ -385,6 +663,17 @@ def test_the_simple_flow_from_the_image_to_the_results(
         "run": "done",
         "results": "current",
     }
+    # The output folder relative to the project, on one line; the absolute path in
+    # its title.
+    output = browser.eval(OUTPUT_ROW)
+    assert output["text"].startswith("runs/")
+    assert output["title"].endswith("/" + output["text"])
+    assert output["height"] <= output["line"] + 1
+    # The switches in the order stretch, map, zoom, clear of the key line; the Export
+    # menu, which opens upward, casts its shadow upward.
+    assert in_reading_order(browser.eval(SWITCHES))
+    assert browser.eval(APART) is True
+    assert "0px -12px 32px" in style_of(browser, f"{FOOTER} .menu", "boxShadow")
     browser.screenshot(shots / f"simple_{width}_results.png")
     assert overflow(browser) == []
 
@@ -416,6 +705,13 @@ def test_the_simple_layout_in_a_390_px_window(
     browser.wait(NARROW_SHOWN % "window")
 
     assert browser.eval("document.body.dataset.layout") == "simple"
+    # The notice's lines are balanced: no word stands alone on the last one.
+    wrap = browser.eval(
+        "(() => { const s = getComputedStyle("
+        "document.querySelector('[data-out=\"narrow-notice\"]'));"
+        " return s.textWrapStyle || s.textWrap; })()"
+    )
+    assert "balance" in wrap
     browser.screenshot(shots / "simple_390_narrow.png")
     assert overflow(browser) == []
     assert browser.problems() == []

@@ -4,6 +4,8 @@ import { get, mutate } from "../api.js";
 import { el } from "../dom.js";
 
 const HDU_HINT = "index or EXTNAME; empty: the package's choice";
+// The path field's hint while no image is open.
+const PATH_HINT = "data/<name>.fits";
 
 // The HDU as typed: an integer when all digits, null when empty, else the text.
 function hduValue(text) {
@@ -203,6 +205,8 @@ const openView = {
       messageLine.className = message ? `msg ${message.kind}` : "msg";
       messageLine.textContent = message ? message.text : "";
       const image = state.session && state.session.image;
+      const hint = image ? image.path : PATH_HINT;
+      if (path.placeholder !== hint) path.placeholder = hint;
       const key = image ? JSON.stringify([image.path, image.sha256, image.hdu_index]) : null;
       if (key !== factsKey) {
         facts.replaceChildren(...(image ? factsOf(image)

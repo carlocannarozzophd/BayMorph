@@ -7,6 +7,7 @@
 
 import { get, mutate, post } from "../api.js";
 import { el } from "../dom.js";
+import { declaredGain } from "../flow.js";
 
 const LOAD_REASON = "Save, save as or discard your edits first.";
 const APPLY_REASON = "The gain is applied to the saved file: save or discard your edits first.";
@@ -269,7 +270,9 @@ const configView = {
 
 // The one decision the user must take: the effective gain (its source, and the value of
 // the sources that carry one). Apply writes the change into the editor as a draft,
-// through the server; nothing is written until Save.
+// through the server; nothing is written until Save. Until the saved configuration
+// declares a gain, the section is marked data-state="needed" and its heading reads
+// «Effective gain» then «needs your decision»; each layout draws that state its own way.
 export const gainView = {
   name: "config.gain",
   functions: ["gain"],
@@ -285,7 +288,8 @@ export const gainView = {
       if (alive) render(store.get());
     };
 
-    const sourceRow = el("div", { class: "row", role: "radiogroup", "aria-label": "Source" });
+    const sourceRow = el("div", { class: ["row", "sources"], role: "radiogroup",
+      "aria-label": "Source" });
     const valueLabel = el("span", { class: "k" }, "gain");
     const valueInput = el("input", {
       class: "input",
@@ -307,15 +311,20 @@ export const gainView = {
     }, "Apply");
     const applyReason = el("p", { class: "why" });
     const gainError = el("p", { class: ["msg", "error"] });
-    element.append(el("div", { class: "gain" },
-      el("h3", {}, "Effective gain"),
+    const need = el("span", { class: "need", dataset: { out: "gain-decision" } },
+      "needs your decision");
+    // The space keeps the two phrases apart in the heading's accessible name; the heading
+    // is a flex row, whose gap draws the space on screen.
+    const box = el("div", { class: "gain" },
+      el("h3", {}, "Effective gain ", need),
       sourceRow,
       el("div", { class: "row" },
         el("label", { class: "field" }, valueLabel, valueInput),
         applyButton),
       applyReason,
       gainError,
-      el("p", { class: "note" }, GAIN_NOTE)));
+      el("p", { class: "note" }, GAIN_NOTE));
+    element.append(box);
 
     async function run(action) {
       if (busy) return;
@@ -404,6 +413,10 @@ export const gainView = {
       const draft = state.ui.configDraft;
       const choice = gainChoice(state);
       const valueKey = VALUE_KEYS[choice.source];
+      const needed = !declaredGain(state);
+      const mark = needed ? "needed" : "declared";
+      if (box.dataset.state !== mark) box.dataset.state = mark;
+      if (need.hidden === needed) need.hidden = !needed;
       renderSources(choice, !config);
       setText(valueLabel, valueKey ? VALUE_LABELS[choice.source] : "value");
       valueInput.disabled = !config || !valueKey;

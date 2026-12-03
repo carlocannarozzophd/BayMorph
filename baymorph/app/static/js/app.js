@@ -25,6 +25,8 @@ import {
 } from "./store.js";
 
 const LAYOUT_KEY = "baymorph-layout";
+// One year, in seconds.
+const LAYOUT_MAX_AGE = 31536000;
 const FLUSH_MS = 100;
 const FINISHED = ["complete", "unreliable"];
 const RESULT_ARRAYS = ["data", "model", "residual", "norm_residual", "fitting_mask"];
@@ -429,6 +431,39 @@ function createLoaders(store) {
   return { image, imagePending, summary, results, reconnected };
 }
 
+// -- the chosen layout -----------------------------------------------------------------
+
+// A layout of the registry, by name, or null: inherited names such as «constructor» are
+// not layouts.
+function layoutName(name) {
+  return typeof name === "string" && Object.hasOwn(LAYOUTS, name) ? name : null;
+}
+
+// The layout to mount at start. The choice lives in a cookie, which belongs to the host
+// and not to the port: `baymorph app` takes a free port at every start, and the
+// localStorage of the page is per port. The localStorage copy of earlier pages is read
+// once, when no cookie holds a choice.
+function savedLayout() {
+  const prefix = `${LAYOUT_KEY}=`;
+  const entry = document.cookie.split(";").map((item) => item.trim())
+    .find((item) => item.startsWith(prefix));
+  let fromCookie = null;
+  if (entry !== undefined) {
+    try {
+      fromCookie = layoutName(decodeURIComponent(entry.slice(prefix.length)));
+    } catch {
+      fromCookie = null;
+    }
+  }
+  return fromCookie || layoutName(localStorage.getItem(LAYOUT_KEY)) || DEFAULT_LAYOUT;
+}
+
+function saveLayout(name) {
+  document.cookie =
+    `${LAYOUT_KEY}=${name}; Max-Age=${LAYOUT_MAX_AGE}; Path=/; SameSite=Strict`;
+  localStorage.setItem(LAYOUT_KEY, name);
+}
+
 // -- start ---------------------------------------------------------------------------
 
 function applySession(store, session, always = false) {
@@ -458,8 +493,7 @@ async function start() {
     mapsError = error.message;
   }
 
-  const saved = localStorage.getItem(LAYOUT_KEY);
-  const store = createStore(initialState(LAYOUTS[saved] ? saved : DEFAULT_LAYOUT));
+  const store = createStore(initialState(savedLayout()));
   const page = { store, functions: FUNCTIONS, completeness: completeness(), mounts: 0 };
   window.__baymorph = page;
   if (mapsError !== null) notify(store, "error", mapsError);
@@ -468,12 +502,12 @@ async function start() {
   let mounted = null;
   const mountLayout = () => {
     const { layout, layoutEpoch } = store.get().ui;
-    const name = LAYOUTS[layout] ? layout : DEFAULT_LAYOUT;
+    const name = layoutName(layout) || DEFAULT_LAYOUT;
     if (mounted !== null) mounted.unmount();
     document.body.dataset.layout = name;
     mounted = { layout, layoutEpoch, unmount: LAYOUTS[name].mount(root, store) };
     page.mounts += 1;
-    localStorage.setItem(LAYOUT_KEY, name);
+    saveLayout(name);
   };
   mountLayout();
   store.subscribe((state) => {

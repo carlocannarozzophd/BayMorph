@@ -33,6 +33,16 @@ body[data-layout="pro"] #app[data-overlay="corner_large"] .tabs > .on {
   margin-bottom: 0;
 }
 
+/* native controls drawn for a dark ground */
+body[data-layout="pro"] {
+  color-scheme: dark;
+}
+
+/* an unreliable verdict: the Reliability section's title in the warm colour */
+body[data-layout="pro"] .sec[data-state="unreliable"] > h3 {
+  color: var(--warn);
+}
+
 /* ---------- regions ---------- */
 
 body[data-layout="pro"] .toolbar {
@@ -135,6 +145,14 @@ body[data-layout="pro"] .figs > [data-component="products.productList"] {
   flex: 1;
   min-width: 0;
   display: flex;
+}
+
+/* the display hint is the strip's last item: when the keys leave it too little room, it
+   ends in an ellipsis (its full text is its title) */
+body[data-layout="pro"] .strip .hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------- 1280 x 800 ---------- */

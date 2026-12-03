@@ -9,6 +9,7 @@ import {
   continueGate,
   nextStep,
   previousStep,
+  reportsState,
   stepIndex,
   stepState,
   stepSummary,
@@ -152,6 +153,9 @@ export const stepFooter = {
         setText(stepLabel, STEP_LABELS[target]);
       }
       setText(reason, gate);
+      // A reason that reports a state, not a step to take, is marked as such.
+      if (reportsState(gate)) reason.dataset.kind = "status";
+      else delete reason.dataset.kind;
       reason.hidden = !gate;
     };
     render(store.get());

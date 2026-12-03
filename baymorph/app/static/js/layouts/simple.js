@@ -3,7 +3,7 @@
 // journey rail at the bottom is the navigation. It mounts the same components as every
 // layout, each in a host of its own.
 import { el } from "../dom.js";
-import { STEP_LABELS, declaredGain } from "../flow.js";
+import { STEP_LABELS } from "../flow.js";
 import { STEPS } from "../router.js";
 import openView, { fileChip } from "../components/open.js";
 import viewer from "../components/viewer.js";
@@ -18,33 +18,18 @@ import notices from "../components/notices.js";
 import { rail, stepFooter } from "../components/journey.js";
 import { brand, componentsOf, fold, keyedHost, mountIn, unmountAll } from "./frame.js";
 
-// The effective gain as the step's one decision: the component in a box whose label asks
-// for the decision until the configuration declares a gain, the test of the Open step's
-// Continue. Like fold(), the wrapper keeps the component's name and functions.
-function decision(component) {
-  return {
-    name: component.name,
-    functions: component.functions,
-    mount(element, store) {
-      const need = el("span", { class: "need" }, " · needs your decision");
-      const box = el("section", { class: "decision" },
-        el("h3", { class: "decision-label", dataset: { out: "gain-decision" } },
-          "Effective gain", need));
-      element.append(box);
-      const render = (state) => {
-        const needed = !declaredGain(state);
-        if (need.hidden === needed) need.hidden = !needed;
-      };
-      render(store.get());
-      const unsubscribe = store.subscribe(render);
-      const unmount = component.mount(box, store);
-      return () => {
-        unsubscribe();
-        if (typeof unmount === "function") unmount();
-        element.replaceChildren();
-      };
-    },
-  };
+// The File and Configuration rows open by themselves while the Open step's Continue waits
+// for them: File while no image is open, Configuration while the configuration is not
+// ready (none loaded, the loaded one edited and unsaved, or not valid), so that what the
+// step waits for is in sight; once the user opens or closes a row, it keeps that choice.
+function imagePending(state) {
+  return !(state.session && state.session.image);
+}
+
+function configurationPending(state) {
+  const config = state.session && state.session.config;
+  if (!config || state.ui.configDraft !== null) return true;
+  return !(config.validation && config.validation.valid === true);
 }
 
 // The mount table: where each component lives in this layout.
@@ -54,8 +39,8 @@ const STAGE = [viewer];
 const STAGE_FIGURES = { results: [figures] };
 const STAGE_TOOLS = [switches];
 const PANEL = {
-  open: [decision(gainView), fold("open-file", "File", openView, { open: true }),
-    fold("configuration", "Configuration", configView)],
+  open: [gainView, fold("open-file", "File", openView, { open: imagePending }),
+    fold("configuration", "Configuration", configView, { open: configurationPending })],
   masks: [layers, maskPanel],
   run: [runView, fold("log", "Log", consoleView)],
   results: [resultsView, fold("products", "Files", productList)],
@@ -158,8 +143,6 @@ function mount(root, store) {
       shownPayload = payload;
       title.replaceChildren(...titleNodes(step, payload));
     }
-    const gain = declaredGain(state) ? "declared" : "needed";
-    if (root.dataset.gain !== gain) root.dataset.gain = gain;
     for (const host of hosts) host.render(state);
   };
 
@@ -173,7 +156,6 @@ function mount(root, store) {
     root.replaceChildren();
     root.removeAttribute("data-overlay");
     root.removeAttribute("data-step");
-    root.removeAttribute("data-gain");
   };
 }
 

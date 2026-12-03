@@ -18,6 +18,7 @@ const MODES = ["fast", "evidence"];
 const NO_CONFIG = "Load a configuration first.";
 const UNSAVED = "Save the configuration first: the fit runs the saved file.";
 const RUNNING = "A fit is running.";
+const RUNNING_LABEL = "Running…";
 const FAST_REFUSED =
   "Model comparison needs the Bayesian evidence, which the fast mode does not compute: " +
   "disable fit.comparison or use the evidence mode.";
@@ -134,20 +135,34 @@ function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+// While a fit runs, a Run button reads as that state: «Running…», data-state="running".
+function showRunning(button, running) {
+  setText(button, running ? RUNNING_LABEL : "Run");
+  if (running) button.dataset.state = "running";
+  else delete button.dataset.state;
+}
+
+// The reason «A fit is running.» reports a state, not a step to take: data-kind="status".
+function markStatus(reason, gate) {
+  if (gate === RUNNING) reason.dataset.kind = "status";
+  else delete reason.dataset.kind;
+}
+
 function plain(value) {
   if (value === null || value === undefined) return "null";
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }
 
-// Settings as «key value» pairs joined by « · », nested keys dotted.
+// Settings as «key value» pairs joined by « · », nested keys dotted; a no-break space
+// keeps each key with its value.
 function settingsText(settings) {
   const pairs = [];
   const walk = (value, prefix) => {
     for (const [key, item] of Object.entries(value)) {
       const name = prefix ? `${prefix}.${key}` : key;
       if (item !== null && typeof item === "object" && !Array.isArray(item)) walk(item, name);
-      else pairs.push(`${name} ${plain(item)}`);
+      else pairs.push(`${name}\u00A0${plain(item)}`);
     }
   };
   if (settings && typeof settings === "object") walk(settings, "");
@@ -191,7 +206,8 @@ function priorTable(title, tag, priors, labels) {
   const about = Object.values(priors || {}).some((prior) => prior && prior.relative_to);
   const head = el("tr", {}, el("th", {}, "param"), el("th", {}, "type"), el("th", {}, "bounds"),
     el("th", {}, "about"));
-  const widths = ["56px", "76px", "124px", "64px"];
+  // 320 px in all, the inspector's width; the type column holds «log_uniform» at 12 px.
+  const widths = ["52px", "88px", "116px", "64px"];
   const columns = el("colgroup", {}, widths.map((width) => el("col", { style: { width } })));
   return el("section", { class: "sec" },
     el("h3", {}, title, el("span", { class: ["tag", "mono"] }, tag)),
@@ -220,7 +236,7 @@ function configurationSections(summary, mode) {
   const background = summary.background;
   if (background && background.priors) {
     const first = models.length ? labels[models[0]] : null;
-    sections.push(priorTable("Priors", `background: ${plain(background.model)}`,
+    sections.push(priorTable("Background priors", `background: ${plain(background.model)}`,
       background.priors, first));
   }
   return sections;
@@ -279,10 +295,12 @@ const runView = {
       el("p", {}, MODE_DESCRIPTIONS[mode]),
       mode === "fast" ? fastReason : null);
     }
-    const modeSection = el("section", { class: "sec" }, el("h3", {}, "Mode"),
+    // The three blocks are marked, so that a layout may order them.
+    const modeSection = el("section", { class: "sec", dataset: { part: "mode" } },
+      el("h3", {}, "Mode"),
       el("div", { class: ["two-col", "modes2"], role: "radiogroup", "aria-label": "Mode" },
         boxes.fast, boxes.evidence));
-    const configured = el("div", {});
+    const configured = el("div", { dataset: { part: "configured" } });
     const command = el("p", { class: "mono", dataset: { out: "run-command" } });
     const runButton = el("button", {
       class: ["btn", "primary"],
@@ -297,7 +315,8 @@ const runView = {
     }, "Cancel");
     const reason = el("p", { class: "why", dataset: { out: "run-reason" } });
     const status = el("div", { class: "runstatus", dataset: { out: "run-status" } });
-    const runSection = el("section", { class: "sec" }, el("h3", {}, "Command"), command,
+    const runSection = el("section", { class: "sec", dataset: { part: "command" } },
+      el("h3", {}, "Command"), command,
       el("div", { class: "btnrow" }, runButton, cancelButton), reason, status);
     element.append(modeSection, configured, runSection);
 
@@ -323,11 +342,14 @@ const runView = {
       const config = state.session && state.session.config;
       setText(command, config ? `baymorph run ${shellQuote(config.path)} --mode ${mode}` : "");
       const gate = runGate(state);
+      const running = runningRun(state) !== null;
       runButton.dataset.fn = `run_${mode}`;
       runButton.title = `Run the ${mode} mode`;
       runButton.disabled = Boolean(gate) || starting;
-      cancelButton.disabled = !runningRun(state);
+      showRunning(runButton, running);
+      cancelButton.disabled = !running;
       setText(reason, gate);
+      markStatus(reason, gate);
       const run = consoleRun(state);
       const marks = [run, run ? state.logs[run.id] : null];
       if (force || !seenStatus || marks.some((mark, index) => mark !== seenStatus[index])) {
@@ -363,7 +385,9 @@ export const runButton = {
       button.dataset.fn = `run_${mode}`;
       button.title = `Run the ${mode} mode`;
       button.disabled = Boolean(gate) || starting;
+      showRunning(button, runningRun(state) !== null);
       setText(reason, gate);
+      markStatus(reason, gate);
       reason.title = gate;
       reason.hidden = !gate;
     };

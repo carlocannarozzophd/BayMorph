@@ -8,6 +8,8 @@
    corner thumbnail under them. */
 
 body[data-layout="simple"] {
+  /* native controls drawn for a dark ground */
+  color-scheme: dark;
   --app: #0A2C50;
   --dock: #082341;
   --dock-head: #0B2A4A;
@@ -30,7 +32,8 @@ body[data-layout="simple"] {
   --ring: 0 0 0 2px var(--app), 0 0 0 4px #6EB8CE;
   --ms-line: rgba(150, 216, 223, 0.5);
   --ms-text: var(--text-2);
-  --menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  /* the Export menu opens upward from the panel's foot: its shadow goes up */
+  --menu-shadow: 0 -12px 32px rgba(0, 0, 0, 0.55);
   --sw-edge: rgba(242, 247, 248, 0.25);
   --readout-bg: rgba(8, 35, 65, 0.92);
   --notice-bg: rgba(8, 35, 65, 0.96);
@@ -40,6 +43,9 @@ body[data-layout="simple"] {
   --line-soft: rgba(150, 216, 223, 0.1);
   --glass-line: rgba(150, 216, 223, 0.18);
   --card: rgba(10, 44, 80, 0.55);
+  /* the warm box of what needs the user: the gain to declare, an unreliable verdict */
+  --warm-glow: 0 0 0 1px #FC9770, 0 0 24px rgba(252, 151, 112, 0.35);
+  --warm-card: rgba(10, 44, 80, 0.7);
   background: radial-gradient(circle at 40% 45%, #0E3A63 0%, #0A2C50 45%, #071F3A 100%);
 }
 
@@ -69,11 +75,6 @@ body[data-layout="simple"] .brand {
 
 body[data-layout="simple"] .brand img {
   height: 32px;
-}
-
-body[data-layout="simple"] .brand span {
-  font-size: 18px;
-  line-height: 24px;
 }
 
 body[data-layout="simple"] .toolbar .chip {
@@ -201,7 +202,6 @@ body[data-layout="simple"] .stagetools .view {
 }
 
 body[data-layout="simple"] .stagetools .mapswitch {
-  order: -1;
   margin-top: 0;
 }
 
@@ -318,10 +318,6 @@ body[data-layout="simple"] .stagearea:has(.stageview .quad) .stagetools {
   right: auto;
   width: calc(2 * var(--sq) + 16px);
   top: calc(var(--sq) + 40px);
-}
-
-body[data-layout="simple"] .stagearea:has(.stageview .quad) .stagetools .mapswitch {
-  flex-basis: 100%;
 }
 
 body[data-layout="simple"] .stagefigs {
@@ -583,8 +579,9 @@ body[data-layout="simple"] .panelbody .kv.side {
   grid-template-columns: 116px 1fr;
 }
 
-/* the effective gain: the one decision, warm-edged while it is not declared */
-body[data-layout="simple"] .decision {
+/* the effective gain: the one decision, in a box with a warm glow while it is not
+   declared */
+body[data-layout="simple"] .panelbody .gain {
   margin-top: 12px;
   padding: 16px 20px 18px;
   border: 1px solid var(--glass-line);
@@ -592,59 +589,89 @@ body[data-layout="simple"] .decision {
   background: var(--card);
 }
 
-body[data-layout="simple"] #app[data-gain="needed"] .decision {
+body[data-layout="simple"] .panelbody .gain[data-state="needed"] {
   border-color: transparent;
-  box-shadow: 0 0 0 1px #FC9770, 0 0 24px rgba(252, 151, 112, 0.35);
-  background: rgba(10, 44, 80, 0.7);
+  box-shadow: var(--warm-glow);
+  background: var(--warm-card);
 }
 
-body[data-layout="simple"] .decision-label {
+/* one line: «Effective gain», then «· needs your decision» while it is needed */
+body[data-layout="simple"] .panelbody .gain > h3 {
+  display: block;
   margin-bottom: 8px;
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 700;
   letter-spacing: 0.12em;
-  text-transform: uppercase;
   color: var(--accent-text);
 }
 
-body[data-layout="simple"] #app[data-gain="needed"] .decision-label {
+body[data-layout="simple"] .panelbody .gain[data-state="needed"] > h3,
+body[data-layout="simple"] .panelbody .gain .need {
   color: var(--warn);
 }
 
-body[data-layout="simple"] .decision .gain {
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
+/* the dot is drawn, not read: its alternative text is empty */
+body[data-layout="simple"] .panelbody .gain .need::before {
+  content: "· ";
+  content: "· " / "";
 }
 
-body[data-layout="simple"] .decision .gain > h3 {
-  display: none;
-}
-
-body[data-layout="simple"] .decision .gain .row {
+body[data-layout="simple"] .panelbody .gain .row {
   margin-top: 8px;
   row-gap: 6px;
 }
 
-body[data-layout="simple"] .decision .gain .row > .field {
+/* the four sources on one line from 1280 px: the gap alone spaces them */
+body[data-layout="simple"] .panelbody .gain .sources {
+  column-gap: 12px;
+}
+
+body[data-layout="simple"] .panelbody .gain .sources .radio {
+  margin-right: 0;
+}
+
+body[data-layout="simple"] .panelbody .gain .row > .field {
   flex: 1;
   margin-top: 0;
 }
 
-body[data-layout="simple"] .decision .input {
+body[data-layout="simple"] .panelbody .gain .input {
   height: 44px;
   padding: 0 14px;
   border-radius: 10px;
   font-size: 15px;
 }
 
-body[data-layout="simple"] .decision .btn {
+body[data-layout="simple"] .panelbody .gain .btn {
   height: 44px;
   padding: 0 18px;
   border-radius: 10px;
   font-size: 15px;
+}
+
+/* Run: the mode, then the command with Run, Cancel and the run's state, then what the
+   configuration sets, so that the actions sit above the fold */
+body[data-layout="simple"] [data-component="run.default"] {
+  display: flex;
+  flex-direction: column;
+}
+
+body[data-layout="simple"] [data-component="run.default"] > [data-part="command"] {
+  order: 1;
+}
+
+body[data-layout="simple"] [data-component="run.default"] > [data-part="configured"] {
+  order: 2;
+}
+
+/* an unreliable verdict: the Reliability section in the decision box, warm glow and all */
+body[data-layout="simple"] .panelbody .sec[data-state="unreliable"] {
+  padding: 16px 20px 18px;
+  border-radius: 12px;
+  box-shadow: var(--warm-glow);
+  background: var(--warm-card);
+}
+
+body[data-layout="simple"] .panelbody .sec[data-state="unreliable"] > h3 {
+  color: var(--warn);
 }
 
 /* folded rows: one line each, a chevron drawn in CSS */

@@ -22,6 +22,8 @@ body {
   font-size: 13px;
   line-height: 18px;
   font-variant-numeric: tabular-nums;
+  /* native controls (radios, checkboxes) in the layout's accent */
+  accent-color: var(--accent);
 }
 
 b,
@@ -96,6 +98,7 @@ select {
     text-align: center;
     font-size: 16px;
     line-height: 24px;
+    text-wrap: balance;
     background: var(--app);
     color: var(--text);
     overflow-wrap: anywhere;
@@ -162,10 +165,17 @@ code,
   width: auto;
 }
 
-.brand span {
-  font-size: 16px;
-  line-height: 20px;
+/* the wordmark of the frozen lockup: «Bay» bold, «Morph» light */
+.brand .wm {
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 300;
+  letter-spacing: -0.01em;
   color: var(--text);
+}
+
+.brand .wm b {
+  font-weight: 700;
 }
 
 .chip {
@@ -252,6 +262,11 @@ code,
   text-overflow: ellipsis;
 }
 
+/* «A fit is running.» reports a state, not a step to take */
+.reason[data-kind="status"] {
+  color: var(--text-2);
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -292,6 +307,17 @@ code,
   color: var(--text-2);
   font-weight: 400;
   cursor: default;
+}
+
+/* a Run button while a fit runs reads as that state, not as a missing step: filled and
+   desaturated; the selector outweighs every layout's disabled look */
+body[data-layout] [data-component] .btn.primary[data-state="running"]:disabled {
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+  filter: saturate(0.4);
+  cursor: progress;
 }
 
 .caret {
@@ -1137,7 +1163,7 @@ code,
 
 .input::placeholder {
   color: var(--text-2);
-  opacity: 0.8;
+  opacity: 1;
 }
 
 .input:focus-visible {
@@ -1224,6 +1250,11 @@ code,
 
 .why:empty {
   display: none;
+}
+
+/* «A fit is running.» reports a state, not a step to take */
+.why[data-kind="status"] {
+  color: var(--text-2);
 }
 
 .runstate {
@@ -1449,7 +1480,7 @@ table {
 
 .dense.priors2 td.ty {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
 }
 
@@ -1460,7 +1491,7 @@ table {
 }
 
 .dense.priors2 td.src {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
 }
 
