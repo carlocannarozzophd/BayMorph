@@ -221,7 +221,15 @@ reaches is missed without a flag. Near a prior bound where the posterior is
 skewed, such as `n = 6`, the end of an interval on the side of the bound can
 stop short of the exact one, by around a tenth of the half-width of the
 interval in simulations, and neither the flags nor the precision rule see
-it. For final results, run the evidence mode.
+it. There the bootstrap also understates the Monte Carlo error of the ends
+on the side of the bound, so the ratios recorded under `precision` for them
+are too small: in tests on simulated posteriors shaped like single-Sérsic
+fits, for ends within two half-widths of the 68 % interval from the bound,
+their scatter over repeated draws was on average about 1.2 times the
+estimate, and up to about 1.35 times closest to the bound. The fits that the
+rule accepted still met its tolerance there: with other draws, the
+root-mean-square movement of their ends was at most about 0.07 of the
+half-width. For final results, run the evidence mode.
 
 A proposal trained on simulated galaxies, which the fast mode could use as
 an option in place of the approximation found by its local searches, is in

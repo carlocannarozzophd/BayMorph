@@ -63,8 +63,9 @@ and the project follows Semantic Versioning in spirit.
   `effective_sample_size_at_most_100`. The rule bounds how much the ends
   would move with other draws, not their bias: the Fitting guide lists the
   known limits of the fast mode, among them the ends that can stop short of
-  a prior bound near which the posterior is skewed. The method is recorded
-  as `logit_cube_laplace_psis_v3`.
+  a prior bound near which the posterior is skewed, and whose Monte Carlo
+  error the bootstrap understates there. The method is recorded as
+  `logit_cube_laplace_psis_v3`.
 
 ### Fixed
 
