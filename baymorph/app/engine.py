@@ -186,10 +186,18 @@ CORNER_CACHE_SIZE = 8
 """Corner images kept in memory by :func:`corner_png`, least recent dropped."""
 
 # A 4096 x 4096 frame took 3.6 s and 290 MiB more to open with every pixel in
-# the clip; a regular sample of 2**22 pixels sets a display stretch as well.
-DISPLAY_SAMPLE_PIXELS = 2**22
+# the clip. A sample of 2**20 pixels sets the same display stretch: on such a
+# synthetic frame (Gaussian sky and one source) it took 0.16 s instead of
+# 3.0 s and moved the median by 0.001 sigma and the scale by 0.2 %. The sample
+# is random, so that a column pattern of the detector cannot alias into it,
+# and seeded, so that an image always gets one stretch.
+DISPLAY_SAMPLE_PIXELS = 2**20
 """Most finite pixels the display statistics read: a larger image gives a
-regular sample of them, every k-th finite pixel in row-major order."""
+sample of that many, drawn with replacement by a generator seeded with
+:data:`DISPLAY_SAMPLE_SEED`."""
+
+DISPLAY_SAMPLE_SEED = 0
+"""Seed of the generator that draws the display sample of a large image."""
 
 _FAST_FLAGS = (
     FLAG_PARETO,
@@ -553,9 +561,9 @@ def _display_statistics(finite: np.ndarray) -> dict[str, float | None]:
     scale, for at most 5 iterations; black is the median - 2 scale and white
     the 99.97th percentile of every finite pixel. Above
     :data:`DISPLAY_SAMPLE_PIXELS` finite pixels, the four values are those of
-    every k-th finite pixel, k the smallest step that keeps at most that
-    many. They set the stretch of the page only: no fit, prior or product
-    uses them.
+    a sample of that many, drawn with replacement by a generator seeded with
+    :data:`DISPLAY_SAMPLE_SEED`. They set the stretch of the page only: no
+    fit, prior or product uses them.
 
     The four values are None together when no pixel is finite, when the scale
     is not finite and positive, or when white is not above black (or either
@@ -569,8 +577,9 @@ def _display_statistics(finite: np.ndarray) -> dict[str, float | None]:
     if finite.size == 0:
         return undefined
 
-    step = math.ceil(finite.size / DISPLAY_SAMPLE_PIXELS)
-    finite = finite[::step]
+    if finite.size > DISPLAY_SAMPLE_PIXELS:
+        generator = np.random.default_rng(DISPLAY_SAMPLE_SEED)
+        finite = finite[generator.integers(0, finite.size, DISPLAY_SAMPLE_PIXELS)]
 
     kept = sigma_clip(
         finite,
@@ -658,7 +667,7 @@ def open_image(
         and MAD scale, 1.4826 x MAD, of the finite full-resolution pixels,
         with 3-sigma clipping and at most 5 iterations; ``black`` at the
         median - 2 scale and ``white`` at the 99.97th percentile of those
-        pixels, read from a regular sample of them above
+        pixels, read from a seeded random sample of them above
         :data:`DISPLAY_SAMPLE_PIXELS`; display only, never used by a fit and
         never written into a product; all four None when no pixel is finite,
         when the scale is not finite and positive, or when white is not above

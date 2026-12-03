@@ -412,25 +412,27 @@ def test_open_image_sends_the_display_statistics_of_the_sky(tmp_path):
 
 
 @pytest.mark.filterwarnings("error")
-def test_display_statistics_read_a_regular_sample_of_a_large_image(monkeypatch):
+def test_display_statistics_read_a_seeded_sample_of_a_large_image(monkeypatch):
     finite = _display_frame().astype(float)
     finite = finite[np.isfinite(finite)]
     whole = engine._display_statistics(finite)
 
-    # 65 496 finite pixels and a limit of 10 000: every 7th pixel is read.
+    # 65 496 finite pixels and a limit of 10 000: a seeded sample of 10 000.
     monkeypatch.setattr(engine, "DISPLAY_SAMPLE_PIXELS", 10_000)
     sampled = engine._display_statistics(finite)
-    sample = finite[::7]
+    generator = np.random.default_rng(engine.DISPLAY_SAMPLE_SEED)
+    sample = finite[generator.integers(0, finite.size, 10_000)]
 
-    assert sample.size <= 10_000 < finite[::6].size
+    assert engine._display_statistics(finite) == sampled
     assert (sampled["median"], sampled["scale"]) == pytest.approx(
         _clipped_reference(sample), rel=1e-12
     )
     assert sampled["white"] == float(np.percentile(sample, 99.97))
     # A sample of the sky sets nearly the same stretch as every pixel: within 5
-    # standard deviations of the sample-minus-whole difference, sqrt(1 - 1/7)
-    # times the standard error on n = 9 357 pixels (1.2533 sigma / sqrt(n) for
-    # the median, 1.1664 sigma / sqrt(n) for the scale): 0.12 and 6 %.
+    # standard deviations of the sample-minus-whole difference, about
+    # sqrt(1 - n / N) times the standard error on n = 10 000 of N = 65 496
+    # pixels (1.2533 sigma / sqrt(n) for the median, 1.1664 sigma / sqrt(n)
+    # for the scale): 0.12 and 6 %.
     assert sampled["median"] == pytest.approx(whole["median"], abs=0.12)
     assert sampled["scale"] == pytest.approx(whole["scale"], rel=0.06)
 
