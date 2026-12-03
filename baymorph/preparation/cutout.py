@@ -68,8 +68,8 @@ The measurement is the same in both modes:
    with the segments that hold a source masked and grown, and the target
    sources masked and grown by
    :data:`~baymorph.preparation.contaminants.TARGET_SOURCE_GROWTH_PIXELS`
-   pixels, never inside their inner radius, and the error of each annulus
-   from its sectors of at least
+   pixels, each whole and its growth never inside their inner radius, and
+   the error of each annulus from its sectors of at least
    :data:`~baymorph.preparation.profile.CALIBRATED_SECTOR_PIXELS` pixels; each
    radius is where the non-increasing fit of the profile crosses its
    threshold, the fit weighing each annulus by the inverse square of its
@@ -392,14 +392,16 @@ def rule(
         "detection_minimum_threshold_pixels": MINIMUM_THRESHOLD_PIXELS,
         "detection_leaves_out": (
             "the pixels without data, the curated mask and the exact zeros of an "
-            "image stored in floating point"
+            "image of continuous values or quantized with subtractive dither (the "
+            "zeros of an image of integers, of counts or quantized without dither "
+            "stay data)"
         ),
         "far_sky": "beyond the last complete annulus",
         "radius": "where the non-increasing fit of the profile crosses a threshold",
         "profile_masks": (
             "the segments that hold a source above the light level of the target, "
-            "whole, grown; the target sources, grown, never inside their inner "
-            "radius; the curated mask and the zeros, not grown"
+            "whole, grown; the target sources, whole, grown, their growth never "
+            "inside their inner radius; the curated mask and the zeros, not grown"
         ),
         "release_passes": RELEASE_KEPT_OUT_PASSES if kept_out else RELEASE_PASSES,
         "release_level_first_pass_leaves_out": RELEASE_LEVEL_MASKS,
@@ -960,7 +962,7 @@ def resolve_cutout(
     sources = 0 if release.target_sources is None else release.target_sources.count
 
     if release.target_sources is not None:
-        # Grown, but never inside their inner radius.
+        # Whole, and grown, but the growth never inside their inner radius.
         others |= release.target_sources.mask(TARGET_SOURCE_GROWTH_PIXELS)
 
     reference = far_sky(ellipse)

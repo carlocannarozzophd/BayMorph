@@ -141,9 +141,10 @@ false sources in every one of 20 noise realizations of a synthetic n = 4,
 q = 0.2 body, and the circle none."""
 
 TARGET_SOURCE_GROWTH_PIXELS = 20.0
-"""Growth, in pixels, of the mask of a target source before it is limited to
-the radii beyond ``r_in``: the growth of the masks of the kept segments
-(AD-051), so that a source on the target is masked as a source beside it."""
+"""Growth, in pixels, of the mask of a target source, limited to the radii
+beyond ``r_in`` (the pixels of the source itself are masked whole): the growth
+of the masks of the kept segments (AD-051), so that a source on the target is
+masked as a source beside it."""
 
 INSIDE_R_IN = "its largest excess lies inside r_in"
 """Why a group is not a target source: its largest excess lies closer to the
@@ -747,8 +748,9 @@ class TargetSources:
     Parameters
     ----------
     pixels : ndarray of bool
-        The pixels of the target sources at distance ``r_in`` or more from
-        the target position, ungrown, read-only.
+        The pixels of the target sources, ungrown, read-only: each group
+        whole, so that a source whose largest excess lies just beyond
+        ``r_in`` keeps its pixels inside ``r_in`` too.
     groups : tuple of dict
         One record per group of at least ``n_pixels`` pixels, in the order of
         their first pixel by row, then by column: ``x`` and ``y``, the pixel
@@ -796,7 +798,7 @@ class TargetSources:
         return sum(1 for group in self.groups if group["taken"])
 
     def mask(self, growth: float) -> NDArray[np.bool_]:
-        """Return the pixels of the target sources grown and limited to ``r_in``.
+        """Return the pixels of the target sources, whole, and their growth.
 
         Parameters
         ----------
@@ -806,10 +808,11 @@ class TargetSources:
         Returns
         -------
         ndarray of bool
-            The pixels within ``growth`` of a pixel of a target source, at
-            distance ``r_in`` or more from the target position, so that the
-            growth never enters the circle where the light of the galaxy is
-            brightest.
+            The pixels of the target sources, whole, and the pixels within
+            ``growth`` of them at distance ``r_in`` or more from the target
+            position: a source is masked whole, as a source beside the
+            target is, and only its growth stops at the circle where the
+            light of the galaxy is brightest.
 
         Raises
         ------
@@ -829,7 +832,9 @@ class TargetSources:
 
         distance = _distance(self.pixels.shape, self.x0, self.y0)
 
-        return grown(self.pixels, float(growth)) & (distance >= self.r_in)
+        growth_beyond = grown(self.pixels, float(growth)) & (distance >= self.r_in)
+
+        return self.pixels | growth_beyond
 
     def as_dict(self) -> dict[str, Any]:
         """Return the target sources for a record, JSON-serializable."""
@@ -934,7 +939,7 @@ def _target_sources(
             }
         )
 
-    pixels = taken & (distance >= r_in)
+    pixels = taken
     pixels.flags.writeable = False
 
     return TargetSources(

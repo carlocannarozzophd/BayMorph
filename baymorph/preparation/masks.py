@@ -1373,8 +1373,9 @@ def fitting_mask(
       ``growth`` pixels (AD-051); with ``all_segments``, every segment but
       the target, grown likewise; and, under either rule, the target sources
       of the release, the compact sources inside the target segment, grown
-      by :data:`~baymorph.preparation.contaminants.TARGET_SOURCE_GROWTH_PIXELS`
-      and limited to the radii beyond their inner radius;
+      by :data:`~baymorph.preparation.contaminants.TARGET_SOURCE_GROWTH_PIXELS`,
+      each source whole and its growth limited to the radii beyond their
+      inner radius;
     - the curated mask, ``data.mask_path``: added to the contaminant mask
       under ``union``, in its place under ``exact`` and ``replace``, two
       names of one rule, so that the user's mask then decides alone which
@@ -1642,8 +1643,8 @@ def fitting_mask(
             ),
             "target_source_growth": TARGET_SOURCE_GROWTH_PIXELS,
             "target_source_rule": (
-                "the target sources grown and limited to the radii beyond their "
-                "inner radius"
+                "the target sources, whole, grown, their growth limited to the "
+                "radii beyond their inner radius"
             ),
             "used": mode == "union",
         },

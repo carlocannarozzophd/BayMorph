@@ -233,12 +233,13 @@ def _distance(shape, x0, y0):
     return np.hypot(columns - x0, rows - y0)
 
 
-def _nothing_inside_r_in(release):
-    """Return whether no pixel of a target source lies inside r_in."""
+def _growth_stays_beyond_r_in(release):
+    """Return whether the mask of the target sources enters r_in only with
+    their own pixels: a source is masked whole, its growth only beyond r_in."""
     found = release.target_sources
     inside = _distance(found.pixels.shape, found.x0, found.y0) < found.r_in
 
-    return not np.any(found.pixels & inside)
+    return not np.any(found.mask(GROWTH) & inside & ~found.pixels)
 
 
 def _taken_on(found, region):
@@ -329,7 +330,7 @@ def test_a_smooth_body_gets_no_more_false_sources_than_the_sky(name) -> None:
         shares.append(np.count_nonzero(masks & region) / np.count_nonzero(region))
         fluxes.append(model[masks].sum() / model.sum())
 
-        assert _nothing_inside_r_in(release)
+        assert _growth_stays_beyond_r_in(release)
 
         # The detection without the local excess: the same level as the last
         # pass, the kept segments and the target sources with the excess of
@@ -437,7 +438,7 @@ def test_annuli_off_centre_or_off_in_axis_ratio_add_no_target_sources(
             counts[variant].append(len(peaks))
             positions[variant].append(peaks)
 
-            assert _nothing_inside_r_in(release)
+            assert _growth_stays_beyond_r_in(release)
 
     centred = sum(counts["centred"])
     bound = centred + 3.0 * math.sqrt(centred + 1.0)
@@ -559,7 +560,7 @@ def _completeness(name, component, smallest, *, contrast, levels):
                 masked[snr].append(place in ("target sources", "kept segments"))
                 places[snr][place] = places[snr].get(place, 0) + 1
 
-                assert _nothing_inside_r_in(release)
+                assert _growth_stays_beyond_r_in(release)
 
     r_e = max(component.r_e for component in BODIES[name])
 

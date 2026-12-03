@@ -1873,8 +1873,6 @@ def test_a_point_source_and_a_small_exponential_on_the_body_are_target_sources(
 ) -> None:
     found = n4_sources["release"].target_sources
     detection = n4_sources["detection"]
-    rows, columns = np.indices(detection.labels.shape)
-    distance = np.hypot(columns - BODY_CENTRE[0], rows - BODY_CENTRE[1])
 
     for name in ("point", "exponential", "inside"):
         x, y = n4_sources["positions"][name]
@@ -1892,7 +1890,7 @@ def test_a_point_source_and_a_small_exponential_on_the_body_are_target_sources(
 
     assert not inside["taken"] and inside["reason"] == INSIDE_R_IN
     assert inside["radius"] < found.r_in
-    assert not np.any(found.pixels & (distance < found.r_in))
+    assert not found.pixels[inside["y"], inside["x"]]
     assert found.count == sum(group["taken"] for group in found.groups)
     assert found.w_d_source == WIDTH_FROM_HEADER
 
@@ -2015,12 +2013,13 @@ def test_a_faint_broad_group_beyond_the_inner_radius_is_not_taken() -> None:
     assert found.count == 0 and not np.any(found.pixels)
 
 
-def test_the_mask_of_a_target_source_beyond_the_inner_radius_stops_at_it(
+def test_a_target_source_across_the_inner_radius_is_masked_whole_and_its_growth_stops(
     n4_sources,
 ) -> None:
     # A point source at a peak S/N of 40, 2 px beyond r_in, on the n = 4 body
     # with the noise of the body with sources; its group reaches inside
-    # r_in, and so would its growth of 20 px.
+    # r_in, and so would its growth of 20 px: the group is masked whole, its
+    # growth only beyond r_in.
     model = n4_sources["model"]
     r_in = n4_sources["release"].target_sources.r_in
     x, y = _at(r_in + 2.0, 0.7)
@@ -2035,9 +2034,9 @@ def test_the_mask_of_a_target_source_beyond_the_inner_radius_stops_at_it(
 
     assert found.r_in == r_in
     assert group["taken"]
-    assert np.any(grown(found.pixels, 20.0) & inside)
-    assert not np.any(mask & inside)
-    assert not np.any(found.pixels & inside)
+    assert np.any(grown(found.pixels, 20.0) & inside & ~found.pixels)
+    assert np.any(found.pixels & inside)
+    assert np.array_equal(mask & inside, found.pixels & inside)
     assert np.all(mask[found.pixels])
     assert np.count_nonzero(mask) > np.count_nonzero(found.pixels)
     assert not found.pixels.flags.writeable

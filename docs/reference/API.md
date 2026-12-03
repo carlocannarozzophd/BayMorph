@@ -200,8 +200,9 @@ the sky, `sky.gradient`, is measured but not subtracted);
 excluded; and `scale`, the scale `s` of the noise of the sky. The noise
 model of a fit also needs the correlation of the sky noise and the
 effective gain, which these stages do not measure. The `record` of each
-stage's result says what it measured and decided, its `warnings` what to
-check before a fit, and `product()` returns it for the product store.
+stage's result says what it measured and decided, and `product()` returns
+it for the product store; the `warnings` of the cutout, the excluded
+pixels, the sky and the fitting mask say what to check before a fit.
 
 ## Stability
 
