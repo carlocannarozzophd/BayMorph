@@ -57,6 +57,9 @@ pixels for `q` of 0.2, 0.3, 0.4 and 0.7, between two of which the bound of the
 lower one holds. The bound holds under any PSF, although that aliasing was
 measured with an empirical PSF: under a Gaussian PSF the pixels are integrated
 adaptively. The default priors, `q` from 0.4 and `c0` from −0.5, meet it. The
+observation advisor raises the lower bound it proposes for `c0` when needed to
+meet this bound over the prior of `q`, and says so; a declared `c0` is never
+changed. The
 narrower default prior of `c0`, 1.5 wide instead of 2, also raises the
 evidence of `boxy_sersic` against a model without `c0`, such as
 `single_sersic`, by ln(2/1.5) = 0.29 against the former default, when the

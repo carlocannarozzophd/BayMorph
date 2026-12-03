@@ -482,6 +482,15 @@ def _guidance_rule(name: str, kind: str, *, one_component: bool) -> tuple[str, s
             "keeps the reference prior of BayMorph."
         )
 
+    if name == "c0":
+        return "bounded", (
+            "A dimensionless shape parameter. The advisor keeps the reference "
+            "prior of BayMorph and raises its lower bound, when needed, to the "
+            "lowest c0 for which the rendering is validated over the prior of "
+            "q; do not derive its bounds from a preliminary fit to the same "
+            "image."
+        )
+
     return "bounded", (
         "A dimensionless shape parameter. The advisor keeps the reference "
         "prior of BayMorph; do not derive its bounds from a preliminary fit "

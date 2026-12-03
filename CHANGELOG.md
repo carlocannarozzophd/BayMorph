@@ -9,6 +9,14 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
+### Changed
+
+* The observation advisor raises the lower bound it proposes for `c0` of
+  `boxy_sersic` to the lowest value for which the rendering is validated
+  over the prior of `q`, and says so in the proposal: with a declared `q`
+  from 0.25, the proposed `c0` starts at 0 instead of -0.5, which
+  configuration validation refused. A declared `c0` is never changed.
+
 ---
 
 ## [0.7.0] - 2026-12-02

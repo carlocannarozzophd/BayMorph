@@ -25,6 +25,9 @@ This module holds its rules, as functions of those inputs alone:
 - the centre lies within three times the FWHM of the PSF of the target
   position;
 - dimensionless parameters and angles keep the reference priors of BayMorph;
+  for ``boxy_sersic`` the lower bound of ``c0`` is then raised, when needed,
+  to the lowest value for which its rendering is validated over the prior of
+  ``q``;
 - the residual background level lies within five times the prepared sky
   scale, and a plane changes by at most as much over half the cutout.
 
@@ -49,6 +52,7 @@ from baymorph.models.labels import PARAMETER_KINDS, parameter_names
 from baymorph.models.validated_domains import (
     CORE_SCALE_PARAMETERS,
     MINIMUM_CORE_SCALE,
+    boxy_minimum_c0,
     minimum_core_scale,
     validated_domain,
 )
@@ -842,6 +846,9 @@ def propose_model_priors(
     if model_name == "core_sersic" and "rb" not in decided:
         proposals["rb"] = _within_core_scale_domain(proposals)
 
+    if model_name == "boxy_sersic" and "c0" not in decided:
+        proposals["c0"] = _within_boxy_c0_domain(proposals)
+
     return proposals
 
 
@@ -881,6 +888,62 @@ def _within_core_scale_domain(proposals: Mapping[str, PriorProposal]) -> PriorPr
             f"{bound:.4g} px, the largest that keeps the core scale at least "
             f"{MINIMUM_CORE_SCALE:g} px over the proposed priors of re, n, rb "
             "and alpha"
+        ),
+    )
+
+
+def _within_boxy_c0_domain(proposals: Mapping[str, PriorProposal]) -> PriorProposal:
+    """Return the proposal of ``c0`` with a lower bound that keeps its domain.
+
+    The lowest ``c0`` for which the rendering of ``boxy_sersic`` is validated
+    depends on the lowest axis ratio of the prior of ``q``
+    (:func:`~baymorph.models.validated_domains.boxy_minimum_c0`). The lower
+    bound of ``c0`` is raised to it when it lies below, and the detail of the
+    proposal says so. When the prior of ``q`` or ``c0`` has a support that is
+    not finite, the bound cannot be read: the proposal is returned unchanged,
+    and configuration validation refuses that prior with its reason.
+
+    Raises
+    ------
+    ValueError
+        If the raised lower bound would reach the upper bound of ``c0``.
+    """
+    proposal = proposals["c0"]
+    supports = {}
+
+    for name in ("q", "c0"):
+        low, high = _prior_support(parse_prior_config(proposals[name].prior))
+
+        if not (math.isfinite(low) and math.isfinite(high)):
+            return proposal
+
+        supports[name] = (low, high)
+
+    lowest_q = supports["q"][0]
+    lower, upper = supports["c0"]
+    bound = boxy_minimum_c0(lowest_q)
+
+    if lower >= bound:
+        return proposal
+
+    if bound >= upper:
+        raise ValueError(
+            f"The proposed range of 'c0' is empty once its lower bound is raised "
+            f"to {bound:g}, the lowest c0 for which the rendering of "
+            f"'boxy_sersic' is validated with the prior of q down to "
+            f"{lowest_q:g}: its upper bound is {upper:g}. Declare the priors of "
+            "c0 or q."
+        )
+
+    return PriorProposal(
+        parameter=proposal.parameter,
+        kind=proposal.kind,
+        prior={**proposal.prior, "lower": bound},
+        source=proposal.source,
+        detail=(
+            f"{proposal.detail}; lower bound raised from {lower:.4g} to "
+            f"{bound:.4g}, the lowest c0 for which the rendering of boxy_sersic "
+            f"is validated with the prior of q down to {lowest_q:.4g}"
         ),
     )
 
