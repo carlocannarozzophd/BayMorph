@@ -76,6 +76,15 @@ and the project follows Semantic Versioning in spirit.
   per parameter; `fit.corner()` and the corner plot of the diagnostics
   pass those that the fit records. The one- and two-dimensional marginals
   are still drawn on the range of the prior.
+* The models of `boxy_sersic`, `core_sersic`, `bulge_broken_disk`,
+  `bulge_disk_bar`, `bulge_disk_ring` and `bulge_disk_spiral` now accept
+  `allow_unconverged` in `render` and `render_components`, as the other
+  families did. They raised `TypeError` when it was given, so the image of
+  their Sérsic components with the `adaptive` validation renderer could
+  not be kept when some pixels were not converged. The keyword still acts
+  only on the Sérsic components: a component of these families whose
+  adaptive integration does not converge raises `ValueError` whatever it
+  says. It must be True or False.
 
 ### Upgrading from 0.7.0
 

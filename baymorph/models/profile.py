@@ -151,6 +151,7 @@ class ProfileComponent:
         atol: float | None = None,
         max_depth: int = DEFAULT_MAX_DEPTH,
         origin: tuple[float, float] = (0.0, 0.0),
+        allow_unconverged: bool = False,
     ) -> FloatArray:
         """Render the component on the requested grid.
 
@@ -162,7 +163,17 @@ class ProfileComponent:
         ``atol`` is the absolute tolerance of adaptive integration per cell;
         by default ``FLUX_ATOL`` times the total flux, so that a cusp
         converges at a depth independent of the flux scale.
+
+        ``allow_unconverged`` is the opt-out of
+        :meth:`baymorph.models.SersicModel.render`, accepted here so that a
+        model of several components can pass it to all of them. It must be
+        True or False, and it changes nothing here: a cell whose adaptive
+        integration does not converge within ``max_depth`` levels always
+        raises ``ValueError``.
         """
+        if not isinstance(allow_unconverged, (bool, np.bool_)):
+            raise TypeError("allow_unconverged must be True or False.")
+
         if atol is None:
             atol = FLUX_ATOL * float(self.flux)
 

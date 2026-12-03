@@ -146,7 +146,13 @@ class CompositeModel:
         origin: tuple[float, float] = (0.0, 0.0),
         **kwargs,
     ) -> dict[str, FloatArray]:
-        """Render every named intrinsic component."""
+        """Render every named intrinsic component.
+
+        The keywords, ``renderer`` and its controls, reach every component.
+        ``allow_unconverged`` acts on the Sérsic components; a profile
+        component accepts it and still refuses a cell that does not
+        converge.
+        """
         return {
             name: np.asarray(
                 component.render(
