@@ -136,9 +136,40 @@ fit:
 
 The values under `fast` are the defaults, so a fast fit is seeded even
 when `fit.fast` is absent: the same seed gives the same draws, with one
-process or several. `draws` must be at least 400, since a fit whose effective
-sample size is below 400 is unreliable and the effective sample size cannot
-exceed the number of draws.
+process or several. `draws` must be at least 400: the ends of the credible
+intervals need several hundred effective draws to be precise, and the
+effective sample size cannot exceed the number of draws.
+
+The ends of the credible intervals of a fast fit come from weighted draws,
+so they carry a Monte Carlo error: other draws would move them a little. A
+bootstrap of the weighted draws estimates that error for the ends of the
+68 % and 95 % intervals of every parameter, a periodic position angle on
+the branch of its posterior. The fit is precise when 1.25 times the error of
+each end is at most 0.10 of the half-width of its interval.
+
+A fit draws again once, with four times as many draws, 8000 by default, when
+its first draws are flagged, with a Pareto shape above 0.7 or an effective
+sample size below 400, or when no flag makes them unreliable but their ends
+are not precise. The new draws come from the same approximation and the
+same state of the random generator, adapting the approximation again when
+its Pareto shape exceeds 0.5: with the same seed, these are the draws of
+the first run of a fit with `draws: 8000`. The fit returns them, and its
+flags and precision are judged on them: it is reliable when they are not
+flagged and their ends are precise, and otherwise unreliable, for example
+with `interval_ends_imprecise`. First draws that are catastrophic, with a
+Pareto shape above 0.9, an effective sample size of at most 100, several
+modes or a fallback curvature, are never drawn again. Flagged first draws
+are drawn again only inside the validated domain of this repetition: an
+image of at most 401 pixels a side whose first draws put the median of `n`
+at 5 or more, or the median of `q` at 0.85 or more. Outside it the fit is
+unreliable and flagged `outside_extension_domain`, as is a model without
+`n` and `q`. The rule bounds how much the ends would move with other draws,
+not how far they lie from the exact ones: a bias of the approximation is
+outside it (see the known limits below). The diagnostics of the result
+record the ratio of each end under `precision`, the number of draws of the
+returned run as `draws_total`, the domain under `extension_domain` when it
+was judged, and, when the draws were made again, the reason and the first
+run under `extension`.
 
 A fast fit is written to `fits/<model>/fast/`, so it never replaces an
 evidence fit of the same model. It writes whether its approximation is
@@ -147,18 +178,21 @@ reliable, in `fit_summary.txt` and in the `inference` entry of
 
 | Flag | Meaning |
 | --- | --- |
-| `pareto_k_above_0.7` | the approximation is unreliable |
-| `effective_sample_size_below_400` | too few effective draws |
+| `pareto_k_above_0.7` | the importance weights of the returned draws have a heavy tail: the approximation is unreliable |
+| `effective_sample_size_at_most_100` | nearly all the weight of the returned draws lies on a few of them |
 | `several_modes` | more than one mode of non-negligible mass was found: the share of the posterior in each may be wrong |
+| `interval_ends_imprecise` | the ends of the credible intervals of the returned draws are imprecise |
+| `outside_extension_domain` | the first draws were flagged, and the target lies outside the domain where drawing again is validated |
 | `hessian_not_positive_definite` | the curvature at a mode is not that of a maximum |
 | `optimizer_not_converged` | a local search stopped before converging |
 | `hessian_outside_support` | the curvature at a mode could not be measured inside the posterior support, so its approximation is a fallback |
 
-The first three and `hessian_outside_support` make the fit unreliable: for
-that target, run the evidence mode. A mode whose curvature is a fallback
-raises `hessian_outside_support` even when it is then dropped for its
-small mass. A local search that stalls on a flat stretch of the posterior
-and drifts to the edge of the logit coordinates, where the cube coordinate
+Every flag but `hessian_not_positive_definite` and `optimizer_not_converged`
+makes the fit unreliable: for that target, run the evidence mode. A mode
+whose curvature is a fallback raises `hessian_outside_support` even when it
+is then dropped for its small mass. A local search that stalls on a flat
+stretch of the posterior and drifts to the edge of the logit coordinates,
+where the cube coordinate
 rounds to a bound in double precision, is set aside before its curvature is
 measured, and counted in the diagnostics of the result as `starts_parked`;
 when every search stalls there, the best is kept with a fallback curvature
@@ -181,7 +215,11 @@ medians agree with those of the evidence mode to 0.1 posterior standard
 deviations or better on average, and its interval widths to better than 7
 percent in median. On a strongly curved posterior its intervals can come
 out too narrow without a flag, and a mode that none of its local searches
-reaches is missed without a flag. For final results, run the evidence mode.
+reaches is missed without a flag. Near a prior bound where the posterior is
+skewed, such as `n = 6`, the end of an interval on the side of the bound can
+stop short of the exact one, by around a tenth of the half-width of the
+interval in simulations, and neither the flags nor the precision rule see
+it. For final results, run the evidence mode.
 
 A proposal trained on simulated galaxies, which the fast mode could use as
 an option in place of the approximation found by its local searches, is in

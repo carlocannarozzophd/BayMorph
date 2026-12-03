@@ -141,6 +141,12 @@ trained classifier. No validated classifier is distributed with BayMorph,
 and a screening score is never a Bayesian evidence: the model to fit stays
 your decision.
 
+`interval_precision`, with its result `IntervalPrecision`, in
+`baymorph.fitting.fast`, estimates by a bootstrap the Monte Carlo error of the
+ends of the 68 % and 95 % credible intervals of any weighted draws, as the
+fast mode does for its own draws (see
+[Fitting](../guide/FITTING.md#the-inference-mode)).
+
 ## Stability
 
 BayMorph is a work in progress (pre-1.0): the names on this page are its

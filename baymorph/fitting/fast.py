@@ -22,14 +22,22 @@ bound keeps a finite mode in ``z``. The steps are:
    importance proposal, beside a defensive component equal to the prior;
 5. draws from the proposal are weighted by the exact posterior and the
    weights are Pareto-smoothed; one moment-matched adaptation follows when
-   the Pareto shape exceeds 0.5.
+   the Pareto shape exceeds 0.5;
+6. a bootstrap of the weighted draws estimates the Monte Carlo error of the
+   ends of the 68 % and 95 % credible intervals of every parameter; when an
+   error exceeds the precision rule, or when the draws are flagged without
+   being catastrophic, step 5 is repeated once with four times the draws,
+   from the same proposal and the same state of the generator.
 
 The products are weighted draws with their exact log-likelihoods, and
-diagnostics whose flags state when the approximation is unreliable.
+diagnostics whose flags state when the approximation is unreliable. The
+precision rule bounds the Monte Carlo error of the interval ends, not their
+bias: a bias of the approximation, such as near a prior bound, is outside it.
 """
 
 from __future__ import annotations
 
+import copy
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -38,7 +46,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import minimize
-from scipy.special import expit, gammaln, logit, logsumexp
+from scipy.special import expit, gammaln, logit, logsumexp, ndtr
 from scipy.stats import qmc
 
 from baymorph.fitting.backend import InferenceBackend
@@ -50,11 +58,12 @@ from baymorph.fitting.execution import (
 from baymorph.fitting.problem import InferenceProblem
 from baymorph.results import InferenceResult, PosteriorSamples
 from baymorph.stats.importance import pareto_smoothed_log_weights
+from baymorph.stats.weighted import periodic_branch_values, weighted_quantile
 
 FloatArray = NDArray[np.float64]
 
 FAST_BACKEND_NAME = "fast"
-FAST_METHOD = "logit_cube_laplace_psis_v2"
+FAST_METHOD = "logit_cube_laplace_psis_v3"
 
 FAST_DEFAULTS: dict[str, Any] = {
     "seed": 42,
@@ -71,10 +80,46 @@ STUDENT_DEGREES_OF_FREEDOM = 5.0
 DEFENSIVE_FRACTION = 0.02
 PARETO_K_ADAPT = 0.5
 PARETO_K_UNRELIABLE = 0.7
-MINIMUM_EFFECTIVE_SAMPLE_SIZE = 400.0
-# The effective sample size of weighted draws cannot exceed their number, so
-# fewer draws than the floor of the effective sample size are never reliable.
-MINIMUM_DRAWS = int(np.ceil(MINIMUM_EFFECTIVE_SAMPLE_SIZE))
+CATASTROPHIC_EFFECTIVE_SAMPLE_SIZE = 100.0
+"""Effective sample size at or below which a fit is unreliable and not extended."""
+MINIMUM_DRAWS = 400
+"""Smallest ``fit.fast.draws``. The ends of the credible intervals need several
+hundred effective draws to meet the precision rule, and the effective sample
+size of weighted draws cannot exceed their number."""
+PRECISION_TOLERANCE = 0.10
+"""Largest calibrated Monte Carlo error of an interval end, in units of the
+half-width of its interval. A decision of the method, never tuned to a result."""
+PRECISION_CALIBRATION = 1.25
+"""Factor applied to the bootstrap error of an end before it is compared."""
+PRECISION_RESAMPLES = 200
+"""Resamples of the bootstrap of the weighted draws."""
+PRECISION_LEVELS: tuple[float, ...] = tuple(
+    float(level) for level in ndtr(np.array([-2.0, -1.0, 1.0, 2.0]))
+)
+"""Levels of the ends of the 95 % and 68 % intervals, those of a normal
+distribution at -2, -1, 1 and 2 standard deviations."""
+EXTENSION_FACTOR = 4
+"""Multiple of ``fit.fast.draws`` with which an imprecise fit repeats its draws."""
+PARETO_K_CATASTROPHIC = 0.9
+"""Pareto shape of the first draws above which a fit is never drawn again."""
+FLAGGED_EFFECTIVE_SAMPLE_SIZE = 400.0
+"""Effective sample size below which the first draws of a fit are flagged and
+drawn again; it is no longer a flag of the fit."""
+EXTEND_PARETO_FLAGGED = True
+"""Whether a fit whose first draws have a Pareto shape above 0.7, and at most
+:data:`PARETO_K_CATASTROPHIC`, is drawn again. When False it is unreliable and
+is not drawn again."""
+EXTENSION_DOMAIN_GATE = True
+"""Whether a fit whose first draws are flagged, by a Pareto shape above 0.7 or an
+effective sample size below :data:`FLAGGED_EFFECTIVE_SAMPLE_SIZE`, is drawn
+again only inside the extension domain (:func:`_extension_domain`). Outside it,
+such a fit is unreliable and is not drawn again."""
+EXTENSION_DOMAIN_LARGEST_SIDE = 401
+"""Largest side, in pixels, of an image inside the extension domain."""
+EXTENSION_DOMAIN_MINIMUM_N = 5.0
+"""Smallest median of ``n`` in the first draws inside the extension domain."""
+EXTENSION_DOMAIN_MINIMUM_Q = 0.85
+"""Smallest median of ``q`` in the first draws inside the extension domain."""
 MODE_MAHALANOBIS_DISTANCE = 3.0
 MODE_LOG_MASS_WINDOW = 20.0
 GRADIENT_STEP = 1e-2
@@ -102,23 +147,35 @@ PROBE_SMALLEST_STEP = 1e-9
 _FAST_KEYS = {"name", "seed", "starts", "scan", "draws", "max_iterations", "execution"}
 
 FLAG_PARETO = "pareto_k_above_0.7"
-FLAG_EFFECTIVE_SAMPLE_SIZE = "effective_sample_size_below_400"
+FLAG_EFFECTIVE_SAMPLE_SIZE_CATASTROPHIC = "effective_sample_size_at_most_100"
 FLAG_SEVERAL_MODES = "several_modes"
 FLAG_HESSIAN = "hessian_not_positive_definite"
 FLAG_OPTIMIZER = "optimizer_not_converged"
 FLAG_HESSIAN_SUPPORT = "hessian_outside_support"
+FLAG_INTERVALS_IMPRECISE = "interval_ends_imprecise"
+FLAG_OUTSIDE_EXTENSION_DOMAIN = "outside_extension_domain"
+REASON_EFFECTIVE_SAMPLE_SIZE = "effective_sample_size_below_400"
+"""Reason recorded when first draws are drawn again for their effective sample
+size; not a flag."""
 
+# The Pareto shape and the effective sample size are those of the draws the
+# fit returns. A fit with a Pareto shape above 0.7 or an effective sample size
+# of at most 100 is unreliable and is not extended.
 # A posterior with several modes is unreliable too: the starts may miss a
 # mode, and the masses the mixture gives to the modes it finds can be far
 # from the true ones while the Pareto shape and the effective sample size
 # stay within their limits.
 # A mode whose curvature could not be measured inside the posterior support
 # has a fallback Laplace covariance, of unknown quality: unreliable too.
+# A fit whose interval ends stay imprecise after the extension is unreliable,
+# and so is a fit with flagged first draws outside the extension domain.
 UNRELIABLE_FLAGS = (
     FLAG_PARETO,
-    FLAG_EFFECTIVE_SAMPLE_SIZE,
+    FLAG_EFFECTIVE_SAMPLE_SIZE_CATASTROPHIC,
     FLAG_SEVERAL_MODES,
     FLAG_HESSIAN_SUPPORT,
+    FLAG_INTERVALS_IMPRECISE,
+    FLAG_OUTSIDE_EXTENSION_DOMAIN,
 )
 
 
@@ -207,9 +264,9 @@ def resolve_fast_settings(config: Mapping[str, Any] | None = None) -> FastSettin
         "draws",
         minimum=MINIMUM_DRAWS,
         reason=(
-            ": a fast fit whose effective sample size is below "
-            f"{MINIMUM_EFFECTIVE_SAMPLE_SIZE:g} is unreliable, and the effective "
-            "sample size of the weighted draws cannot exceed their number"
+            ": the ends of the credible intervals of a fast fit need several "
+            "hundred effective draws to be precise, and the effective sample "
+            "size of the weighted draws cannot exceed their number"
         ),
     )
     max_iterations = _positive_integer(merged["max_iterations"], "max_iterations")
@@ -931,6 +988,441 @@ def _weighted_batch(
     )
 
 
+@dataclass
+class _Stage:
+    """The importance draws of one fit: a first batch and one adaptation."""
+
+    batch: _Batch
+    adapted: bool
+    pareto_k_before_adaptation: float
+
+
+def _importance_stage(
+    evaluate: _Evaluator,
+    proposal: _Proposal,
+    rng: np.random.Generator,
+    count: int,
+) -> _Stage:
+    """Draw ``count`` weighted points, adapting the proposal once if needed."""
+    batch = _weighted_batch(evaluate, proposal, rng, count)
+    first_pareto_k = batch.pareto_k
+    adapted = False
+
+    # One moment-matched adaptation of every component.
+    if batch.pareto_k > PARETO_K_ADAPT:
+        adapted_proposal = _adapted_proposal(batch, proposal)
+
+        if adapted_proposal is not None:
+            batch = _weighted_batch(evaluate, adapted_proposal, rng, count)
+            adapted = True
+
+    return _Stage(
+        batch=batch, adapted=adapted, pareto_k_before_adaptation=first_pareto_k
+    )
+
+
+# ---------------------------------------------------------------------------
+# The precision rule
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class IntervalPrecision:
+    """Monte Carlo precision of the credible-interval ends of weighted draws.
+
+    Attributes
+    ----------
+    levels : tuple of float
+        The levels of the four ends, :data:`PRECISION_LEVELS`.
+    ends : ndarray
+        The ends of every parameter, shape ``(ndim, 4)``.
+    half_widths : ndarray
+        The half-widths of the 68 % and of the 95 % interval of every
+        parameter, shape ``(ndim, 2)``.
+    errors : ndarray
+        The bootstrap standard deviation of every end, without the
+        calibration, shape ``(ndim, 4)``; NaN when a resample has no weight.
+    ratios : ndarray
+        The calibrated error of every end over the half-width of its
+        interval, shape ``(ndim, 4)``; infinite when the error is not finite,
+        or when it is positive and the half-width is 0.
+    worst : float
+        The largest ratio.
+    """
+
+    levels: tuple[float, ...]
+    ends: FloatArray
+    half_widths: FloatArray
+    errors: FloatArray
+    ratios: FloatArray
+    worst: float
+
+    @property
+    def precise(self) -> bool:
+        """Whether every ratio is at most :data:`PRECISION_TOLERANCE`."""
+        return bool(self.worst <= PRECISION_TOLERANCE)
+
+
+def _weighted_ends(values: FloatArray, weights: FloatArray) -> FloatArray:
+    """Return the ends of every column at :data:`PRECISION_LEVELS`.
+
+    The formula is that of :func:`baymorph.stats.weighted.weighted_quantile`:
+    each sorted value sits at the middle of its normalized weight in the
+    cumulative distribution, between the points ``(0, smallest)`` and
+    ``(1, largest)``, and the ends are linear interpolations.
+    """
+    order = np.argsort(values, axis=0, kind="stable")
+    levels = np.asarray(PRECISION_LEVELS)
+    ends = np.empty((values.shape[1], levels.size))
+
+    for column in range(values.shape[1]):
+        sorted_values = values[order[:, column], column]
+        sorted_weights = weights[order[:, column]]
+        normalized = sorted_weights / np.sum(sorted_weights)
+        cumulative = np.cumsum(normalized) - 0.5 * normalized
+        ends[column] = np.interp(
+            levels,
+            np.concatenate(([0.0], cumulative, [1.0])),
+            np.concatenate(([sorted_values[0]], sorted_values, [sorted_values[-1]])),
+        )
+
+    return ends
+
+
+def interval_precision(
+    samples: FloatArray,
+    weights: FloatArray,
+    *,
+    periodic: Mapping[int, tuple[float, float]] | None = None,
+    seed: int = 0,
+) -> IntervalPrecision:
+    """Estimate the Monte Carlo error of the credible-interval ends.
+
+    The ends of the 68 % and 95 % intervals of every parameter are the
+    weighted quantiles at :data:`PRECISION_LEVELS`. Their errors are the
+    standard deviations over :data:`PRECISION_RESAMPLES` resamples of the
+    pairs of draws and weights, drawn with replacement, the same draws for
+    every parameter. The error of an end, times
+    :data:`PRECISION_CALIBRATION`, is divided by the half-width of its
+    interval. The estimate measures how much the ends would move with other
+    draws from the same approximation; it says nothing of a bias of the
+    approximation itself.
+
+    Parameters
+    ----------
+    samples : ndarray
+        Draws, shape ``(count, ndim)``.
+    weights : ndarray
+        Non-negative weights of the draws, shape ``(count,)``, with a
+        positive finite sum.
+    periodic : mapping, optional
+        ``{column: (period, lower)}`` for periodic parameters. Their draws are
+        first moved onto the branch of their weighted median
+        (:func:`baymorph.stats.weighted.periodic_branch_values`), and the ends
+        are taken on that branch.
+    seed : int, optional
+        Seed of the bootstrap, whose generator is
+        ``numpy.random.default_rng((seed, 1))``; the fast backend passes the
+        seed of the fit.
+
+    Returns
+    -------
+    IntervalPrecision
+        The ends, half-widths, errors, ratios and the largest ratio.
+
+    Raises
+    ------
+    ValueError
+        If the shapes do not match or there is no parameter, a draw or a
+        weight is not finite, a weight is negative, the weights do not have a
+        positive finite sum, or a periodic column is not the integer index of
+        a parameter.
+    """
+    values = np.array(samples, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+
+    if (
+        values.ndim != 2
+        or weights.ndim != 1
+        or values.shape[0] != weights.size
+        or values.shape[1] < 1
+    ):
+        raise ValueError(
+            "samples must have shape (count, ndim), with ndim at least 1, and "
+            "weights shape (count,)."
+        )
+
+    if values.shape[0] < 2:
+        raise ValueError("The precision of interval ends needs at least two draws.")
+
+    if not np.all(np.isfinite(values)) or not np.all(np.isfinite(weights)):
+        raise ValueError("Draws and weights must be finite.")
+
+    if np.any(weights < 0.0):
+        raise ValueError("Weights must be non-negative.")
+
+    with np.errstate(over="ignore"):
+        total = float(np.sum(weights))
+
+    if not (np.isfinite(total) and total > 0.0):
+        raise ValueError("Weights must have a positive finite sum.")
+
+    # Normalized, so that no sum of resampled weights can overflow.
+    weights = weights / total
+    count, ndim = values.shape
+
+    for column, (period, lower) in (periodic or {}).items():
+        if (
+            isinstance(column, bool)
+            or not isinstance(column, (int, np.integer))
+            or not 0 <= column < ndim
+        ):
+            raise ValueError(
+                f"A periodic column must be an integer index of the {ndim} "
+                f"parameters, got {column!r}."
+            )
+
+        values[:, column] = periodic_branch_values(
+            values[:, column], weights, period=float(period), lower=float(lower)
+        )
+
+    ends = _weighted_ends(values, weights)
+    rng = np.random.default_rng((int(seed), 1))
+    replicates = np.empty((PRECISION_RESAMPLES, ndim, len(PRECISION_LEVELS)))
+
+    for resample in range(PRECISION_RESAMPLES):
+        index = rng.integers(0, count, count)
+        resampled = weights[index]
+
+        if not np.sum(resampled) > 0.0:
+            replicates[resample] = np.nan
+            continue
+
+        replicates[resample] = _weighted_ends(values[index], resampled)
+
+    errors = np.std(replicates, axis=0, ddof=1)
+    half_widths = np.stack(
+        [0.5 * (ends[:, 2] - ends[:, 1]), 0.5 * (ends[:, 3] - ends[:, 0])], axis=1
+    )
+    # The 2.275 and 97.725 % ends are compared with the 95 % half-width, the
+    # 15.87 and 84.13 % ends with the 68 % half-width.
+    matching = half_widths[:, [1, 0, 0, 1]]
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratios = np.where(
+            matching > 0.0,
+            PRECISION_CALIBRATION * errors / matching,
+            np.where(errors > 0.0, np.inf, 0.0),
+        )
+
+    ratios = np.where(np.isfinite(errors), ratios, np.inf)
+
+    return IntervalPrecision(
+        levels=PRECISION_LEVELS,
+        ends=ends,
+        half_widths=half_widths,
+        errors=errors,
+        ratios=ratios,
+        worst=float(np.max(ratios)),
+    )
+
+
+def _cyclic_ranges(problem: InferenceProblem) -> dict[int, tuple[float, float]]:
+    """Return ``{index: (period, lower)}`` of the periodic coordinates.
+
+    The prior of a periodic coordinate is uniform over one period, so the
+    prior transform maps the cube coordinate 0 to the lower end of the range
+    and 1 to its upper end. The transform is checked to be linear at 0.5.
+
+    Raises
+    ------
+    ValueError
+        If the prior transform of a periodic coordinate is not uniform over a
+        finite positive range.
+    """
+    ranges: dict[int, tuple[float, float]] = {}
+
+    for index in problem.cyclic_coordinates:
+        values = []
+
+        for position in (0.0, 0.5, 1.0):
+            cube = np.full(problem.ndim, 0.5)
+            cube[index] = position
+            theta = np.asarray(problem.prior_transform(cube), dtype=float)
+            values.append(float(theta[index]))
+
+        lower, middle, upper = values
+        period = upper - lower
+
+        if not (
+            np.isfinite(lower)
+            and np.isfinite(period)
+            and period > 0.0
+            and abs(middle - (lower + 0.5 * period)) <= 1e-9 * period
+        ):
+            name = problem.parameter_names[index]
+            raise ValueError(
+                f"The prior of the periodic parameter {name!r} must be uniform "
+                "over one finite period for the precision of its interval ends."
+            )
+
+        ranges[int(index)] = (period, lower)
+
+    return ranges
+
+
+def _reliability(
+    *,
+    pareto_k: float,
+    effective_sample_size: float,
+    modes: int,
+    hessian_outside_support: bool,
+    positive_definite: bool,
+    converged: bool,
+    precise: bool | None = None,
+) -> tuple[list[str], bool]:
+    """Return the flags of a fit and whether it is reliable.
+
+    ``pareto_k`` and ``effective_sample_size`` are those of the draws the fit
+    returns; ``precise`` is the verdict of the precision rule on them, or
+    None when the rule did not run.
+    """
+    flags: list[str] = []
+
+    if not pareto_k <= PARETO_K_UNRELIABLE:
+        flags.append(FLAG_PARETO)
+
+    if not effective_sample_size > CATASTROPHIC_EFFECTIVE_SAMPLE_SIZE:
+        flags.append(FLAG_EFFECTIVE_SAMPLE_SIZE_CATASTROPHIC)
+
+    if modes > 1:
+        flags.append(FLAG_SEVERAL_MODES)
+
+    if not positive_definite:
+        flags.append(FLAG_HESSIAN)
+
+    if not converged:
+        flags.append(FLAG_OPTIMIZER)
+
+    if hessian_outside_support:
+        flags.append(FLAG_HESSIAN_SUPPORT)
+
+    if precise is False:
+        flags.append(FLAG_INTERVALS_IMPRECISE)
+
+    return flags, not any(flag in UNRELIABLE_FLAGS for flag in flags)
+
+
+def _precision_record(
+    problem: InferenceProblem, precision: IntervalPrecision | None
+) -> dict[str, Any]:
+    """Return the record of the precision rule for the diagnostics."""
+
+    def encoded(value: float) -> float | None:
+        return float(value) if np.isfinite(value) else None
+
+    record: dict[str, Any] = {
+        "tolerance": float(PRECISION_TOLERANCE),
+        "calibration": float(PRECISION_CALIBRATION),
+        "resamples": int(PRECISION_RESAMPLES),
+        "levels": [float(level) for level in PRECISION_LEVELS],
+        "worst": None,
+        "precise": None,
+        "parameters": None,
+    }
+
+    if precision is not None:
+        record["worst"] = encoded(precision.worst)
+        record["precise"] = precision.precise
+        record["parameters"] = {
+            name: [encoded(value) for value in ratios]
+            for name, ratios in zip(
+                problem.parameter_names, precision.ratios, strict=True
+            )
+        }
+
+    return record
+
+
+def _extension_domain(
+    problem: InferenceProblem, posterior: PosteriorSamples
+) -> dict[str, Any]:
+    """Return the record of the extension domain of a fit's first draws.
+
+    The domain holds an image of at most :data:`EXTENSION_DOMAIN_LARGEST_SIDE`
+    pixels a side whose first draws put the weighted median of the parameter
+    ``n`` at :data:`EXTENSION_DOMAIN_MINIMUM_N` or more, or the weighted median
+    of ``q`` at :data:`EXTENSION_DOMAIN_MINIMUM_Q` or more. A problem without
+    an image shape has no limit of side; a problem with neither parameter lies
+    outside the domain.
+    """
+    shape = getattr(problem, "image_shape", None)
+    largest_side = None if shape is None else int(max(shape))
+    names = list(problem.parameter_names)
+    medians: dict[str, float | None] = {}
+
+    for name in ("n", "q"):
+        medians[name] = (
+            float(
+                weighted_quantile(
+                    posterior.samples[:, names.index(name)], 0.5, posterior.weights
+                )
+            )
+            if name in names
+            else None
+        )
+
+    side_inside = largest_side is None or largest_side <= EXTENSION_DOMAIN_LARGEST_SIDE
+    shape_inside = (
+        medians["n"] is not None and medians["n"] >= EXTENSION_DOMAIN_MINIMUM_N
+    ) or (medians["q"] is not None and medians["q"] >= EXTENSION_DOMAIN_MINIMUM_Q)
+
+    return {
+        "largest_side": largest_side,
+        "median_n": medians["n"],
+        "median_q": medians["q"],
+        "inside": bool(side_inside and shape_inside),
+    }
+
+
+def _extension_reason(
+    *,
+    pareto_k: float,
+    effective_sample_size: float,
+    geometry: Mapping[str, Any],
+    precision: IntervalPrecision | None,
+) -> str | None:
+    """Return why the first draws of a fit are drawn again, or None.
+
+    A fit whose first draws are catastrophic, with a Pareto shape above
+    :data:`PARETO_K_CATASTROPHIC`, an effective sample size of at most
+    :data:`CATASTROPHIC_EFFECTIVE_SAMPLE_SIZE`, several modes or a fallback
+    curvature, is never drawn again. Otherwise flagged first draws, with a
+    Pareto shape above 0.7 (when :data:`EXTEND_PARETO_FLAGGED` is True) or an
+    effective sample size below :data:`FLAGGED_EFFECTIVE_SAMPLE_SIZE`, are
+    drawn again, and so are unflagged first draws whose interval ends are
+    imprecise.
+    """
+    if (
+        not pareto_k <= PARETO_K_CATASTROPHIC
+        or not effective_sample_size > CATASTROPHIC_EFFECTIVE_SAMPLE_SIZE
+        or geometry["modes"] > 1
+        or geometry["hessian_outside_support"]
+    ):
+        return None
+
+    if not pareto_k <= PARETO_K_UNRELIABLE:
+        return FLAG_PARETO if EXTEND_PARETO_FLAGGED else None
+
+    if not effective_sample_size >= FLAGGED_EFFECTIVE_SAMPLE_SIZE:
+        return REASON_EFFECTIVE_SAMPLE_SIZE
+
+    if precision is not None and not precision.precise:
+        return FLAG_INTERVALS_IMPRECISE
+
+    return None
+
+
 # ---------------------------------------------------------------------------
 # The backend
 # ---------------------------------------------------------------------------
@@ -944,6 +1436,49 @@ def _named(problem: InferenceProblem, theta: FloatArray | None) -> dict[str, flo
         name: float(value)
         for name, value in zip(problem.parameter_names, theta, strict=True)
     }
+
+
+def _judged_stage(
+    problem: InferenceProblem,
+    stage: _Stage,
+    geometry: Mapping[str, Any],
+    ranges: Mapping[int, tuple[float, float]],
+    seed: int,
+) -> tuple[PosteriorSamples, list[str], bool, IntervalPrecision | None]:
+    """Return the posterior of a stage, its flags, reliability and precision.
+
+    The precision rule runs only on draws that no other flag makes
+    unreliable, on the draws and normalized weights of the posterior that
+    the fit returns.
+    """
+    batch = stage.batch
+    kept = np.isfinite(batch.log_weights) & np.all(np.isfinite(batch.theta), axis=1)
+    weights = np.exp(batch.log_weights[kept])
+
+    if not np.any(weights > 0.0):
+        raise RuntimeError("Every fast importance draw has zero weight.")
+
+    posterior = PosteriorSamples(
+        samples=batch.theta[kept],
+        weights=weights,
+        parameter_names=problem.parameter_names,
+        log_likelihood=batch.log_likelihood[kept],
+    )
+    sampling = {
+        "pareto_k": batch.pareto_k,
+        "effective_sample_size": batch.effective_sample_size,
+        **geometry,
+    }
+    flags, reliable = _reliability(**sampling)
+    precision = None
+
+    if reliable:
+        precision = interval_precision(
+            posterior.samples, posterior.weights, periodic=ranges, seed=seed
+        )
+        flags, reliable = _reliability(**sampling, precise=precision.precise)
+
+    return posterior, flags, reliable, precision
 
 
 def run_fast_inference(
@@ -976,6 +1511,10 @@ def run_fast_inference(
     talk = progress_label is not None and settings.execution.progress
     started = time.perf_counter()
     counts: dict[str, int] = {}
+
+    # The periods are read before any likelihood call, so that a periodic
+    # coordinate whose prior is not uniform is refused at once.
+    ranges = _cyclic_ranges(problem)
 
     if talk:
         print()
@@ -1136,59 +1675,93 @@ def run_fast_inference(
             key=lambda mode: -mode.log_mass,
         )
 
-        # 5-6. Importance draws.
+        # 5. Importance draws, with one adaptation.
         log_masses = np.array([mode.log_mass for mode in modes])
         proposal = _Proposal(
             np.stack([mode.z for mode in modes]),
             np.stack([mode.covariance for mode in modes]),
             np.exp(log_masses - np.max(log_masses)),
         )
-        batch = _weighted_batch(evaluate, proposal, rng, settings.draws)
-        first_pareto_k = batch.pareto_k
-        adapted = False
-
-        # 7. One moment-matched adaptation of every component.
-        if batch.pareto_k > PARETO_K_ADAPT:
-            adapted_proposal = _adapted_proposal(batch, proposal)
-
-            if adapted_proposal is not None:
-                proposal = adapted_proposal
-                batch = _weighted_batch(evaluate, proposal, rng, settings.draws)
-                adapted = True
-
+        # The extension repeats the draws from this state of the generator, so
+        # that an extended fit is the fit of that many draws with this seed.
+        state = copy.deepcopy(rng.bit_generator.state)
+        stage = _importance_stage(evaluate, proposal, rng, settings.draws)
         counts["draws"] = evaluate.count - counts["scan"] - counts["optimization"]
+        counts["extension"] = 0
+        geometry = {
+            "modes": len(modes),
+            "hessian_outside_support": outside_support,
+            "positive_definite": all(mode.positive_definite for mode in modes),
+            "converged": all(mode.converged for mode in modes),
+        }
+        posterior, flags, reliable, precision = _judged_stage(
+            problem, stage, geometry, ranges, settings.seed
+        )
+        extension = None
+        domain = None
+        reason = _extension_reason(
+            pareto_k=stage.batch.pareto_k,
+            effective_sample_size=stage.batch.effective_sample_size,
+            geometry=geometry,
+            precision=precision,
+        )
+        flagged = not (
+            stage.batch.pareto_k <= PARETO_K_UNRELIABLE
+            and stage.batch.effective_sample_size >= FLAGGED_EFFECTIVE_SAMPLE_SIZE
+        )
+
+        # Flagged first draws are drawn again only inside the extension
+        # domain; outside it the fit is unreliable.
+        if EXTENSION_DOMAIN_GATE and flagged and reason is not None:
+            domain = _extension_domain(problem, posterior)
+
+            if not domain["inside"]:
+                reason = None
+                flags = [*flags, FLAG_OUTSIDE_EXTENSION_DOMAIN]
+                reliable = False
+
+        # 6. Flagged first draws that are not catastrophic, and imprecise
+        # interval ends of a fit that is otherwise reliable, repeat step 5
+        # once, with more draws.
+        if reason is not None:
+            first = stage
+            first_worst = None if precision is None else precision.worst
+            extension_rng = np.random.Generator(type(rng.bit_generator)())
+            extension_rng.bit_generator.state = state
+            before = evaluate.count
+            stage = _importance_stage(
+                evaluate,
+                proposal,
+                extension_rng,
+                EXTENSION_FACTOR * settings.draws,
+            )
+            counts["extension"] = evaluate.count - before
+            posterior, flags, reliable, precision = _judged_stage(
+                problem, stage, geometry, ranges, settings.seed
+            )
+            extension = {
+                "draws": int(EXTENSION_FACTOR * settings.draws),
+                "reason": reason,
+                "first_run": {
+                    "pareto_k": float(first.batch.pareto_k),
+                    "pareto_k_before_adaptation": float(
+                        first.pareto_k_before_adaptation
+                    ),
+                    "adapted": bool(first.adapted),
+                    "effective_sample_size": float(first.batch.effective_sample_size),
+                    "precision_worst": (
+                        float(first_worst)
+                        if first_worst is not None and np.isfinite(first_worst)
+                        else None
+                    ),
+                },
+            }
+
+        batch = stage.batch
         best_theta = evaluate.best_theta
         best_log_likelihood = evaluate.best_log_likelihood
         total = evaluate.count
 
-    # 8. Products.
-    kept = np.isfinite(batch.log_weights) & np.all(np.isfinite(batch.theta), axis=1)
-    weights = np.exp(batch.log_weights[kept])
-
-    if not np.any(weights > 0.0):
-        raise RuntimeError("Every fast importance draw has zero weight.")
-
-    flags: list[str] = []
-
-    if not batch.pareto_k <= PARETO_K_UNRELIABLE:
-        flags.append(FLAG_PARETO)
-
-    if batch.effective_sample_size < MINIMUM_EFFECTIVE_SAMPLE_SIZE:
-        flags.append(FLAG_EFFECTIVE_SAMPLE_SIZE)
-
-    if len(modes) > 1:
-        flags.append(FLAG_SEVERAL_MODES)
-
-    if not all(mode.positive_definite for mode in modes):
-        flags.append(FLAG_HESSIAN)
-
-    if not all(mode.converged for mode in modes):
-        flags.append(FLAG_OPTIMIZER)
-
-    if outside_support:
-        flags.append(FLAG_HESSIAN_SUPPORT)
-
-    reliable = not any(flag in UNRELIABLE_FLAGS for flag in flags)
     seconds = time.perf_counter() - started
     configuration = settings.as_dict()
     configuration["execution"] = settings.execution.as_dict()
@@ -1227,12 +1800,16 @@ def run_fast_inference(
         "calls": int(total),
         "evaluations": {key: int(value) for key, value in counts.items()},
         "draws": int(settings.draws),
-        "draws_with_weight": int(np.count_nonzero(weights > 0.0)),
+        "draws_total": int(batch.theta.shape[0]),
+        "draws_with_weight": int(np.count_nonzero(posterior.weights > 0.0)),
+        "extension": extension,
+        "extension_domain": domain,
         "pareto_k": float(batch.pareto_k),
-        "pareto_k_before_adaptation": float(first_pareto_k),
-        "adapted": bool(adapted),
+        "pareto_k_before_adaptation": float(stage.pareto_k_before_adaptation),
+        "adapted": bool(stage.adapted),
         "effective_sample_size": float(batch.effective_sample_size),
         "ess": float(batch.effective_sample_size),
+        "precision": _precision_record(problem, precision),
         "modes": mode_records,
         "starts_merged": int(merged),
         "starts_parked": int(len(parked)),
@@ -1260,6 +1837,15 @@ def run_fast_inference(
         print(f"Completed fast fit: {progress_label}")
         print(f"pareto_k={batch.pareto_k:.3g}  ESS={batch.effective_sample_size:.4g}")
         print(f"ncall={total}  modes={len(modes)}  seconds={seconds:.1f}")
+
+        if extension is not None:
+            print(f"interval ends imprecise: draws repeated with {extension['draws']}")
+
+        if precision is not None:
+            print(
+                f"interval-end precision={precision.worst:.3g} "
+                f"(at most {PRECISION_TOLERANCE:g})"
+            )
         print(
             "reliable=yes"
             if reliable
@@ -1270,13 +1856,6 @@ def run_fast_inference(
             print(f"flags={', '.join(flags)}")
 
         print("────────────────────────────────────────────────────")
-
-    posterior = PosteriorSamples(
-        samples=batch.theta[kept],
-        weights=weights,
-        parameter_names=problem.parameter_names,
-        log_likelihood=batch.log_likelihood[kept],
-    )
 
     return InferenceResult(
         posterior=posterior,
@@ -1337,7 +1916,9 @@ __all__ = [
     "FAST_METHOD",
     "FastBackend",
     "FastSettings",
+    "IntervalPrecision",
     "UNRELIABLE_FLAGS",
+    "interval_precision",
     "resolve_fast_settings",
     "run_fast_inference",
 ]

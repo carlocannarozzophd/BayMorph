@@ -829,6 +829,7 @@ def _inference_summary(
 
     if products.posterior is not None and mode == "fast":
         diagnostics = products.posterior.diagnostics
+        precision = diagnostics.get("precision") or {}
         summary.update(
             {
                 "evidence": None,
@@ -836,12 +837,36 @@ def _inference_summary(
                 "flags": list(diagnostics.get("flags", [])),
                 "pareto_k": diagnostics.get("pareto_k"),
                 "effective_sample_size": diagnostics.get("effective_sample_size"),
+                "draws_total": diagnostics.get("draws_total"),
+                "extended": diagnostics.get("extension") is not None,
+                "interval_precision": precision.get("worst"),
                 "calls": diagnostics.get("calls"),
                 "seconds": diagnostics.get("seconds"),
             }
         )
 
     return summary
+
+
+def _precision_line(diagnostics: Mapping[str, Any]) -> str:
+    """Return the line of a fast fit's text summary on the precision rule."""
+    precision = diagnostics.get("precision") or {}
+    worst = precision.get("worst")
+    tolerance = precision.get("tolerance")
+    extension = diagnostics.get("extension")
+    repeated = (
+        ""
+        if extension is None
+        else f"; draws repeated with {extension.get('draws')}"
+    )
+
+    if worst is None:
+        return "Interval-end precision: not measured" + repeated
+
+    return (
+        f"Interval-end precision = {float(worst):.3g} "
+        f"(at most {tolerance:g}){repeated}"
+    )
 
 
 def save_fit_summary_text(
@@ -881,6 +906,7 @@ def save_fit_summary_text(
                     "Effective sample size = "
                     f"{float(diagnostics.get('effective_sample_size', 0.0)):.4g}"
                 ),
+                _precision_line(diagnostics),
                 f"Flags: {', '.join(flags) if flags else 'none'}",
             ]
         )

@@ -134,6 +134,12 @@ def test_fast_fit_reports_its_mode(fast_products, tmp_path):
     assert "Posterior approximation reliable: yes" in text
     assert "logZ = None (the fast mode computes no evidence)" in text
 
+    diagnostics = fast_products.posterior.diagnostics
+    assert summary["draws_total"] == diagnostics["draws_total"]
+    assert summary["extended"] is (diagnostics["extension"] is not None)
+    assert summary["interval_precision"] == diagnostics["precision"]["worst"]
+    assert "Interval-end precision = " in text
+
 
 def _config(**fit):
     return {

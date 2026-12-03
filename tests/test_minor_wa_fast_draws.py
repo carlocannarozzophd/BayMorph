@@ -1,4 +1,4 @@
-"""The fast backend refuses fewer draws than its effective-sample-size floor."""
+"""The fast backend refuses fewer draws than its floor of 400."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import pytest
 
 from baymorph.fitting.fast import (
     MINIMUM_DRAWS,
-    MINIMUM_EFFECTIVE_SAMPLE_SIZE,
     resolve_fast_settings,
 )
 from baymorph.pipeline.config import resolve_config
@@ -21,22 +20,22 @@ def _config(draws):
     }
 
 
-def test_the_draws_floor_is_the_effective_sample_size_floor():
-    # The effective sample size of n weighted draws is at most n.
-    assert MINIMUM_DRAWS >= MINIMUM_EFFECTIVE_SAMPLE_SIZE
-    assert MINIMUM_DRAWS - 1 < MINIMUM_EFFECTIVE_SAMPLE_SIZE
+def test_the_draws_floor():
+    # The interval ends need several hundred effective draws to be precise,
+    # and the effective sample size of n weighted draws is at most n.
+    assert MINIMUM_DRAWS == 400
 
 
 @pytest.mark.parametrize("draws", [100, 300, MINIMUM_DRAWS - 1])
-def test_draws_that_can_never_give_a_reliable_fit_are_refused(draws):
+def test_too_few_draws_are_refused(draws):
     with pytest.raises(ValueError) as error:
         resolve_fast_settings({"draws": draws})
 
     message = str(error.value)
 
     assert f"at least {MINIMUM_DRAWS}" in message
+    assert "effective draws to be precise" in message
     assert "effective sample size" in message
-    assert "unreliable" in message
 
 
 def test_draws_at_the_floor_are_accepted():

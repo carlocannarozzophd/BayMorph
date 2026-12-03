@@ -9,6 +9,62 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
+### Added
+
+* The diagnostics of a fast fit record the precision of the ends of its
+  credible intervals under `precision`: the ratio of the calibrated error of
+  each end to the half-width of its interval, for every parameter, the
+  largest ratio and the verdict. They also record the number of draws of
+  the returned run as `draws_total`, the likelihood evaluations of draws
+  made again under `evaluations["extension"]`, the extension domain under
+  `extension_domain` when it was judged, and, when the draws were made
+  again, the reason and the first run under `extension`. The `inference`
+  entry of `fit_summary.json` gives the largest ratio, the number of draws
+  of the returned run and whether the draws were made again;
+  `fit_summary.txt` gives the largest ratio and, when the draws were made
+  again, their number.
+  `interval_precision`, in `baymorph.fitting.fast`, computes the same
+  estimate from any weighted draws, such as those of a stored fit.
+
+### Changed
+
+* The reliability of a fast fit now rests on a precision rule for the ends
+  of its credible intervals. A bootstrap of the weighted draws estimates the
+  Monte Carlo error of the ends of the 68 % and 95 % intervals of every
+  parameter, a periodic position angle on the branch of its posterior, and
+  the fit is precise when 1.25 times the error of each end is at most 0.10
+  of the half-width of its interval. A fit draws again once, with four
+  times the draws, 8000 by default, when its first draws are flagged, with a
+  Pareto shape above 0.7 or an effective sample size below 400, or when no
+  flag makes them unreliable but their ends are not precise. The new draws
+  come from the same approximation and the same state of the random
+  generator, adapting the approximation again when its Pareto shape exceeds
+  0.5: with the same seed, these are the draws of the first run of a fit
+  with four times the draws. The fit returns them, and its flags and its
+  precision are judged on them; ends still imprecise make it unreliable,
+  with the new flag `interval_ends_imprecise`. First draws with a Pareto
+  shape above 0.9, an effective sample size of at most 100, several modes
+  or a fallback curvature are never drawn again. Flagged first draws are
+  drawn again only inside the validated domain of this repetition, an image
+  of at most 401 pixels a side whose first draws put the median of `n` at 5
+  or more or the median of `q` at 0.85 or more; outside it the fit is
+  unreliable, with the new flag `outside_extension_domain`. The flag
+  `effective_sample_size_below_400` is no longer raised, and an effective
+  sample size of at most 100 makes a fit unreliable with the new flag
+  `effective_sample_size_at_most_100`. The rule bounds how much the ends
+  would move with other draws, not their bias: the Fitting guide lists the
+  known limits of the fast mode, among them the ends that can stop short of
+  a prior bound near which the posterior is skewed. The method is recorded
+  as `logit_cube_laplace_psis_v3`.
+
+### Upgrading from 0.7.1
+
+* In code that reads the flags of a fast fit, read `interval_ends_imprecise`,
+  `effective_sample_size_at_most_100` and `outside_extension_domain` in
+  place of `effective_sample_size_below_400`. A fast fit that draws again
+  spends about five times the likelihood evaluations of its first draws on
+  its draws.
+
 ---
 
 ## [0.7.1] - 2026-12-03
