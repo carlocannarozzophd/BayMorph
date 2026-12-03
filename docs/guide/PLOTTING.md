@@ -95,13 +95,15 @@ prior is uniform over the period that the model declares (see
 [Results](RESULTS.md#parameter-estimates)), the median, its lines and the
 written interval are taken on the branch of the posterior, as in its
 summary: a position angle whose posterior straddles the end of the range
-has its median where the posterior lies, not between the two ends.
-`fit.corner()` and the corner plot of `diagnostics()` pass the periods
-that the fit records; `corner_plot` takes them as `periods`, one entry per
-parameter, either None or `{"period": ..., "lower": ...}`. The one- and
-two-dimensional marginals and their shaded credible regions are still
-drawn on the range of the prior, so a posterior that straddles its end
-appears at both ends. For a simulated image, the corner
+has its median where the posterior lies, not between the two ends. The
+shaded credible intervals of its diagonal panel are taken on the same
+branch and shaded modulo the period, so an interval that crosses an end of
+the range is shaded at both ends. `fit.corner()` and the corner plot of
+`diagnostics()` pass the periods that the fit records; `corner_plot` takes
+them as `periods`, one entry per parameter, either None or
+`{"period": ..., "lower": ...}`. The one- and two-dimensional marginals
+and the contours are still drawn on the range of the prior, so a posterior
+that straddles its end appears at both ends. For a simulated image, the corner
 plot of `diagnostics()` marks the true values. For a parameter whose
 period the model declares, a position angle or the phase of the spiral arms
 (see [Fitting](FITTING.md#the-inference-mode)), a true value is moved onto

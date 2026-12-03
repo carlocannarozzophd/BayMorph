@@ -103,8 +103,10 @@ and the project follows Semantic Versioning in spirit.
   straddles the end of its range between the two ends, where the posterior
   has no weight. `corner_plot` takes the periods as `periods`, one entry
   per parameter; `fit.corner()` and the corner plot of the diagnostics
-  pass those that the fit records. The one- and two-dimensional marginals
-  are still drawn on the range of the prior.
+  pass those that the fit records. The shaded credible intervals of its
+  diagonal panel are taken on the same branch, and an interval that crosses
+  an end of the range is shaded at both ends. The one- and two-dimensional
+  marginals are still drawn on the range of the prior.
 * The models of `boxy_sersic`, `core_sersic`, `bulge_broken_disk`,
   `bulge_disk_bar`, `bulge_disk_ring` and `bulge_disk_spiral` now accept
   `allow_unconverged` in `render` and `render_components`, as the other

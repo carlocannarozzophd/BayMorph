@@ -341,3 +341,48 @@ def test_the_joint_corner_keys_the_periods_by_the_drawn_columns(
     assert captured["periods"] == [
         PERIOD if name == "theta" else None for name in drawn
     ]
+
+
+def test_a_straddling_angle_is_shaded_at_both_ends_and_not_between() -> None:
+    """The credible bands of a periodic column are taken on its branch.
+
+    The interval crosses the end of the declared range, on which the density
+    is drawn, so each band is shaded at both ends of the range and nowhere in
+    the middle, where the posterior has no weight.
+    """
+    samples = _straddling()
+
+    figure, axes, _ = corner_plot(
+        samples, parameter_labels=LABELS, periods=[None, PERIOD]
+    )
+
+    try:
+        bands = [
+            path.vertices[:, 0]
+            for item in axes[1, 1].collections
+            if not isinstance(item, PathCollection)
+            for path in item.get_paths()
+            if len(path.vertices)
+        ]
+    finally:
+        plt.close(figure)
+
+    assert bands
+    assert all(np.all(np.abs(x) > HALF - 0.6) for x in bands)
+    assert any(np.all(x > 0.0) for x in bands)
+    assert any(np.all(x < 0.0) for x in bands)
+
+
+def test_the_band_selection_wraps_only_a_periodic_column() -> None:
+    from baymorph.plotting.corner import _band_selection
+
+    grid = np.linspace(-HALF, HALF, 7)
+
+    linear = _band_selection(grid, -0.1, 0.1, None)
+    assert linear.tolist() == [False, False, False, True, False, False, False]
+
+    wrapped = _band_selection(grid, HALF - 0.1, HALF + 0.6, (np.pi, -HALF))
+    assert wrapped.tolist() == [True, True, False, False, False, False, True]
+
+    whole = _band_selection(grid, -2.0, 2.0, (np.pi, -HALF))
+    assert whole.all()

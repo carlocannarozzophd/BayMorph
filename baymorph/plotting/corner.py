@@ -264,6 +264,26 @@ def _resolve_periods(
     return resolved
 
 
+def _band_selection(
+    xgrid,
+    low,
+    high,
+    period,
+):
+    """Return the points of the drawing grid inside one credible interval.
+
+    For a linear column the interval is ``[low, high]``. For a periodic
+    column the interval is taken on the branch of the posterior, so it may
+    extend beyond the declared range, on which the marginal is drawn; the
+    points selected are those within the interval modulo the period, which
+    may form one run at each end of the range.
+    """
+    if period is None:
+        return (xgrid >= low) & (xgrid <= high)
+
+    return np.mod(xgrid - low, period[0]) <= (high - low)
+
+
 def _summary_samples(
     x,
     period,
@@ -399,9 +419,12 @@ def corner_plot(
     :func:`baymorph.stats.posterior_summary`: a posterior that straddles the
     end of the declared range has its median on the side of the range where
     it lies, and its interval may extend beyond the range by less than one
-    period. Its one- and two-dimensional densities and their credible
-    regions are still drawn on the declared range. With several sample
-    sets, each set has its own branch.
+    period. So are the shaded credible intervals of its one-dimensional
+    panel, which are drawn on the declared range modulo the period: an
+    interval that crosses an end of the range is shaded at both ends. Its
+    one- and two-dimensional densities and its two-dimensional contours are
+    still drawn on the declared range. With several sample sets, each set
+    has its own branch.
 
     Truth markers are a visualization overlay drawn on top of the posterior.
     They do not enter any posterior summary, credible interval, median marker,
@@ -745,23 +768,26 @@ def corner_plot(
                                 sig
                             )
                             xl = np.percentile(
-                                x,
+                                summary_params[s][j],
                                 100 * plo,
                             )
                             xr = np.percentile(
-                                x,
+                                summary_params[s][j],
                                 100 * phi,
                             )
-                            sel = (
-                                (xgrid >= xl)
-                                & (xgrid <= xr)
+                            sel = _band_selection(
+                                xgrid,
+                                xl,
+                                xr,
+                                column_periods[j],
                             )
 
                             if np.any(sel):
                                 axis.fill_between(
-                                    xgrid[sel],
-                                    ygrid[sel],
+                                    xgrid,
+                                    ygrid,
                                     0.0,
+                                    where=sel,
                                     facecolor=band_colors[k],
                                     alpha=alpha_1d,
                                     edgecolor=None,
@@ -818,23 +844,26 @@ def corner_plot(
                                 sig
                             )
                             xl = np.percentile(
-                                x,
+                                summary_params[s][j],
                                 100 * plo,
                             )
                             xr = np.percentile(
-                                x,
+                                summary_params[s][j],
                                 100 * phi,
                             )
-                            sel = (
-                                (xgrid >= xl)
-                                & (xgrid <= xr)
+                            sel = _band_selection(
+                                xgrid,
+                                xl,
+                                xr,
+                                column_periods[j],
                             )
 
                             if np.any(sel):
                                 axis.fill_between(
-                                    xgrid[sel],
-                                    ygrid[sel],
+                                    xgrid,
+                                    ygrid,
                                     0.0,
+                                    where=sel,
                                     facecolor=band_colors[k],
                                     alpha=alpha_1d,
                                     edgecolor=None,
