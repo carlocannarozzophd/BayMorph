@@ -24,13 +24,16 @@ pixels, on synthetic images written to FITS files:
 
 - the sky region, rebuilt from the products of the stages before it, and the
   square of the sky, doubled at the stage;
-- the scale and the level of the same five skies about a galaxy, against
-  their truth and against the far sky of the cutout stage, and the record;
+- the scale and the level of the same five skies about a galaxy, and of
+  Poisson at 3 counts stored in floating point, whose zeros stay data,
+  against their truth and against the far sky of the cutout stage, and the
+  record;
 - a tilted sky without artefact and a deep strip, a negative column, a sky
   without noise, pixels without data in the sky, an integer image, the light
   of a large galaxy left in the sky, a tilted sky about a target off the
-  centre, the FWHM that the rule of the spikes assumes, and a sky region that
-  the excluded pixels leave too small.
+  centre, the FWHM that the rule of the spikes assumes, the same FWHM as the
+  cutout stage, a usable FWHM that is not a positive number included, and a
+  sky region that the excluded pixels leave too small.
 """
 
 from __future__ import annotations
@@ -862,22 +865,25 @@ def _sky_about_a_galaxy(kind: str) -> tuple[np.ndarray, float, float, type]:
     if kind == "correlated":
         return galaxy + _correlated(rng, SCENE), 0.0, 1.0, np.float32
 
-    # Counts are written as integers, as an image in counts is, so that its
-    # zeros stay data.
-    counts = float(kind.removeprefix("poisson "))
+    # Counts are written as integers, as an image in counts is, and once in
+    # floating point, as most makers of mock images write them: in either
+    # their zeros stay data.
+    counts = float(kind.split()[1])
     scale = math.sqrt(counts)
+    dtype = np.float32 if kind.endswith("float32") else np.int32
 
-    return rng.poisson(counts + galaxy * scale), counts, scale, np.int32
+    return rng.poisson(counts + galaxy * scale), counts, scale, dtype
 
 
 @pytest.mark.usefixtures("_fresh_headers")
 @pytest.mark.parametrize(
-    "kind", ["white", "plane", "correlated", "poisson 3", "poisson 10"]
+    "kind",
+    ["white", "plane", "correlated", "poisson 3", "poisson 10", "poisson 3 float32"],
 )
 def test_the_level_and_the_scale_of_the_sky_stage_are_the_truth(tmp_path, kind) -> None:
     image, level, scale, dtype = _sky_about_a_galaxy(kind)
 
-    _, made, _, sky = _stages(tmp_path, image, dtype=dtype)
+    opened, made, excluded, sky = _stages(tmp_path, image, dtype=dtype)
     record = sky.record["level"]
 
     assert sky.scale == pytest.approx(scale, rel=SCALE_TOLERANCE)
@@ -890,6 +896,18 @@ def test_the_level_and_the_scale_of_the_sky_stage_are_the_truth(tmp_path, kind) 
     assert abs(record["minus_far_sky"]) <= (
         AGREEMENT_SIGMA * record["far_sky_error_in_sky_scales"]
     )
+
+    if kind == "poisson 3 float32":
+        # About e**-3 = 5 % of the counts are real zeros: an image stored in
+        # floating point that holds only integer values keeps them as data,
+        # and warns that a small zeroed area would enter the fit.
+        zeros = excluded.zero_pixels
+
+        assert opened.floating_point
+        assert zeros.excluded is False and zeros.integer_valued is True
+        assert zeros.zeros > 0.04 * zeros.data_pixels
+        assert "only integer values" in zeros.warning
+        assert zeros.warning in made.warnings and zeros.warning in excluded.warnings
 
 
 @pytest.mark.usefixtures("_fresh_headers")
@@ -920,6 +938,14 @@ def test_the_record_of_the_sky_stage_holds_each_step(tmp_path) -> None:
     assert record["light_left"]["subtracted"] is False
     assert record["light_left"]["lower_bound"]["region_pixels"] == np.count_nonzero(
         sky.region
+    )
+    # The lower bound is read on the profile of the cutout stage, in the
+    # scale of its far sky, and recorded in the scale s of this stage too.
+    bound = record["light_left"]["lower_bound"]
+
+    assert bound["unit"] == "far-sky scales of the cutout stage"
+    assert bound["in_sky_scales"] == (
+        bound["lower_bound"] * made.reference.scale / sky.scale
     )
     assert (
         record["light_left"]["model_free"]["value"] == record["level"]["minus_far_sky"]
@@ -1177,7 +1203,9 @@ def test_a_psf_narrower_than_the_rule_of_the_spikes_assumes_is_warned_about(
     for key, value in cards.items():
         header[key] = value
 
-    *_, sky = _stages(tmp_path, _galaxy(), header=header, pixel_scale=pixel_scale)
+    _, made, _, sky = _stages(
+        tmp_path, _galaxy(), header=header, pixel_scale=pixel_scale
+    )
     record = sky.record["spikes"]["psf_fwhm"]
 
     if pixels is None:
@@ -1187,6 +1215,10 @@ def test_a_psf_narrower_than_the_rule_of_the_spikes_assumes_is_warned_about(
         assert record["pixels"] == pytest.approx(pixels, rel=1e-12)
         assert f"{pixels:.2f} pixels" in sky.record["spikes"]["fwhm_note"]
 
+    # The sky stage reads the FWHM that the cutout stage took.
+    assert record["pixels"] == made.record["psf_fwhm"]["pixels"]
+    assert record["why"] == made.record["psf_fwhm"]["why"]
+
     narrow = pixels is not None and pixels < SPIKE_MINIMUM_FWHM
 
     assert len(sky.warnings) == int(narrow)
@@ -1194,6 +1226,40 @@ def test_a_psf_narrower_than_the_rule_of_the_spikes_assumes_is_warned_about(
 
     if narrow:
         assert f"{pixels:.2f} pixels, lies below the 2.2" in sky.warnings[0]
+
+
+@pytest.mark.usefixtures("_fresh_headers")
+@pytest.mark.parametrize("value", [0.0, math.nan], ids=["zero", "not_a_number"])
+def test_a_usable_fwhm_that_is_not_positive_gives_none_at_both_stages(
+    tmp_path, value
+) -> None:
+    # A FWHM of 0 pixels in the header reads as usable; one that is not a
+    # number is put in the reading by hand. The cutout stage and the sky
+    # stage take the same helper: both give None with the same reason, and
+    # neither stops.
+    header = fits.Header()
+    header["FWHM"] = (0.0, "FWHM of the PSF in pixels")
+    path = tmp_path / "image.fits"
+    fits.PrimaryHDU(_galaxy().astype(np.float32), header=header).writeto(path)
+    opened = open_image(path, project_root=tmp_path)
+    reading = opened.reading
+    quantity = dataclasses.replace(reading["psf_fwhm"], value=value)
+    quantities = {**reading.quantities, "psf_fwhm": quantity}
+    headers = dataclasses.replace(
+        opened.headers, reading=dataclasses.replace(reading, quantities=quantities)
+    )
+    opened = dataclasses.replace(opened, headers=headers)
+    target = resolve_target(opened, {"x": CENTRE[0], "y": CENTRE[1]})
+    made = resolve_cutout(opened, target, mode="auto")
+    sky = measure_sky(opened, made, excluded_pixels(opened, made))
+    record = sky.record["spikes"]["psf_fwhm"]
+
+    assert quantity.usable and quantity.unit == "pixels"
+    assert made.record["psf_fwhm"]["pixels"] is None
+    assert record["pixels"] is None
+    assert "is not a finite positive number" in record["why"]
+    assert record["why"] == made.record["psf_fwhm"]["why"]
+    assert "no usable PSF FWHM" in sky.record["spikes"]["fwhm_note"]
 
 
 @pytest.mark.usefixtures("_fresh_headers")

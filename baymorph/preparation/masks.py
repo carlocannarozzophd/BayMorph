@@ -18,18 +18,22 @@ mask that marks the good pixels with 1 must be inverted first.
 The stages that detect sources leave the curated pixels out of the detection,
 as the pixels without data, and out of their measurements.
 
-The exact zeros of an image stored in floating point hold no data, whatever
-the size of their area: a pipeline writes 0 in the zeroed core of a
+The exact zeros of an image whose stored values are continuous hold no data,
+whatever the size of their area: a pipeline writes 0 in the zeroed core of a
 saturated star or along a bad column, while a measured value in floating
 point is almost never an exact zero. The opening makes the areas of at least
 100 connected zeros pixels without data (AD-053); :func:`zero_pixels` finds
-the others. A tile-compressed image quantized without dither is the
-exception: there real values near 0 come back as exact zeros, so its zeros
-are kept as data, with a warning. Leaving real zeros out would raise the
-scale of the sky by about 5 % for a quantization step of a quarter of the
-scale of the noise, and by about 11 % for half of it (computed for Gaussian
-noise about a level of 0). :func:`quantization` reads the method of the
-quantization from the header of the compressed HDU, without its data.
+the others. In an image whose stored values are quantized a zero can be a
+real value, so its zeros are kept as data, with a warning: an image stored in
+integers, a tile-compressed image quantized without dither, where real values
+near 0 come back as exact zeros, and an image stored in floating point whose
+pixels with data all hold integer values, as an image of counts does.
+Leaving real zeros out would raise the scale of the sky by about 5 % for a
+quantization step of a quarter of the scale of the noise, and by about 11 %
+for half of it (computed for Gaussian noise about a level of 0), and lowers
+it by about 11 % in an image of 3 counts per pixel (measured).
+:func:`quantization` reads the method of the quantization from the header of
+the compressed HDU, without its data.
 
 :func:`saturation_limit` gives the level, in the unit of the image, at or
 above which a pixel counts as saturated, from the reading of the header.
@@ -128,7 +132,9 @@ identity."""
 SATURATION_PROTECTION = (
     "No pixel counts as saturated, since the header gives no saturation in the "
     "unit of the image: the kept segment of a saturated star, grown, is then its "
-    "only protection."
+    "only protection, and a saturated core of the target enters the fit as data: "
+    "declare data.calibration.saturation in the unit of the image, or cover the "
+    "core with a curated mask (data.mask_path)."
 )
 """What the record of the excluded pixels states when there is no saturation
 limit."""
@@ -172,10 +178,13 @@ is never data, and a pixel that the curated mask forgets stays excluded."""
 LINE_SPREAD_PIXELS = 0.5
 """Smallest standard deviation, in pixels, of the pixel centres of the target
 support along their minor principal axis: a support below it is a line, such
-as a trail, a bad column or a sliver left between masks, which holds no
-two-dimensional morphology to fit. A strip one pixel wide has a standard
-deviation of 0 across it, and a strip two pixels wide exactly 0.5, which is
-not a line."""
+as a sliver of the target left between masks, which holds no two-dimensional
+morphology to fit. A strip one pixel wide has a standard deviation of 0 across
+it, and a strip two pixels wide exactly 0.5, which is not a line. A trail or a
+bad column one pixel wide in the image is not a line here: the smoothing of
+the detection widens its segment to about 12 pixels (a trail of 60 pixels at
+50 sky scales spreads by 2.84 pixels), so the rule stops on it only when masks
+cut its segment to a line."""
 
 EVIDENCE_STATEMENT = (
     "The release and the target sources choose the support from the same data, "
@@ -549,6 +558,10 @@ class ZeroPixels:
         keyword is absent or the HDU is not tile-compressed.
     excluded : bool
         Whether the zeros are excluded.
+    integer_valued : bool
+        Whether every pixel with data holds an integer value, which keeps the
+        zeros as data. It is tested only in an image stored in floating point
+        and not quantized, and is False in every other image.
     zeros : int
         The exact zeros of the working region outside the pixels without data
         of the opening.
@@ -569,6 +582,7 @@ class ZeroPixels:
     quantization: str | None
     zquantiz: str | None
     excluded: bool
+    integer_valued: bool
     zeros: int
     data_pixels: int
     share: float
@@ -580,12 +594,14 @@ class ZeroPixels:
         """Return the zeros for a record, JSON-serializable."""
         return {
             "rule": (
-                "the exact zeros of an image stored in floating point, outside "
-                "the pixels without data of the opening"
+                "the exact zeros of an image whose stored values are continuous, "
+                "outside the pixels without data of the opening; the zeros of an "
+                "image whose stored values are quantized are kept as data"
             ),
             "quantization": self.quantization,
             "zquantiz": self.zquantiz,
             "excluded": self.excluded,
+            "integer_valued": self.integer_valued,
             "excluded_pixels": int(np.count_nonzero(self.pixels)),
             "zeros": self.zeros,
             "data_pixels": self.data_pixels,
@@ -608,19 +624,43 @@ def zero_pixels(opened: OpenedObservation) -> ZeroPixels:
     an area of zeros that touches the border of the working region thus stays
     outside the image in the completeness of the annuli of the profile.
 
+    The zeros of an image whose stored values are continuous hold no data and
+    are excluded. In an image whose stored values are quantized a zero can be
+    a real value: the zeros are kept as data, their share is recorded, and a
+    warning names the risk.
+
     - In an image stored in floating point the zeros hold no data and are
-      excluded: a measured value is almost never an exact zero.
+      excluded: a measured value is almost never an exact zero. Under
+      ``SUBTRACTIVE_DITHER_2`` the exact zeros come back as zeros and every
+      other value is dithered, so they are excluded as well.
+    - In an image stored in integers, ``BITPIX > 0`` in the header of the
+      image (for a tile-compressed HDU, the type of the image before its
+      compression, ``ZBITPIX``), zeros may be real values, such as counts of
+      zero, whether or not ``BSCALE`` and ``BZERO`` scale the integers to
+      floating point: the stored type decides, not the type of the pixels in
+      memory. The zeros are kept as data, and the warning says that a zeroed
+      area of any size, such as the core of a saturated star, then enters the
+      fit as data, since the opening takes areas of zeros as pixels without
+      data only in an image stored in floating point.
     - In a tile-compressed image quantized without dither, ``ZQUANTIZ =
       'NO_DITHER'`` or no ``ZQUANTIZ`` on a quantized floating-point HDU,
       real values near 0 come back as exact zeros. The zeros are kept as
-      data, their share is recorded, and a warning names the risk: a zeroed
-      area of fewer than ``NO_DATA_MIN_ZERO_PIXELS`` pixels, such as the core
-      of a saturated star, then enters the fit as data.
+      data, and the warning says that a zeroed area of fewer than
+      ``NO_DATA_MIN_ZERO_PIXELS`` pixels, such as the core of a saturated
+      star, then enters the fit as data.
+    - In an image stored in floating point and not quantized whose pixels
+      with data all hold integer values, as an image of counts does, the
+      zeros may be counts of zero. They are kept as data, with the warning
+      of the zeroed areas of fewer than ``NO_DATA_MIN_ZERO_PIXELS`` pixels.
+      One pixel with data that is not an integer is enough for the zeros to
+      be excluded. Below about 0.5 counts per pixel the zeros are so many
+      that they join into large connected areas, which the opening takes as
+      pixels without data whatever this rule decides, so such an image loses
+      part of its real zeros; below about 0.4 counts per pixel the cutout
+      stage stops on it, as quantized more coarsely than its noise.
     - Under ``SUBTRACTIVE_DITHER_1`` the quantization does not keep exact
       zeros: a zeroed area comes back as small values, which neither this
       rule nor the rule of the opening finds. The record states this limit.
-    - In an image stored in integers, zeros may be real values, such as
-      counts of zero: they are kept as data.
 
     Parameters
     ----------
@@ -662,13 +702,28 @@ def zero_pixels(opened: OpenedObservation) -> ZeroPixels:
     share = count / data_pixels
     limit = None
     warning = None
+    integer_valued = False
 
     if not opened.floating_point:
+        # The stored type of the header decides, BITPIX > 0, whatever BSCALE
+        # and BZERO make of the integers in memory.
         excluded = False
         reason = (
             "The image is stored in integers, which may hold real zeros, such as "
-            "counts of zero: its zeros are kept as data."
+            "counts of zero, whether or not BSCALE and BZERO scale them to "
+            "floating point: its zeros are kept as data."
         )
+
+        if count:
+            warning = (
+                f"The image is stored in integers, so its {count} exact zeros, "
+                f"{100.0 * share:.2f} % of the pixels with data of the working "
+                "region, may be real values and are kept as data. A zeroed area "
+                "of any size, such as the core of a saturated star, then enters "
+                "the fit as data, since the opening takes areas of zeros as pixels "
+                "without data only in an image stored in floating point: exclude "
+                "it with a curated mask (data.mask_path)."
+            )
     elif method == "NO_DITHER":
         excluded = False
         source = (
@@ -689,6 +744,24 @@ def zero_pixels(opened: OpenedObservation) -> ZeroPixels:
                 f"data. A zeroed area of fewer than {NO_DATA_MIN_ZERO_PIXELS} "
                 "pixels, such as the core of a saturated star, then enters the "
                 "fit as data: exclude it with a curated mask (data.mask_path)."
+            )
+    elif method is None and _integer_valued(opened.pixels, with_data):
+        excluded = False
+        integer_valued = True
+        reason = (
+            "The image is stored in floating point but holds only integer values, "
+            "as an image of counts does, so its zeros may be real values: they are "
+            "kept as data."
+        )
+
+        if count:
+            warning = (
+                "The image holds only integer values, as an image of counts does, "
+                f"so its {count} exact zeros, {100.0 * share:.2f} % of the pixels "
+                "with data of the working region, may be real values and are kept "
+                f"as data. A zeroed area of fewer than {NO_DATA_MIN_ZERO_PIXELS} "
+                "pixels, such as the core of a saturated star, then enters the fit "
+                "as data: exclude it with a curated mask (data.mask_path)."
             )
     else:
         excluded = True
@@ -722,6 +795,7 @@ def zero_pixels(opened: OpenedObservation) -> ZeroPixels:
         quantization=method,
         zquantiz=written,
         excluded=excluded,
+        integer_valued=integer_valued,
         zeros=count,
         data_pixels=data_pixels,
         share=share,
@@ -729,6 +803,17 @@ def zero_pixels(opened: OpenedObservation) -> ZeroPixels:
         limit=limit,
         warning=warning,
     )
+
+
+def _integer_valued(pixels: NDArray[np.float64], with_data: NDArray[np.bool_]) -> bool:
+    """Return whether every pixel with data holds an integer value.
+
+    The pixels with data are finite: the pixels without data of the opening
+    hold the others.
+    """
+    values = np.asarray(pixels)[with_data]
+
+    return bool(np.all(np.floor(values) == values))
 
 
 # --- The saturation -----------------------------------------------------------
@@ -744,7 +829,10 @@ def saturation_limit(reading: HeaderReading) -> tuple[float | None, dict[str, An
     of the image: a saturation in the counts of the detector is not a level
     in an image in counts per second. A sky level that does not count is
     taken as 0; without a saturation that counts there is no limit, and the
-    kept segment of a saturated star is then its only protection.
+    kept segment of a saturated star is then its only protection, and a
+    saturated core of the target enters the fit as data: declare
+    data.calibration.saturation in the unit of the image, or cover the core
+    with a curated mask (data.mask_path).
 
     Parameters
     ----------
@@ -793,7 +881,9 @@ def saturation_limit(reading: HeaderReading) -> tuple[float | None, dict[str, An
             why=(
                 f"The saturation is {saturation_why}, so no pixel counts as "
                 "saturated: the kept segment of a saturated star is then its only "
-                "protection."
+                "protection, and a saturated core of the target enters the fit as "
+                "data: declare data.calibration.saturation in the unit of the "
+                "image, or cover the core with a curated mask (data.mask_path)."
             ),
             limit=None,
         )
@@ -978,9 +1068,11 @@ def excluded_pixels(opened: OpenedObservation, cutout: Cutout) -> ExcludedPixels
     - the saturated pixels: the pixels with data at or above the limit of
       :func:`saturation_limit`, the saturation of the header less the sky
       level that a pipeline subtracted, both in the unit of the image.
-      Without a limit no pixel counts as saturated, and the kept segment of a
-      saturated star, grown, is then its only protection, which the record
-      states.
+      Without a limit no pixel counts as saturated, as the record states:
+      the kept segment of a saturated star, grown, is then its only
+      protection, and a saturated core of the target enters the fit as data:
+      declare data.calibration.saturation in the unit of the image, or cover
+      the core with a curated mask (data.mask_path).
 
     No mode of ``data.mask_mode`` and no curated mask returns them to the
     fit: a masked pixel is never data. The record holds the largest value of

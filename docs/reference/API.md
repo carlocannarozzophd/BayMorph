@@ -193,11 +193,15 @@ excluded_from_fit = mask.pixels
 scale = sky.scale
 ```
 
-A fit takes three things from it: `data`, the pixels of the cutout less the
-level of the sky at the target position; `excluded_from_fit`, the fitting
-mask on the same pixels, `True` = excluded; and `scale`, the scale `s` of
-the noise of the sky. The `record` of each stage's result says what it
-measured and decided, and `product()` returns it for the product store.
+A fit takes three things from these stages: `data`, the pixels of the
+cutout less the level of the sky at the target position (the gradient of
+the sky, `sky.gradient`, is measured but not subtracted);
+`excluded_from_fit`, the fitting mask on the same pixels, `True` =
+excluded; and `scale`, the scale `s` of the noise of the sky. The noise
+model of a fit also needs the correlation of the sky noise and the
+effective gain, which these stages do not measure. The `record` of each
+stage's result says what it measured and decided, its `warnings` what to
+check before a fit, and `product()` returns it for the product store.
 
 ## Stability
 

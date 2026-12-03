@@ -20,10 +20,11 @@ The measurement is the same in both modes:
    without the segments of the first, each grown in proportion to its size
    (:data:`DETECTION_THRESHOLD_PASSES`). The detection leaves out the pixels
    without data, those of the curated mask, ``data.mask_path``, and the exact
-   zeros of an image stored in floating point, which hold no data whatever
-   the size of their area (:func:`baymorph.preparation.masks.zero_pixels`).
+   zeros of an image whose stored values are continuous, which hold no data
+   whatever the size of their area (:func:`baymorph.preparation.masks.zero_pixels`).
    The target segment is selected, with its warnings
-   (:func:`baymorph.preparation.target.select_target_segment`);
+   (:func:`baymorph.preparation.target.select_target_segment`), and a warning
+   when the target position lies on an exact zero;
 2. every other segment is tested against the light of the target (AD-050,
    :func:`baymorph.preparation.contaminants.release_segments`): a segment
    that holds no source above the light level of the target by the local
@@ -98,7 +99,9 @@ light of the galaxy ends.
 
 The stage stops, with the remedy, when the image holds no noise (the
 detection finds no scatter about its sky plane, or the far sky no scatter
-between adjacent pixels: a mock needs noise added), when no annulus about the
+between adjacent pixels: a mock needs noise added, and an image quantized
+more coarsely than its noise, or whose noise is correlated over more than
+about 12 pixels, needs the image before that step), when no annulus about the
 target is complete, when the far sky is too small or does not spread over
 enough directions, when its inner half is brighter than its outer half beyond
 both their errors and the floor, when the masks of the other sources leave
@@ -155,7 +158,11 @@ from baymorph.preparation.detection import (
 )
 from baymorph.preparation.identity import stage_identity
 from baymorph.preparation.masks import CuratedMask, ZeroPixels, zero_pixels
-from baymorph.preparation.opening import OpenedObservation
+from baymorph.preparation.opening import (
+    OpenedObservation,
+    psf_fwhm_in_pixels,
+    remedy_for_more_image,
+)
 from baymorph.preparation.profile import (
     AGREEMENT_SIGMA,
     BIN_GROWTH,
@@ -204,11 +211,11 @@ calibrated pixel error, with sectors of at least
 profile (:data:`~baymorph.preparation.profile.CALIBRATED_ERROR`). Version 4
 measures the threshold of the detection on the sky alone
 (:data:`DETECTION_THRESHOLD_PASSES`), leaves the exact zeros of an image
-stored in floating point out of the detection, the far sky, the noise region
-and the profile, tests the segments with the local excess, masks the target
-sources in the profile, counts the areas without data that the data enclose
-as masked in the completeness of the annuli, and stops on an image that holds
-no noise (:data:`NOISE_FREE_RATIO`)."""
+whose stored values are continuous out of the detection, the far sky, the
+noise region and the profile, tests the segments with the local excess,
+masks the target sources in the profile, counts the areas without data that
+the data enclose as masked in the completeness of the annuli, and stops on an
+image that holds no noise (:data:`NOISE_FREE_RATIO`)."""
 
 DETECTION_THRESHOLD_PASSES = 2
 """Passes of the threshold of the detection
@@ -232,6 +239,18 @@ about 0.44 per pixel, stops as well."""
 
 _HOLDS_NO_NOISE = "The image holds no noise: add noise to the mock."
 """The start of the message of the stops of an image without noise."""
+
+_COARSELY_QUANTIZED = "The image is quantized more coarsely than its noise."
+"""The start of the message of the stop of an image whose far sky holds no
+noise because more than half of the differences between its horizontally
+adjacent pixels are exactly 0."""
+
+_CROSSING_REMEDY = (
+    "Or cover a structure that crosses the galaxy, such as a bad column or a "
+    "trail, with a curated mask (data.mask_path)."
+)
+"""The remedy that the stops of the far sky and of a sky not reached add to
+that of more image."""
 
 RELEASE_PASSES = 1
 """Passes of the release of the segments (AD-050) under :data:`RELEASE_ONE_PASS`,
@@ -813,7 +832,14 @@ def resolve_cutout(
     region = opened.region
     origin = (0, 0) if region is None else (region.xmin, region.ymin)
     area = _area(opened)
-    remedy = _more_image(opened)
+    remedy = remedy_for_more_image(opened)
+    # The stops for want of sky state the share of the pixels without data,
+    # and name a structure across the galaxy beside the want of image.
+    sky_area = (
+        f"{area} ({100.0 * np.count_nonzero(no_data) / no_data.size:.1f} % of its "
+        "pixels hold no data)"
+    )
+    sky_remedy = f"{remedy} {_CROSSING_REMEDY}"
 
     if settings["mode"] == "fixed":
         # A declared side that cannot fit stops before the detection.
@@ -821,6 +847,14 @@ def resolve_cutout(
 
     curated_pixels = None if curated is None else curated.pixels
     zeros = zero_pixels(opened)
+    on_zero = bool(zeros.pixels[target.row - origin[1], target.column - origin[0]])
+    zero_target = (
+        f"The target position lies on an exact zero of the image, ({target.column}, "
+        f"{target.row}), which the detection leaves out as a pixel without data: "
+        "the target segment is the nearest one, and the width of the peak of the "
+        "target, which sets the inner radius of the target sources, is read at its "
+        "nearest pixel."
+    )
     # The curated mask and the zeros are left out of the detection, the far
     # sky, the noise region and the profile, not grown; in the completeness
     # of the annuli they count as masked, not as outside the image.
@@ -863,8 +897,14 @@ def resolve_cutout(
             origin=origin,
         )
     except ValueError as error:
-        if on_curated:
-            raise ValueError(f"{error} {curated_target}") from error
+        causes = [
+            cause
+            for cause, holds in ((curated_target, on_curated), (zero_target, on_zero))
+            if holds
+        ]
+
+        if causes:
+            raise ValueError(" ".join([str(error), *causes])) from error
 
         raise
 
@@ -877,12 +917,12 @@ def resolve_cutout(
         # plane for the light level, the profile its plane and its scale.
         if ellipse not in skies:
             skies[ellipse] = _far_sky(
-                image, masked, ellipse, no_data, target, area, remedy
+                image, masked, ellipse, no_data, target, sky_area, sky_remedy
             )
 
         return skies[ellipse][0]
 
-    psf = _psf_fwhm(opened)
+    psf = psf_fwhm_in_pixels(opened)
 
     if release_rule == RELEASE_ONE_PASS:
         release = release_segments(
@@ -979,8 +1019,8 @@ def resolve_cutout(
                 settings["noise_threshold"],
                 far_radius,
                 fitted,
-                area,
-                remedy,
+                sky_area,
+                sky_remedy,
             )
         )
 
@@ -992,8 +1032,8 @@ def resolve_cutout(
                 settings["cutout_threshold"],
                 far_radius,
                 fitted,
-                area,
-                remedy,
+                sky_area,
+                sky_remedy,
             )
         )
 
@@ -1023,6 +1063,9 @@ def resolve_cutout(
 
     if on_curated:
         warnings.append(curated_target)
+
+    if on_zero:
+        warnings.append(zero_target)
 
     if far_sky_warning is not None:
         warnings.append(far_sky_warning)
@@ -1375,17 +1418,6 @@ def _area(opened: OpenedObservation) -> str:
     )
 
 
-def _more_image(opened: OpenedObservation) -> str:
-    """Return the remedy of a stop for want of sky."""
-    if opened.region is None:
-        return "Use an image that extends further from the galaxy."
-
-    return (
-        "Open more of the image about the target, with a larger data.region or "
-        "data.region: whole, or use an image that extends further from the galaxy."
-    )
-
-
 def _far_sky(
     image: NDArray[np.float64],
     masked: NDArray[np.bool_],
@@ -1439,7 +1471,10 @@ def _check_noise(
     :data:`NOISE_FREE_RATIO` times the scale of the far sky about its plane,
     or when that scale is not positive. The differences leave out the
     gradient of the plane, a constant offset that the median absolute
-    deviation does not see.
+    deviation does not see. The share of the differences that are exactly 0
+    is recorded: when it exceeds one half, the robust scale is 0 and the
+    message names a quantization coarser than the noise; otherwise it names
+    smooth light, or noise correlated over many pixels.
     """
     data = np.asarray(image, dtype=float)
     pairs = region[:, 1:] & region[:, :-1]
@@ -1453,6 +1488,7 @@ def _check_noise(
         )
 
     neighbours = float(robust_sigma(differences)) / math.sqrt(2.0)
+    zero_share = float(np.mean(differences == 0.0))
     measured = math.isfinite(scale) and scale > 0.0
     ratio = neighbours / scale if measured else None
 
@@ -1463,12 +1499,28 @@ def _check_noise(
         )
 
     if not ratio >= NOISE_FREE_RATIO:
+        if zero_share > 0.5:
+            raise ValueError(
+                f"{_COARSELY_QUANTIZED} In the far sky beyond {far_radius:.0f} "
+                f"pixels from the target position, {100.0 * zero_share:.0f} % of the "
+                "differences between horizontally adjacent pixels are exactly 0, so "
+                f"their robust scale is {ratio:.3g} times the scale about its plane: "
+                "the values step by a quantization coarser than about twice the "
+                "noise, as in an image of fewer than about 0.4 counts per pixel or "
+                "one quantized coarsely without dither, for which the Gaussian "
+                "noise model of the fit does not hold. Use the image before its "
+                "quantization."
+            )
+
         raise ValueError(
             f"{_HOLDS_NO_NOISE} In the far sky beyond {far_radius:.0f} pixels from "
             "the target position, the scatter between horizontally adjacent "
             "pixels, the robust scale of their differences over sqrt(2), is "
             f"{ratio:.3g} times the scale about its plane, below "
-            f"{NOISE_FREE_RATIO:g}: that scale measures smooth light, not noise."
+            f"{NOISE_FREE_RATIO:g}: that scale measures smooth light, not noise. "
+            "An image whose noise is correlated over more than about 12 pixels "
+            "(FWHM), as heavy resampling or the matching of PSFs makes it, stops "
+            "here too: use the image before that step."
         )
 
     return {
@@ -1477,70 +1529,12 @@ def _check_noise(
         "neighbour_scale": neighbours,
         "sky_scale": float(scale),
         "pairs": int(differences.size),
+        "zero_differences": zero_share,
         "rule": (
             "the robust scale of the differences of horizontally adjacent pixels "
             "of the far sky, over sqrt(2), against the scale of the far sky about "
             "its plane; below the limit the image holds no noise"
         ),
-    }
-
-
-def _psf_fwhm(opened: OpenedObservation) -> dict[str, Any]:
-    """Return the FWHM of the PSF of the header in pixels, or None, and why.
-
-    A usable reading in pixels is taken as it is; one in arcseconds is divided
-    by the pixel scale of the opening, when it has one. Any other reading
-    gives None, and the target sources take the widths of the image and of
-    the smoothing.
-    """
-    quantity = opened.reading["psf_fwhm"]
-    value = quantity.value
-    scale = opened.pixel_scale.value
-    pixels = None
-    used_scale = None
-
-    if not quantity.usable:
-        why = (
-            "The header gives no usable FWHM of the PSF: its reading is "
-            f"{quantity.status}."
-        )
-    elif (
-        isinstance(value, bool)
-        or not isinstance(value, Real)
-        or not (math.isfinite(value) and value > 0.0)
-    ):
-        why = (
-            f"The FWHM of the PSF of the header, {value!r}, is not a finite "
-            "positive number."
-        )
-    elif quantity.unit == "pixels":
-        pixels = float(value)
-        why = "The FWHM of the PSF of the header, in pixels."
-    elif quantity.unit != "arcsec":
-        why = (
-            f"The FWHM of the PSF of the header is in {quantity.unit!r}, neither "
-            "in arcsec nor in pixels."
-        )
-    elif scale is None or not (math.isfinite(scale) and scale > 0.0):
-        why = (
-            "The FWHM of the PSF of the header is in arcseconds, and the "
-            "observation has no pixel scale to convert it: declare "
-            "data.pixel_scale, or use a header with a celestial WCS."
-        )
-    else:
-        used_scale = float(scale)
-        pixels = float(value) / used_scale
-        why = (
-            f"The FWHM of the PSF of the header, {float(value):g} arcsec, over the "
-            f"pixel scale, {used_scale:g} arcsec per pixel "
-            f"({opened.pixel_scale.source})."
-        )
-
-    return {
-        "pixels": pixels,
-        "header": quantity.as_dict(),
-        "pixel_scale": used_scale,
-        "why": why,
     }
 
 
@@ -1700,7 +1694,10 @@ def _leaves_the_region(
     )
 
     if not automatic:
-        return f"{message} Declare a smaller data.cutout.size. {_more_image(opened)}"
+        return (
+            f"{message} Declare a smaller data.cutout.size. "
+            f"{remedy_for_more_image(opened)}"
+        )
 
     if needed is not None and needed <= fits:
         return (
@@ -1711,7 +1708,7 @@ def _leaves_the_region(
     return (
         f"{message} The galaxy needs {needed} pixels, out to where it falls below "
         f"{settings['cutout_threshold']:g} sky scales plus the margin. "
-        f"{_more_image(opened)}"
+        f"{remedy_for_more_image(opened)}"
     )
 
 

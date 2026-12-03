@@ -1658,6 +1658,106 @@ def seed_position(
     )
 
 
+# --- What the later stages take from the opening -------------------------------
+
+
+def psf_fwhm_in_pixels(opened: OpenedObservation) -> dict[str, Any]:
+    """Return the FWHM of the PSF of the header in pixels, or None, and why.
+
+    A usable reading in pixels is taken as it is; one in arcseconds is divided
+    by the pixel scale of the opening, when it has one. Any other reading,
+    a usable value that is not a finite positive number included, gives None
+    with the reason and never stops the preparation. The cutout stage and the
+    sky stage take the FWHM from here, so that they read the same value.
+
+    Parameters
+    ----------
+    opened : OpenedObservation
+        The product of the opening.
+
+    Returns
+    -------
+    dict
+        ``pixels``, the FWHM in pixels, or None; ``header``, the reading of
+        the quantity ``psf_fwhm``
+        (:meth:`baymorph.preparation.header.HeaderQuantity.as_dict`);
+        ``pixel_scale``, the pixel scale, in arcsec per pixel, that converted
+        a value in arcseconds, or None; ``why``.
+    """
+    quantity = opened.reading["psf_fwhm"]
+    value = quantity.value
+    scale = opened.pixel_scale.value
+    pixels = None
+    used_scale = None
+
+    if not quantity.usable:
+        why = (
+            "The header gives no usable FWHM of the PSF: its reading is "
+            f"{quantity.status}."
+        )
+    elif (
+        isinstance(value, bool)
+        or not isinstance(value, Real)
+        or not (math.isfinite(value) and value > 0.0)
+    ):
+        why = (
+            f"The FWHM of the PSF of the header, {value!r}, is not a finite "
+            "positive number."
+        )
+    elif quantity.unit == "pixels":
+        pixels = float(value)
+        why = "The FWHM of the PSF of the header, in pixels."
+    elif quantity.unit != "arcsec":
+        why = (
+            f"The FWHM of the PSF of the header is in {quantity.unit!r}, neither "
+            "in arcsec nor in pixels."
+        )
+    elif scale is None or not (math.isfinite(scale) and scale > 0.0):
+        why = (
+            "The FWHM of the PSF of the header is in arcseconds, and the "
+            "observation has no pixel scale to convert it: declare "
+            "data.pixel_scale, or use a header with a celestial WCS."
+        )
+    else:
+        used_scale = float(scale)
+        pixels = float(value) / used_scale
+        why = (
+            f"The FWHM of the PSF of the header, {float(value):g} arcsec, over the "
+            f"pixel scale, {used_scale:g} arcsec per pixel "
+            f"({opened.pixel_scale.source})."
+        )
+
+    return {
+        "pixels": pixels,
+        "header": quantity.as_dict(),
+        "pixel_scale": used_scale,
+        "why": why,
+    }
+
+
+def remedy_for_more_image(opened: OpenedObservation) -> str:
+    """Return the remedy of a stop for want of sky.
+
+    Parameters
+    ----------
+    opened : OpenedObservation
+        The product of the opening.
+
+    Returns
+    -------
+    str
+        An image that extends further from the galaxy and, when the opening
+        read a working region, more of the image about the target first.
+    """
+    if opened.region is None:
+        return "Use an image that extends further from the galaxy."
+
+    return (
+        "Open more of the image about the target, with a larger data.region or "
+        "data.region: whole, or use an image that extends further from the galaxy."
+    )
+
+
 def _json_scalar(value: Any) -> Any:
     """Return a header value as a JSON scalar."""
     if value is None or isinstance(value, (bool, int, float, str)):
@@ -1686,8 +1786,10 @@ __all__ = [
     "no_data_mask",
     "open_image",
     "open_observation",
+    "psf_fwhm_in_pixels",
     "read_hdu_pixels",
     "read_image_headers",
+    "remedy_for_more_image",
     "resolve_pixel_scale",
     "resolve_working_region",
     "seed_position",

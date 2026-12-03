@@ -64,7 +64,11 @@ from baymorph.preparation.cutout import (
 from baymorph.preparation.detection import fit_sky_plane, plane_image
 from baymorph.preparation.identity import stage_identity
 from baymorph.preparation.masks import ExcludedPixels
-from baymorph.preparation.opening import OpenedObservation
+from baymorph.preparation.opening import (
+    OpenedObservation,
+    psf_fwhm_in_pixels,
+    remedy_for_more_image,
+)
 from baymorph.preparation.profile import (
     MINIMUM_REFERENCE_PIXELS,
     Ellipse,
@@ -734,7 +738,20 @@ class Sky:
 
 
 def rule() -> dict[str, Any]:
-    """Return the rules of the sky stage, as its identity and record hold them."""
+    """Return the rules of the sky stage, as its identity and record hold them.
+
+    Returns
+    -------
+    dict
+        JSON-serializable: the constants :data:`SKY_BOX_SIDE`,
+        :data:`~baymorph.preparation.cutout.MINIMUM_NOISE_PIXELS`,
+        :data:`SPIKE_SIGMA`, :data:`SPIKE_NEIGHBOUR_SHARE`,
+        :data:`SPIKE_MINIMUM_FWHM` and :data:`LIGHT_LEFT_LIMIT`, under
+        ``sky_box_side``, ``minimum_pixels``, ``spike_sigma``,
+        ``spike_neighbour_share``, ``spike_minimum_fwhm`` and
+        ``light_left_limit``, and the words of the rules of the ``region``,
+        the ``preliminary`` sky, the ``scale`` and the ``level``.
+    """
     return {
         "sky_box_side": SKY_BOX_SIDE,
         "minimum_pixels": MINIMUM_NOISE_PIXELS,
@@ -796,9 +813,10 @@ def measure_sky(
     final planes, the level against the mean of the region and against the
     far sky of the cutout stage at the target position, the gradient and the
     tilt of the far sky across the cutout in sky scales, and the light of the
-    galaxy left in the region: the lower bound of :func:`light_left` and the
-    level less the far sky in sky scales, with the error of the far sky. The
-    light left is recorded, never subtracted.
+    galaxy left in the region: the lower bound of :func:`light_left`, in the
+    far-sky scales of the cutout stage and in the scale ``s``, and the level
+    less the far sky in sky scales, with the error of the far sky. The light
+    left is recorded, never subtracted.
 
     Parameters
     ----------
@@ -896,7 +914,7 @@ def measure_sky(
             f"excluded pixels, holds {region_pixels} pixels, fewer than the "
             f"{MINIMUM_NOISE_PIXELS} that the sky needs: the excluded pixels take "
             f"{noise_pixels - region_pixels} of its {noise_pixels}. "
-            + _more_image(opened)
+            + remedy_for_more_image(opened)
         )
 
     left, bottom = cutout.origin
@@ -971,6 +989,10 @@ def measure_sky(
     side_y = cutout.ymax - cutout.ymin
     shifted = replace(cutout.ellipse, x0=target_x, y0=target_y)
     lower_bound = light_left(cutout.profile, cutout.fitted, shifted, final)
+    # The profile of the cutout stage is in the scale of its far sky: the
+    # bound is recorded in that unit and in the scale s of this stage.
+    lower_bound["unit"] = "far-sky scales of the cutout stage"
+    lower_bound["in_sky_scales"] = lower_bound["lower_bound"] * reference.scale / scale
     region_mean = float(np.mean(on_box[final]))
     settings = {"negative_threshold_sigma": threshold, "rule": rule()}
     identity = stage_identity(
@@ -1135,55 +1157,27 @@ def _moved(
 def _psf_fwhm_in_pixels(
     opened: OpenedObservation,
 ) -> tuple[float | None, dict[str, Any]]:
-    """Return the usable PSF FWHM of the header in pixels, and its record.
+    """Return the PSF FWHM of the header in pixels, or None, and its record.
 
-    The FWHM counts when its status is usable; a value in arcseconds is
-    divided by the pixel scale of the opening, when it has one; a value in
-    pixels is taken as it is. Any other case gives None, and the record says
-    why.
+    The FWHM is the one that the cutout stage takes,
+    :func:`baymorph.preparation.opening.psf_fwhm_in_pixels`: a usable value in
+    pixels as it is, one in arcseconds over the pixel scale of the opening,
+    and None, with the reason, in any other case. The record keeps the keys of
+    the sky stage: ``status``, ``value`` and ``unit`` of the reading,
+    ``pixel_scale``, the pixel scale of the opening, ``pixels`` and ``why``.
     """
-    quantity = opened.reading.quantities.get("psf_fwhm")
+    psf = psf_fwhm_in_pixels(opened)
+    header = psf["header"]
     record: dict[str, Any] = {
-        "status": None if quantity is None else quantity.status,
-        "value": None if quantity is None else quantity.value,
-        "unit": None if quantity is None else quantity.unit,
+        "status": header["status"],
+        "value": header["value"],
+        "unit": header["unit"],
         "pixel_scale": opened.pixel_scale.value,
-        "pixels": None,
+        "pixels": psf["pixels"],
+        "why": psf["why"],
     }
 
-    if quantity is None or not quantity.usable:
-        record["why"] = "the header gives no usable PSF FWHM"
-
-        return None, record
-
-    value = quantity.value
-
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, Real)
-        or not math.isfinite(value)
-        or value <= 0
-    ):
-        raise ValueError(
-            f"The PSF FWHM read as usable is {value!r}, not a positive finite number."
-        )
-
-    if quantity.unit == "pixels":
-        pixels = float(value)
-    elif quantity.unit == "arcsec" and opened.pixel_scale.value is not None:
-        pixels = float(value) / float(opened.pixel_scale.value)
-    elif quantity.unit == "arcsec":
-        record["why"] = "the FWHM is in arcseconds and the opening has no pixel scale"
-
-        return None, record
-    else:
-        record["why"] = f"the unit of the FWHM, {quantity.unit!r}, is not known"
-
-        return None, record
-
-    record.update(pixels=pixels, why="usable")
-
-    return pixels, record
+    return psf["pixels"], record
 
 
 def _fwhm_note(fwhm: float | None) -> str:
@@ -1205,17 +1199,6 @@ def _fwhm_note(fwhm: float | None) -> str:
 def _finite_or_none(value: float) -> float | None:
     """Return a finite number for a record, or None."""
     return float(value) if math.isfinite(value) else None
-
-
-def _more_image(opened: OpenedObservation) -> str:
-    """Return the remedy of a stop for want of sky."""
-    if opened.region is None:
-        return "Use an image that extends further from the galaxy."
-
-    return (
-        "Open more of the image about the target, with a larger data.region or "
-        "data.region: whole, or use an image that extends further from the galaxy."
-    )
 
 
 # --- Validation ----------------------------------------------------------------

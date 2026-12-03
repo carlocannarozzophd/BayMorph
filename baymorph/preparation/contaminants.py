@@ -306,15 +306,13 @@ def _medians(
 ) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
     """Return the bins, of ``count``, that hold values, and the median of each
     as :func:`numpy.median` gives it."""
-    order = np.lexsort((values, bins))
+    order = np.argsort(bins, kind="stable")
     bins = bins[order]
     values = values[order]
     starts = np.searchsorted(bins, np.arange(count + 1))
-    sizes = np.diff(starts)
-    held = np.flatnonzero(sizes > 0)
-    first = starts[held]
-    medians = 0.5 * (
-        values[first + (sizes[held] - 1) // 2] + values[first + sizes[held] // 2]
+    held = np.flatnonzero(np.diff(starts) > 0)
+    medians = np.array(
+        [np.median(values[starts[k] : starts[k + 1]]) for k in held], dtype=float
     )
 
     return held, medians

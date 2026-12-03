@@ -415,8 +415,16 @@ def test_a_galaxy_whose_light_never_falls_below_the_threshold_stops(tmp_path) ->
             "annulus.*The noise region needs.*preparation.noise.light_threshold.*Use "
             "an image that extends further"
         ),
-    ):
+    ) as stop:
         resolve_cutout(opened, target, mode="auto")
+
+    # The stop states the share of the pixels without data and names a
+    # structure across the galaxy, which a curated mask covers.
+    assert "(0.0 % of its pixels hold no data)" in str(stop.value)
+    assert str(stop.value).endswith(
+        "Or cover a structure that crosses the galaxy, such as a bad column or a "
+        "trail, with a curated mask (data.mask_path)."
+    )
 
     # With the thresholds the other way round, the noise region is reached and
     # the cutout is not.
@@ -595,8 +603,11 @@ def test_a_target_on_the_edge_of_the_image_stops(tmp_path) -> None:
 
     with pytest.raises(
         ValueError, match=r"No annulus about the target position \(-0.4, 300.2\)"
-    ):
+    ) as stop:
         resolve_cutout(opened, target, mode="auto")
+
+    assert "(0.0 % of its pixels hold no data)" in str(stop.value)
+    assert "with a curated mask (data.mask_path)." in str(stop.value)
 
 
 def _split_disc_inputs(tmp_path: Path):
@@ -629,11 +640,13 @@ def test_the_radii_of_a_split_galaxy_follow_its_light(tmp_path) -> None:
     strict=True,
     reason=(
         "A known limitation of the release of version 4, to be settled before "
-        "the release enters the mask of the likelihood: the ellipse of the "
-        "annuli, kept in both passes, comes from the small piece of the disc "
-        "that the deblending keeps as the target segment, q of about 0.51 for "
-        "a round disc, and the second pass about it, with the pieces that the "
-        "first pass kept out of its level, releases only 67 of its 109 pieces."
+        "the fitting mask of the masks stage, which masks the segments that the "
+        "release keeps under contaminant_rule 'local_excess', feeds the fits of "
+        "the runner: the ellipse of the annuli, kept in both passes, comes from "
+        "the small piece of the disc that the deblending keeps as the target "
+        "segment, q of about 0.51 for a round disc, and the second pass about "
+        "it, with the pieces that the first pass kept out of its level, "
+        "releases only 67 of its 109 pieces."
     ),
 )
 def test_the_pieces_of_a_split_galaxy_stay_in_its_profile(tmp_path) -> None:
@@ -767,6 +780,35 @@ def test_a_target_on_the_curated_mask_is_named(tmp_path) -> None:
         )
 
 
+def test_a_target_on_an_exact_zero_is_named(tmp_path, monkeypatch) -> None:
+    # A block of 9 x 9 exact zeros on the centre of the galaxy, as a pipeline
+    # zeroes a saturated core: the detection leaves out the pixel of the
+    # target position.
+    image = _galaxy()
+    image[296:305, 296:305] = 0.0
+    opened, target = _inputs(tmp_path, image)
+
+    cutout = resolve_cutout(opened, target, mode="auto")
+    named = [item for item in cutout.warnings if "lies on an exact zero" in item]
+
+    assert cutout.record["zeros"]["excluded_pixels"] == 81
+    assert len(named) == 1
+    assert f"({target.column}, {target.row})" in named[0]
+    assert "inner radius of the target sources" in named[0]
+    assert cutout.record["warnings"] == list(cutout.warnings)
+
+    # When the selection stops, its message names the exact zero as well.
+    def stopped(*args, **keywords):
+        raise ValueError("No segment lies near the target position.")
+
+    monkeypatch.setattr(cutout_module, "select_target_segment", stopped)
+
+    with pytest.raises(ValueError, match="lies on an exact zero") as stop:
+        resolve_cutout(opened, target, mode="auto")
+
+    assert str(stop.value).startswith("No segment lies near the target position. ")
+
+
 def test_the_curated_mask_must_match_the_opening(tmp_path) -> None:
     opened, target = _inputs(tmp_path, _galaxy())
     region = open_image(
@@ -874,9 +916,10 @@ def test_white_and_correlated_noise_pass_the_check_of_the_noise(tmp_path) -> Non
 
 def test_the_check_of_the_noise_stops_on_smooth_light_and_strong_smoothing() -> None:
     # White noise smoothed by a Gaussian of 3 pixels keeps a ratio of about
-    # sqrt(1 - exp(-1/36)) = 0.17; of 8 pixels, about 0.06, below the limit.
-    # The gradient of a plane shifts every difference alike and changes
-    # nothing; a plane without noise leaves no scatter between neighbours.
+    # sqrt(1 - exp(-1/36)) = 0.17; of 8 pixels, about 0.06, below the limit,
+    # and the stop names noise correlated over many pixels too. The gradient
+    # of a plane shifts every difference alike and changes nothing; a plane
+    # without noise leaves no scatter between neighbours.
     shape = (400, 400)
     region = np.ones(shape, dtype=bool)
     white = _noise(shape, 12)
@@ -902,6 +945,31 @@ def test_the_check_of_the_noise_stops_on_smooth_light_and_strong_smoothing() -> 
 
     with pytest.raises(ValueError, match=r"below 0\.1: that scale measures smooth"):
         cutout_module._check_noise(smoother, region, float(np.std(smoother)), 150.0)
+
+    with pytest.raises(ValueError, match="correlated over more than about 12 pixels"):
+        cutout_module._check_noise(smoother, region, float(np.std(smoother)), 150.0)
+
+    # Poisson counts of 0.3 per pixel: about 60 % of the differences between
+    # neighbours are exactly 0 (exp(-0.6) I0(0.6)), so their robust scale is
+    # 0 and the stop names the quantization. At 3 counts per pixel about 17 %
+    # are, and the check passes.
+    rng = np.random.default_rng(12)
+    sparse = rng.poisson(0.3, shape).astype(float)
+    counts = rng.poisson(3.0, shape).astype(float)
+
+    coarse = "^The image is quantized more coarsely than its noise"
+
+    with pytest.raises(ValueError, match=coarse) as stop:
+        cutout_module._check_noise(sparse, region, float(np.std(sparse)), 150.0)
+
+    assert "between horizontally adjacent pixels are exactly 0" in str(stop.value)
+    assert "holds no noise" not in str(stop.value)
+
+    passed = cutout_module._check_noise(counts, region, float(np.std(counts)), 150.0)
+
+    assert passed["ratio"] >= NOISE_FREE_RATIO
+    assert passed["zero_differences"] < 0.5
+    assert check["zero_differences"] == 0.0
 
     with pytest.raises(ValueError, match="holds no noise.*below 0.1"):
         cutout_module._check_noise(0.05 * columns, region, 1.0, 150.0)
@@ -1118,7 +1186,7 @@ def test_the_fwhm_of_the_psf_is_taken_only_from_a_usable_reading(
     image = np.random.default_rng(0).normal(0.0, 1.0, (101, 101))
     opened, _ = _inputs(tmp_path, image, (50.0, 50.0), header=header, **settings)
 
-    psf = cutout_module._psf_fwhm(opened)
+    psf = opening.psf_fwhm_in_pixels(opened)
 
     assert psf["pixels"] == pixels
     assert why in psf["why"]
@@ -1290,6 +1358,7 @@ def test_the_record_is_json_and_the_product_round_trips(tmp_path) -> None:
         "neighbour_scale",
         "sky_scale",
         "pairs",
+        "zero_differences",
         "rule",
     }
     assert record["noise_free_check"]["limit"] == NOISE_FREE_RATIO

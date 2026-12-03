@@ -11,9 +11,11 @@ marks the good pixels, which is warned about.
 The zeros are checked on synthetic files: a floating-point image with a
 zeroed core of 49 pixels, a single zero and a zeroed area of 121 pixels, as
 it is, tile-compressed by each quantization of Astropy, without ZQUANTIZ and
-without loss, and an image in integers; each test states which zeros the
-file brings back. The saturation limit is checked on readings built directly,
-since no configuration declares a sky level, and on one read from a header.
+without loss; an image in integers, plain and scaled by BSCALE; and counts
+stored in floating point, with and without one value that is not an integer;
+each test states which zeros the file brings back. The saturation limit is
+checked on readings built directly, since no configuration declares a sky
+level, and on one read from a header.
 
 The masks stage runs after the opening, the target and the cutout, on
 synthetic images written to FITS files:
@@ -22,12 +24,15 @@ synthetic images written to FITS files:
   with a curated mask, with bleeds, without dither and with a saturation less
   a sky level: every zero is excluded, from the detection too, and the star
   is never released;
+- a galaxy whose core is cut flat, in a header that gives no saturation: the
+  core enters the fit as data, as the record states;
 - the modes of ``data.mask_mode``, pixel for pixel, with a zero, a saturated
   pixel, a negative outlier and a pixel without data that the curated mask
   forgets;
 - target supports that hold no morphology to fit: a sliver of one row left by
   a curated mask, fewer pixels than the detection accepts, and strips one and
-  two pixels wide;
+  two pixels wide; and a trail one pixel wide in the image, which the
+  smoothing of the detection widens beyond a line, a known limitation;
 - the fitting mask rebuilt from its product, the kept segments of the cutout
   stage, the same bytes from two runs and a product altered on disk;
 - isolated pixels without data, in every mode.
@@ -445,7 +450,67 @@ def test_an_integer_image_keeps_its_zeros_as_data(tmp_path, compressed) -> None:
     assert zeros.zeros == int(np.count_nonzero(image == 0)) > 0
     assert zeros.share == pytest.approx(zeros.zeros / image.size, rel=1e-12)
     assert "integers" in zeros.reason
+    # The zeros kept are warned about: in an image stored in integers the
+    # opening takes no area of zeros as pixels without data, so a zeroed area
+    # of any size would enter the fit.
+    assert f"its {zeros.zeros} exact zeros" in zeros.warning
+    assert "of any size" in zeros.warning and "data.mask_path" in zeros.warning
+
+
+def test_an_integer_image_scaled_by_bscale_keeps_its_zeros_as_data(tmp_path) -> None:
+    # Integers scaled by BSCALE 0.25 come back from Astropy as quarters in
+    # floating point: the type stored in the header, BITPIX 16, decides, and
+    # the zeros, about a tenth of the pixels, stay data with the warning.
+    stored = np.round(4.0 * np.random.default_rng(5).normal(0.0, 1.0, SHAPE))
+    hdu = fits.PrimaryHDU((0.25 * stored).astype(np.float32))
+    hdu.scale("int16", bscale=0.25, bzero=0.0)
+    hdu.writeto(tmp_path / "scaled.fits")
+
+    with fits.open(tmp_path / "scaled.fits", do_not_scale_image_data=True) as hdul:
+        assert (hdul[0].header["BITPIX"], hdul[0].header["BSCALE"]) == (16, 0.25)
+        assert np.array_equal(hdul[0].data, stored)
+
+    opened = open_image(tmp_path / "scaled.fits", project_root=tmp_path)
+
+    zeros = zero_pixels(opened)
+
+    assert not opened.floating_point
+    assert np.array_equal(opened.pixels, 0.25 * stored)
+    assert not np.all(np.floor(opened.pixels) == opened.pixels)
+    assert not zeros.excluded and not np.any(zeros.pixels)
+    assert zeros.zeros == int(np.count_nonzero(stored == 0)) > 0
+    assert "BSCALE" in zeros.reason
+    assert f"its {zeros.zeros} exact zeros" in zeros.warning
+    assert "of any size" in zeros.warning
+
+
+def test_a_float_image_with_one_non_integer_value_excludes_its_zeros(tmp_path) -> None:
+    # Counts of 3 per pixel stored in floating point hold only integer values,
+    # so their zeros, about e**-3 = 5 % of the pixels, stay data with the
+    # warning; half a count added to one pixel makes the values continuous,
+    # and the zeros are excluded without a warning.
+    counts = np.random.default_rng(5).poisson(3.0, SHAPE).astype(np.float32)
+    shifted = counts.copy()
+    shifted[np.unravel_index(np.flatnonzero(counts)[0], SHAPE)] += 0.5
+    fits.PrimaryHDU(counts).writeto(tmp_path / "counts.fits")
+    fits.PrimaryHDU(shifted).writeto(tmp_path / "shifted.fits")
+
+    kept = zero_pixels(open_image(tmp_path / "counts.fits", project_root=tmp_path))
+    opened = open_image(tmp_path / "shifted.fits", project_root=tmp_path)
+    zeros = zero_pixels(opened)
+
+    assert kept.integer_valued is True and kept.excluded is False
+    assert not np.any(kept.pixels)
+    assert kept.zeros == int(np.count_nonzero(counts == 0)) > 0.04 * counts.size
+    assert f"its {kept.zeros} exact zeros" in kept.warning
+    assert "only integer values" in kept.warning
+    assert opened.floating_point and quantization(opened) is None
+    assert not np.any(opened.no_data)
+    assert zeros.integer_valued is False and zeros.excluded is True
     assert zeros.warning is None
+    assert np.array_equal(zeros.pixels, shifted == 0.0)
+    assert zeros.zeros == kept.zeros
+    assert json.loads(json.dumps(zeros.as_dict()))["integer_valued"] is False
 
 
 def test_without_dither_the_zeros_are_kept_as_data_with_a_warning(tmp_path) -> None:
@@ -1173,6 +1238,39 @@ def test_the_saturation_less_the_sky_level_excludes_the_flat_core_of_a_star(
     assert np.all(mask.components["segments"][star[rows, columns]])
 
 
+def test_without_a_saturation_the_flat_core_of_the_target_enters_the_fit(
+    tmp_path,
+) -> None:
+    # The galaxy of the 601-pixel scenes, cut flat at 40 sky scales after the
+    # noise, as a detector records saturated pixels, in a header that gives
+    # no saturation.
+    level = 40.0
+    image = np.minimum(_galaxy(neighbour=False), level).astype(np.float32)
+    core = image == level
+    _, made, excluded, sky = _stages(tmp_path, image, CENTRE)
+    mask = fitting_mask(made, excluded, sky)
+    rows, columns = mask.slices
+
+    # The flat core lies inside the cutout, in the target segment.
+    assert np.count_nonzero(core) >= 9
+    assert np.count_nonzero(core[rows, columns]) == np.count_nonzero(core)
+    assert np.all(made.detection.labels[core] == made.selection.label)
+
+    # No pixel counts as saturated. The record says that the core of the
+    # target enters the fit as data and names the two remedies, and the
+    # fitting mask leaves the core to the fit.
+    assert excluded.limit is None
+    assert not np.any(excluded.saturated)
+    assert excluded.record["limitations"] == [SATURATION_PROTECTION]
+
+    for text in (SATURATION_PROTECTION, excluded.saturation["why"]):
+        assert "a saturated core of the target enters the fit as data" in text
+        assert "data.calibration.saturation" in text
+        assert "data.mask_path" in text
+
+    assert not np.any(mask.pixels[core[rows, columns]])
+
+
 # --- The masks stage: the modes -------------------------------------------------
 
 
@@ -1369,6 +1467,32 @@ def test_a_one_row_sliver_of_the_target_stops_in_seconds_with_the_remedy(
 
     assert time.perf_counter() - start < 20.0
     assert "spread by 0.00 pixels" in str(stop.value)
+    assert "data.mask_path" in str(stop.value)
+    assert "data.target_position" in str(stop.value)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=pytest.fail.Exception,
+    reason=(
+        "A known limitation of this version: the smoothing of the detection "
+        "widens a trail one pixel wide in the image to a target segment of 642 "
+        "pixels over 12 rows and 68 columns, whose pixel centres spread by 2.84 "
+        "pixels along their minor axis, above the 0.5 of the line rule, so the "
+        "stages complete and the fitting mask leaves the trail to the fit."
+    ),
+)
+def test_a_one_pixel_trail_stops_with_the_remedy(tmp_path) -> None:
+    # A trail one pixel wide and 60 long, at 50 sky scales per pixel, on a
+    # VST-like sky without a galaxy, with the target position on it.
+    shape = (601, 601)
+    image = -0.461 + np.random.default_rng(808).normal(0.0, 2.598, shape)
+    image[300, 270:330] += 50.0 * 2.598
+    _, made, excluded, sky = _stages(tmp_path, image, (300.0, 300.0))
+
+    with pytest.raises(ValueError, match="is a line") as stop:
+        fitting_mask(made, excluded, sky)
+
     assert "data.mask_path" in str(stop.value)
     assert "data.target_position" in str(stop.value)
 

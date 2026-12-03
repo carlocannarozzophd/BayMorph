@@ -243,6 +243,23 @@ def test_the_light_level_refuses_what_it_cannot_read(change, message) -> None:
         )
 
 
+def test_the_medians_of_the_annuli_are_those_of_numpy() -> None:
+    # Values rounded to quarters, so that many are equal, in 200 bins: bins
+    # 0-9 and 190-199 hold none, bins 10-19 one value each and bins 20-29 two,
+    # and bins 30-189 the others at random.
+    rng = np.random.default_rng(3)
+    values = np.round(rng.normal(0.0, 5.0, 50_000) * 4.0) / 4.0
+    bins = rng.integers(30, 190, values.size)
+    bins[:10] = np.arange(10, 20)
+    bins[10:30] = np.repeat(np.arange(20, 30), 2)
+
+    held, medians = contaminants_module._medians(values, bins, 200)
+
+    np.testing.assert_array_equal(held, np.arange(10, 190))
+    assert np.array_equal(medians, [np.median(values[bins == k]) for k in held])
+    assert np.unique(values).size < values.size // 10
+
+
 # --- The local excess -----------------------------------------------------------------
 
 
