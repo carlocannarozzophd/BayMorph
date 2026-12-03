@@ -40,6 +40,17 @@ COMMAND_SECONDS = 30.0
 STOP_SECONDS = 10.0
 """Longest wait for Chrome to exit at each step of :meth:`Browser.close`."""
 
+SETTLE_SECONDS = 1.0
+"""Shortest time :meth:`Browser.click` gives a moving element to settle."""
+
+_STILL_UNDER = """
+(() => {
+  const element = document.querySelector(%s);
+  const hit = document.elementFromPoint(%s, %s);
+  return element !== null && hit !== null && (hit === element || element.contains(hit));
+})()
+"""
+
 _FIND_ELEMENT = """
 (() => {
   const element = document.querySelector(%s);
@@ -409,10 +420,25 @@ class Browser:
         Raises
         ------
         BrowserError
-            If the element is absent, hidden, disabled or covered.
+            If the element is absent, hidden, disabled or covered, or keeps
+            moving away from the pointer for a second.
         """
-        x, y = self._target(selector, seconds)
-        self.mouse_move(x, y)
+        # The element is measured again under the pointer just before the press:
+        # content that arrives late (a folder list, a result) can shift it between
+        # the measurement and the press, and the press would land elsewhere.
+        deadline = time.monotonic() + max(seconds, SETTLE_SECONDS)
+
+        while True:
+            x, y = self._target(selector, seconds)
+            self.mouse_move(x, y)
+
+            if self.eval(_STILL_UNDER % (json.dumps(selector), x, y)) is True:
+                break
+
+            if time.monotonic() >= deadline:
+                raise BrowserError(f"Cannot click {selector!r}: it keeps moving.")
+
+            time.sleep(0.05)
 
         for kind in ("mousePressed", "mouseReleased"):
             self.send(

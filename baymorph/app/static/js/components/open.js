@@ -188,7 +188,8 @@ const openView = {
       list.replaceChildren(...items);
     };
 
-    let factsKey = null;
+    // undefined, not null: the first render must draw «No image is open.», whose key is null
+    let factsKey;
     const render = (state) => {
       const { ui } = state;
       if (ui.filesDir !== listed) listFolder(ui.filesDir);

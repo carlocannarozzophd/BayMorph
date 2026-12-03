@@ -727,26 +727,32 @@ def test_a_layout_switch_keeps_the_view_and_the_running_fit(
     pid = browser.eval(
         f"{STATE}.session.runs.find((run) => run.id === '{run_id}').pid"
     )
-    mounts = browser.eval("window.__baymorph.mounts")
 
-    press(browser, '[data-fn="switch_layout"][data-arg="pro"]')
-    browser.wait(f"window.__baymorph.mounts > {mounts}")
-    browser.wait(f"{STATE}.ui.step === 'run'")
+    # Through every layout and back to Pro, while the fit runs: each switch remounts
+    # the page, and the view, the step, the run and its log must survive it.
+    for layout in ("steps", "simple", "pro"):
+        mounts = browser.eval("window.__baymorph.mounts")
+        press(browser, f'[data-fn="switch_layout"][data-arg="{layout}"]')
+        browser.wait(f"window.__baymorph.mounts > {mounts}")
+        browser.wait(f"document.body.dataset.layout === '{layout}'")
+        browser.wait(f"{STATE}.ui.step === 'run'")
 
-    assert browser.eval(f"{STATE}.ui.zoom") == view["zoom"]
-    assert browser.eval(f"{STATE}.ui.pan") == view["pan"]
-    run_state(browser, "running")
-    os.kill(pid, 0)
-    record = browser.eval(f"{STATE}.session.runs.find((run) => run.id === '{run_id}')")
-    assert record["status"] == "running"
-    assert not record.get("cancelled")
-    lines = browser.eval(
-        "Array.from(document.querySelectorAll('[data-out=\"console-lines\"] li'))"
-        ".map((item) => item.textContent)"
-    )
-    assert "Preparing the image" in " ".join(lines)
-    assert "Fitting started" in " ".join(lines)
-    browser.screenshot(shots / "layout_switch.png")
+        assert browser.eval(f"{STATE}.ui.zoom") == view["zoom"]
+        assert browser.eval(f"{STATE}.ui.pan") == view["pan"]
+        run_state(browser, "running")
+        os.kill(pid, 0)
+        record = browser.eval(
+            f"{STATE}.session.runs.find((run) => run.id === '{run_id}')"
+        )
+        assert record["status"] == "running"
+        assert not record.get("cancelled")
+        lines = browser.eval(
+            "Array.from(document.querySelectorAll('[data-out=\"console-lines\"] li'))"
+            ".map((item) => item.textContent)"
+        )
+        assert "Preparing the image" in " ".join(lines)
+        assert "Fitting started" in " ".join(lines)
+        browser.screenshot(shots / f"layout_switch_{layout}.png")
 
     app.release()
     run_state(browser, "finished")
