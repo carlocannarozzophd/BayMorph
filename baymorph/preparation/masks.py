@@ -409,8 +409,8 @@ def quantization(opened: OpenedObservation) -> str | None:
     method that Astropy's reader of tile-compressed images assumes when the
     keyword is missing. A floating-point image compressed without loss holds
     no scales and is not quantized, whatever method ``ZQUANTIZ`` names:
-    Astropy writes ``NO_DITHER`` there too, and ``NONE`` declares no
-    quantization.
+    Astropy up to 8.0.1 writes ``NO_DITHER`` there too (from 8.0.2 it writes
+    no ``ZQUANTIZ``), and ``NONE`` declares no quantization.
 
     Parameters
     ----------

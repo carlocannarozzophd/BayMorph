@@ -104,9 +104,8 @@ THRESHOLD_RULES = (
 
 _TOO_FEW_BOXES = "All boxes contain "
 """The start of the message of the error by which Photutils refuses a
-background whose boxes all hold too few usable pixels: «All boxes contain <=
-N good pixels» in Photutils 3.0, «All boxes contain fewer than N unmasked or
-finite pixels or are completely masked» in 3.1."""
+background whose boxes all hold too few usable pixels: ``All boxes contain <=``
+in Photutils 3.0, ``All boxes contain fewer than`` in Photutils 3.1."""
 
 
 @dataclass(frozen=True, eq=False)
