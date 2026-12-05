@@ -365,8 +365,27 @@ def _zeroed() -> tuple[np.ndarray, dict[str, np.ndarray]]:
     return image, areas
 
 
-def _open_zeroed(tmp_path: Path, name: str, compression=None, **settings):
+AS_WRITTEN = "as written"
+"""The card ZQUANTIZ of a compressed image as Astropy writes it."""
+
+
+def _set_zquantiz(path: Path, value: str | None) -> None:
+    """Set the card ZQUANTIZ of the compressed image of a file, or remove it
+    when None. Astropy 8.0.1 writes ZQUANTIZ = 'NO_DITHER' for a quantization
+    without dither and for a floating-point image compressed without loss;
+    8.0.3 writes no card, which its reader takes as NO_DITHER."""
+    with fits.open(path, mode="update", disable_image_compression=True) as hdul:
+        if value is None:
+            hdul[1].header.pop("ZQUANTIZ", None)
+        else:
+            hdul[1].header["ZQUANTIZ"] = value
+
+
+def _open_zeroed(
+    tmp_path: Path, name: str, compression=None, zquantiz=AS_WRITTEN, **settings
+):
     """Write the zeroed image, tile-compressed by ``compression`` when given,
+    with the card ZQUANTIZ set to ``zquantiz`` unless it is :data:`AS_WRITTEN`,
     and open it."""
     image, areas = _zeroed()
     path = tmp_path / name
@@ -377,6 +396,9 @@ def _open_zeroed(tmp_path: Path, name: str, compression=None, **settings):
         fits.HDUList(
             [fits.PrimaryHDU(), fits.CompImageHDU(image, **compression)]
         ).writeto(path)
+
+        if zquantiz != AS_WRITTEN:
+            _set_zquantiz(path, zquantiz)
 
     return open_image(path, project_root=tmp_path, **settings), image, areas
 
@@ -513,8 +535,15 @@ def test_a_float_image_with_one_non_integer_value_excludes_its_zeros(tmp_path) -
     assert json.loads(json.dumps(zeros.as_dict()))["integer_valued"] is False
 
 
-def test_without_dither_the_zeros_are_kept_as_data_with_a_warning(tmp_path) -> None:
-    opened, image, areas = _open_zeroed(tmp_path, "no_dither.fits", NO_DITHER)
+@pytest.mark.parametrize("zquantiz", ["NO_DITHER", None])
+def test_without_dither_the_zeros_are_kept_as_data_with_a_warning(
+    tmp_path, zquantiz
+) -> None:
+    # With the card ZQUANTIZ = 'NO_DITHER' and without it, as Astropy writes
+    # either: the reader takes both as a quantization without dither.
+    opened, image, areas = _open_zeroed(
+        tmp_path, "no_dither.fits", NO_DITHER, zquantiz=zquantiz
+    )
     written = image == 0.0
     read = opened.pixels == 0.0
 
@@ -525,12 +554,15 @@ def test_without_dither_the_zeros_are_kept_as_data_with_a_warning(tmp_path) -> N
     real = int(np.count_nonzero(read & ~written))
     assert real > 0
     assert np.array_equal(opened.no_data, areas["large"])
-    assert quantization(opened) == "NO_DITHER" == zeros.zquantiz
+    assert quantization(opened) == "NO_DITHER"
+    assert zeros.zquantiz == zquantiz
     assert not zeros.excluded
     assert not np.any(zeros.pixels)
     assert zeros.zeros == 50 + real
     assert zeros.share == pytest.approx((50 + real) / zeros.data_pixels, rel=1e-12)
-    assert "ZQUANTIZ = 'NO_DITHER'" in zeros.warning
+    assert zeros.warning.startswith("The image is quantized without dither (")
+    assert ("ZQUANTIZ = 'NO_DITHER'" in zeros.warning) == (zquantiz is not None)
+    assert ("no ZQUANTIZ" in zeros.warning) == (zquantiz is None)
     assert f"fewer than {NO_DATA_MIN_ZERO_PIXELS} pixels" in zeros.warning
     assert json.loads(json.dumps(zeros.as_dict()))["warning"] == zeros.warning
 
@@ -576,8 +608,7 @@ def test_a_quantized_image_without_zquantiz_is_read_without_dither(tmp_path) -> 
     path = tmp_path / "no_zquantiz.fits"
     shutil.copyfile(tmp_path / "no_dither.fits", path)
 
-    with fits.open(path, mode="update", disable_image_compression=True) as hdul:
-        del hdul[1].header["ZQUANTIZ"]
+    _set_zquantiz(path, None)
 
     with fits.open(path, disable_image_compression=True) as hdul:
         assert "ZQUANTIZ" not in hdul[1].header
@@ -594,14 +625,18 @@ def test_a_quantized_image_without_zquantiz_is_read_without_dither(tmp_path) -> 
     assert "no ZQUANTIZ" in zeros.warning
 
 
+@pytest.mark.parametrize("zquantiz", ["NO_DITHER", None])
 def test_a_floating_point_image_compressed_without_loss_is_not_quantized(
-    tmp_path,
+    tmp_path, zquantiz
 ) -> None:
     lossless = {"compression_type": "GZIP_1", "quantize_level": 0.0}
-    opened, image, areas = _open_zeroed(tmp_path, "lossless.fits", lossless)
+    opened, image, areas = _open_zeroed(
+        tmp_path, "lossless.fits", lossless, zquantiz=zquantiz
+    )
 
-    # Astropy writes ZQUANTIZ = 'NO_DITHER' there too, without the scales of a
-    # quantization, and keeps every value.
+    # Astropy 8.0.1 writes ZQUANTIZ = 'NO_DITHER' there too and 8.0.3 no
+    # card; neither writes the scales of a quantization, and every value is
+    # kept, so the image is not quantized either way.
     with fits.open(tmp_path / "lossless.fits", disable_image_compression=True) as hdul:
         header = hdul[1].header
         columns = [
@@ -610,11 +645,11 @@ def test_a_floating_point_image_compressed_without_loss_is_not_quantized(
 
     zeros = zero_pixels(opened)
 
-    assert header["ZQUANTIZ"] == "NO_DITHER"
+    assert header.get("ZQUANTIZ") == zquantiz
     assert "ZSCALE" not in columns
     assert np.array_equal(opened.pixels, image)
     assert quantization(opened) is None
-    assert zeros.zquantiz == "NO_DITHER"
+    assert zeros.zquantiz == zquantiz
     assert zeros.excluded
     assert np.array_equal(zeros.pixels, areas["core"] | areas["single"])
 
@@ -1166,8 +1201,9 @@ def test_without_dither_the_zeros_of_a_star_stay_data_and_the_stages_warn(
     assert not np.any(made.detection.excluded[zeros])
     assert not np.any(mask.components["zeros"])
     # The warning and the share of the zeros reach the record of the fitting
-    # mask; here the grown segment of the star covers the core.
-    assert "ZQUANTIZ = 'NO_DITHER'" in warning
+    # mask; here the grown segment of the star covers the core. Its source,
+    # the card ZQUANTIZ or its absence, follows the version of Astropy.
+    assert warning.startswith("The image is quantized without dither (")
     assert excluded.warnings == mask.warnings == (warning,)
     assert excluded.record["warnings"] == mask.record["warnings"] == [warning]
     assert excluded.record["zeros"]["share"] == excluded.zero_pixels.share > 0.0
