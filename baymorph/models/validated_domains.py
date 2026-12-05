@@ -254,6 +254,62 @@ def psf_validated_domain(model_name: str, psf_type: str) -> Mapping[str, Bounds]
     return PSF_VALIDATED_DOMAINS.get(psf, {}).get(model_name, {})
 
 
+GAUSSIAN_PSF_TESTED_FWHM: tuple[float, float] = (2.0, 5.0)
+"""FWHM range, in pixels, in which the rendering of a Gaussian PSF is tested.
+
+The FWHM is ``psf.gaussian.fwhm``, that of the Gaussian before the pixel.
+Within the range the rendering agrees with an exact rendering of the
+Gaussian and the pixel within 1e-4 of the peak for Gaussian profiles, and
+within 1.8e-3 for Sérsic profiles of index up to 6 and effective radius of at
+least 1 px. Below it the error grows: on the same Sérsic profiles to 2.3e-3 of
+the peak at 1.5 px and 3.3e-3 at 1 px, where flattened extended discs reach
+2.4e-3 too. Above it the 25 px kernel leaves out a growing part of the
+Gaussian, 1.9e-6 of its flux at 6 px, 5.2e-5 at 7 px and 4.7e-4 at 8 px, and
+the normalized kernel draws the core of a profile about as much too high.
+Configuration validation warns outside the range; it does not refuse."""
+
+
+def gaussian_psf_fwhm_warning(fwhm: float, *, location: str) -> str | None:
+    """Return the warning for a Gaussian PSF outside its tested FWHM range.
+
+    Parameters
+    ----------
+    fwhm : float
+        FWHM of the Gaussian before the pixel, in pixels.
+    location : str
+        Where the FWHM is declared, named in the message.
+
+    Returns
+    -------
+    str or None
+        The message, or None within ``GAUSSIAN_PSF_TESTED_FWHM``, bounds
+        included.
+    """
+    lower, upper = GAUSSIAN_PSF_TESTED_FWHM
+
+    if lower <= fwhm <= upper:
+        return None
+
+    if fwhm < lower:
+        reason = (
+            "Below it the error of the rendering grows: on Sérsic profiles of "
+            "index up to 6, from 1.8e-3 of the peak at 2 px to 2.3e-3 at 1.5 px "
+            "and 3.3e-3 at 1 px."
+        )
+    else:
+        reason = (
+            "Above it the 25 px kernel leaves out part of the Gaussian, 1.9e-6 "
+            "of its flux at 6 px, 5.2e-5 at 7 px and 4.7e-4 at 8 px, and draws "
+            "the core of a profile about as much too high."
+        )
+
+    return (
+        f"{location} is {fwhm:g} px, outside the FWHM range in which the "
+        f"rendering of a Gaussian PSF is tested, {lower:g} to {upper:g} px. "
+        f"{reason} The configuration stays valid."
+    )
+
+
 def minimum_core_scale(
     supports: Mapping[str, tuple[float, float]],
 ) -> tuple[float, dict[str, float]]:

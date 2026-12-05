@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Mapping
 from copy import deepcopy
 from datetime import date, time
@@ -1378,6 +1379,42 @@ def _require_psf_validated_support(
         )
 
 
+def _warn_untested_gaussian_fwhm(psf_config: Any, *, location: str) -> None:
+    """Warn when a Gaussian PSF lies outside its tested FWHM range.
+
+    Parameters
+    ----------
+    psf_config : mapping
+        The ``psf`` section; nothing is checked unless its type is
+        ``gaussian`` and its FWHM a number, which other checks require.
+    location : str
+        Where the FWHM is declared, named in the message.
+
+    Warns
+    -----
+    UserWarning
+        If the FWHM lies outside
+        :data:`baymorph.models.validated_domains.GAUSSIAN_PSF_TESTED_FWHM`.
+    """
+    from baymorph.models.validated_domains import gaussian_psf_fwhm_warning
+
+    if not isinstance(psf_config, Mapping):
+        return
+
+    if str(psf_config.get("type", "")).strip().lower() != "gaussian":
+        return
+
+    fwhm = (psf_config.get("gaussian") or {}).get("fwhm")
+
+    if not isinstance(fwhm, Real) or isinstance(fwhm, bool):
+        return
+
+    message = gaussian_psf_fwhm_warning(float(fwhm), location=location)
+
+    if message is not None:
+        warnings.warn(message, UserWarning, stacklevel=3)
+
+
 def _require_core_scale_domain(
     supports: Mapping[str, tuple[float, float]], *, model_name: str
 ) -> None:
@@ -1644,7 +1681,10 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
     lowest ``c0`` depends on the lowest ``q``. For every model, the bounds
     that depend on ``psf.type`` (``empirical`` by default) hold too: under an
     empirical PSF, the axis ratio of every Sérsic-type component has a lower
-    bound.
+    bound. A Gaussian PSF whose FWHM lies outside the range in which its
+    rendering is tested raises a ``UserWarning``, and the configuration
+    stays valid (see
+    :data:`baymorph.models.validated_domains.GAUSSIAN_PSF_TESTED_FWHM`).
 
     A prior under a name that the model does not read is refused (see
     :func:`validate_prior_names`). A prior under ``q`` or ``theta`` is refused
@@ -1680,6 +1720,8 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
         .strip()
         .lower()
     )
+
+    _warn_untested_gaussian_fwhm(config.get("psf"), location="psf.gaussian.fwhm")
 
     for model_name in fit_config.get("models", []):
         if model_name not in configured_priors:

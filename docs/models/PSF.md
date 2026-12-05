@@ -61,10 +61,19 @@ the pixel centres, which left out the pixel for unresolved light and drew a
 centred point source 7.6 percent too peaked at 2.5 px FWHM.
 
 **Use and limits.** It suits simulations and images whose PSF is known to be
-Gaussian. It is circular and constant across the image, the pixel is a
-perfect square with no charge diffusion between pixels, and a Gaussian much
-wider than 8 px FWHM loses part of its wings to the 25 px kernel. It is not
-a substitute for an empirical PSF of a real image.
+Gaussian. It is circular and constant across the image, and the pixel is a
+perfect square with no charge diffusion between pixels. Its rendering is
+tested from 2 to 5 px FWHM, where it agrees with an exact rendering within
+$1.8 \times 10^{-3}$ of the peak for Sérsic profiles of index up to 6 and an
+effective radius of at least 1 px, and configuration validation warns, without
+refusing, outside that range. Below 2 px the error grows, on the same
+profiles to $2.3 \times 10^{-3}$ of the peak at 1.5 px and
+$3.3 \times 10^{-3}$ at 1 px, where flattened extended discs reach
+$2.4 \times 10^{-3}$ too. Above 5 px the 25 px kernel leaves out a growing
+part of the Gaussian, $1.9 \times 10^{-6}$ of its flux at 6 px,
+$5.2 \times 10^{-5}$ at 7 px and $4.7 \times 10^{-4}$ at 8 px, and the
+normalized kernel draws the core of a profile about as much too high. It is
+not a substitute for an empirical PSF of a real image.
 
 **Python.** `baymorph.GaussianPSF(fwhm)`.
 

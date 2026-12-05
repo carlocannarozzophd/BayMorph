@@ -828,3 +828,37 @@ def test_a_header_fwhm_is_converted_and_stated_in_the_observation_file(
     )
     assert yaml.safe_load(explicit_text)["psf"]["gaussian"]["fwhm"] == 2.5
     assert "#" not in explicit_text
+
+
+def test_a_joint_gaussian_fwhm_outside_the_tested_range_names_its_observation(
+    tmp_path: Path,
+) -> None:
+    """Each observation whose Gaussian PSF is untested gets its own warning."""
+    observation_names = ("wide", "tested")
+    paths = {}
+
+    for name in observation_names:
+        paths[name] = tmp_path / f"{name}.fits"
+        _write_fits(paths[name])
+
+    with pytest.warns(UserWarning, match="rendering of a Gaussian PSF") as caught:
+        make_multi_observation_config(
+            paths,
+            target_positions={name: "center" for name in observation_names},
+            parameters=_sky_parameters(observation_names),
+            output_dir=tmp_path / "configs",
+            outputs_root=tmp_path / "runs",
+            observation_options={
+                "wide": {"psf_type": "gaussian", "gaussian_fwhm_pixels": 8.0},
+                "tested": {"psf_type": "gaussian", "gaussian_fwhm_pixels": 3.0},
+            },
+        )
+
+    messages = [
+        str(warning.message)
+        for warning in caught
+        if "rendering of a Gaussian PSF" in str(warning.message)
+    ]
+
+    assert messages
+    assert all("of observation 'wide' is 8 px" in message for message in messages)

@@ -25,6 +25,7 @@ from baymorph.pipeline.config import (
     DEFAULT_CONFIG,
     _refuse_unknown_likelihood_entries,
     _require_psf_validated_support,
+    _warn_untested_gaussian_fwhm,
     load_config,
     resolve_config,
     validate_sampler_config,
@@ -521,6 +522,13 @@ def validate_multi_observation_psf_domains(
     ValueError
         If a prior leaves such a bound. The message names the prior, the
         observation, the bound and the PSF type.
+
+    Warns
+    -----
+    UserWarning
+        For each observation whose Gaussian PSF lies outside the FWHM range
+        in which its rendering is tested
+        (:data:`baymorph.models.validated_domains.GAUSSIAN_PSF_TESTED_FWHM`).
     """
     psf_types = {
         observation: str(
@@ -533,6 +541,12 @@ def validate_multi_observation_psf_domains(
         for observation, observation_config in observation_configs.items()
     }
     prefix = "fit.multi_observation.parameters"
+
+    for observation, observation_config in observation_configs.items():
+        _warn_untested_gaussian_fwhm(
+            observation_config.get("psf"),
+            location=f"psf.gaussian.fwhm of observation {observation!r}",
+        )
 
     for specification in layout.specifications:
         name = specification.name
