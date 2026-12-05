@@ -35,9 +35,9 @@ refused.
 
 The estimate is found by :func:`maximum_likelihood_estimate`, started at the
 posterior median of the fit. An estimate on a bound of its prior, or within
-``PRIOR_BOUND_TOLERANCE`` of it in the unit cube of the prior, has no
-sandwich: the expansion about it does not describe a value that cannot cross
-the bound.
+``PRIOR_BOUND_TOLERANCE`` of it on the support of the prior, linear or, for a
+log-uniform prior, logarithmic, has no sandwich: the expansion about it does
+not describe a value that cannot cross the bound.
 """
 
 from __future__ import annotations
@@ -51,7 +51,6 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import least_squares, minimize
 from scipy.sparse import csr_matrix
-from scipy.stats import beta as beta_distribution
 
 from baymorph.core.correlated_noise import (
     CORRELATION_MAX_LAG,
@@ -95,8 +94,9 @@ JACOBIAN_RELATIVE_STEP = 1.0e-5
 times its absolute value, and by at least this."""
 
 PRIOR_BOUND_TOLERANCE = 1.0e-3
-"""An estimate whose unit-cube coordinate lies within this of 0 or 1 is on a
-bound of its prior and has no sandwich."""
+"""An estimate whose position on the support of its prior, linear or, for a
+log-uniform prior, logarithmic, lies within this of 0 or 1 is on a bound of
+its prior and has no sandwich."""
 
 ML_GRADIENT_STEP = 1.0e-2
 """Step of the central differences of the log-likelihood, in units of the
@@ -519,28 +519,24 @@ def _sampled_parameters(problem: ImageInferenceProblem) -> list[Parameter]:
 
 
 def _unit_position(parameter: Parameter, value: float) -> float | None:
-    """Return the unit-cube coordinate of a value, or None without a bound."""
+    """Return the position of a value on the support of its prior.
+
+    The position is 0 at the lower bound and 1 at the upper one: linear for a
+    uniform or a beta prior, logarithmic for a log-uniform one. A beta prior
+    takes the linear position, not its cumulative distribution, so that the
+    zone counted as a bound does not widen as the prior grows more peaked.
+    Returns None for a prior without bounds.
+    """
     prior = parameter.prior
 
-    if isinstance(prior, UniformPrior):
-        return (value - prior.lower) / (prior.upper - prior.lower)
+    if isinstance(prior, (UniformPrior, BetaPrior)):
+        return float((value - prior.lower) / (prior.upper - prior.lower))
 
     if isinstance(prior, LogUniformPrior):
         if value <= 0.0:
             return -np.inf
 
         return float(np.log(value / prior.lower) / np.log(prior.upper / prior.lower))
-
-    if isinstance(prior, BetaPrior):
-        scaled = (value - prior.lower) / (prior.upper - prior.lower)
-
-        return float(
-            beta_distribution.cdf(
-                np.clip(scaled, 0.0, 1.0),
-                prior.alpha,
-                prior.beta,
-            )
-        )
 
     return None
 
@@ -563,11 +559,10 @@ def prior_bound_contacts(
 ) -> dict[str, dict[str, Any]]:
     """Return the parameters of an estimate on or near a bound of their prior.
 
-    A parameter is on a bound when its unit-cube coordinate, the position of
-    its value in the measure of its prior (linear for a uniform prior,
-    logarithmic for a log-uniform one, the cumulative distribution for a beta
-    prior), lies within ``tolerance`` of 0 or 1. A normal prior has no bound,
-    and a periodic parameter has none either.
+    A parameter is on a bound when the position of its value on the support
+    of its prior, linear for a uniform or a beta prior and logarithmic for a
+    log-uniform one, lies within ``tolerance`` of 0 or 1. A normal prior has
+    no bound, and a periodic parameter has none either.
 
     Returns
     -------

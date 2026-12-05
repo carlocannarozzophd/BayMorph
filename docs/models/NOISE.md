@@ -207,9 +207,10 @@ of $V$; without the field it is the width that the likelihood gives alone.
 - The widths hold only for a fit whose sky correlation was estimated by
   `field_separated`: one estimated by `autocovariance` keeps the variance of
   the field in the noise of the likelihood, and is refused.
-- An estimate on a bound of its prior, or within $10^{-3}$ of it in the unit
-  cube of the prior, gets no width: an expansion about it cannot describe a
-  value that does not cross the bound.
+- An estimate on a bound of its prior, or closer to it than $10^{-3}$ of the
+  width of the support, gets no width: an expansion about it cannot describe
+  a value that does not cross the bound. The distance is measured linearly
+  for a uniform or a beta prior and logarithmically for a log-uniform one.
 - The field is taken as stationary, Gaussian and exponential, and the
   uncertainty of $v$ and $\ell$ is not propagated. The expansion is linear
   about the estimate and holds the preparation fixed, so a bias that the

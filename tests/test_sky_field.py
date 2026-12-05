@@ -461,7 +461,49 @@ def test_prior_bound_contacts_follow_the_measure_of_each_prior():
 
     contacts = prior_bound_contacts(problem, values)
 
-    # log(100.5 / 100) / log(1000) = 7.2e-4; the beta CDF at 0.005 / 5.5 is 2.5e-6.
+    # log(100.5 / 100) / log(1000) = 7.2e-4; for the beta prior the linear
+    # position 0.005 / 5.5 = 9.1e-4.
     assert contacts["flux"]["side"] == "lower"
     assert contacts["n"]["side"] == "lower"
     assert set(contacts) == {"flux", "n"}
+
+
+def test_a_beta_prior_is_bounded_by_the_linear_position_on_its_support():
+    shape = (21, 21)
+    factory = ObservedModelFactory("single_sersic", psf=_psf())
+    priors = {
+        "flux": LogUniformPrior(100.0, 1.0e5),
+        "re": UniformPrior(0.5, 12.0),
+        "n": UniformPrior(0.5, 6.0),
+        "q": BetaPrior(2.0, 2.0, 0.25, 1.0),
+        "theta": UniformPrior(-np.pi / 2, np.pi / 2),
+        "x0": UniformPrior(6.0, 14.0),
+        "y0": UniformPrior(6.0, 14.0),
+        "background_level": UniformPrior(-5.0, 5.0),
+    }
+    parameters = ParameterSet(
+        [
+            Parameter(
+                name,
+                prior=priors[name],
+                period=np.pi if name == "theta" else None,
+            )
+            for name in factory.parameter_names
+        ]
+    )
+    problem, _, _ = _problem(shape=shape)
+    problem.parameters = parameters
+    values = np.array([1000.0, 6.0, 2.0, 0.99, 0.0, 10.0, 10.0, 0.0])
+
+    # q = 0.99 lies at 0.74 / 0.75 = 0.9867 of the support, 1.3e-2 from the
+    # bound, although 1 minus the CDF of Beta(2, 2) there is 5.3e-4.
+    assert prior_bound_contacts(problem, values) == {}
+
+    values[3] = 0.9995
+
+    # 0.7495 / 0.75 = 0.99933, within 1e-3 of the upper bound.
+    contacts = prior_bound_contacts(problem, values)
+
+    assert set(contacts) == {"q"}
+    assert contacts["q"]["side"] == "upper"
+    assert contacts["q"]["unit_position"] == pytest.approx(0.7495 / 0.75)
