@@ -28,7 +28,12 @@ class ImageInferenceProblem(InferenceProblem):
     likelihood : ImageLikelihood
         Likelihood of the image.
     psf : optional
-        PSF applied to the model, when the likelihood does not apply it.
+        PSF applied to the rendered model, when the likelihood does not apply
+        it: its kernel is convolved with the image the model renders. A PSF
+        that includes the pixel response, such as ``GaussianPSF`` or
+        ``EmpiricalPSF``, is refused, because the model has already integrated
+        that image over the pixels; bind it to the model instead, with
+        ``ConvolvedModel`` or the model factory.
     extension_domain : callable, optional
         ``f(samples, weights)`` returning a mapping with a bool ``inside``:
         the domain in which the fast backend may draw flagged first draws
@@ -65,6 +70,15 @@ class ImageInferenceProblem(InferenceProblem):
         if parameters.ndim < 1:
             raise ValueError(
                 "ParameterSet must contain at least one parameter."
+            )
+
+        if psf is not None and getattr(psf, "includes_pixel_response", False):
+            raise ValueError(
+                "This PSF already includes the response of the pixel, while "
+                "the model renders an image already integrated over the "
+                "pixels, so convolving that image would apply the pixel twice. "
+                "Bind the PSF to the model instead, with ConvolvedModel or the "
+                "model factory."
             )
 
         if len(set(parameters.names)) != parameters.ndim:

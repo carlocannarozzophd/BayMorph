@@ -607,7 +607,8 @@ def test_one_proposal_holds_several_models_with_their_priors(
     advisor = ObservationAdvisor(fits_path, target_position=(40.0, 40.0))
     output_path = tmp_path / "configs" / "coadd.yaml"
     models = ["single_sersic", "double_sersic", "bulge_disk"]
-    q_disk = {"type": "uniform", "lower": 0.2, "upper": 1.0}
+    # The narrowest axis ratio the rendering allows under a Gaussian PSF.
+    q_disk = {"type": "uniform", "lower": 0.25, "upper": 1.0}
 
     proposal = advisor.propose_config(
         output_path=output_path,

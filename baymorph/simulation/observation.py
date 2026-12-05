@@ -10,10 +10,7 @@ from baymorph.simulation.noise import (
     add_gaussian_noise,
     add_poisson_noise,
 )
-from baymorph.simulation.psf import (
-    GaussianPSF,
-    convolve_with_psf,
-)
+from baymorph.simulation.psf import GaussianPSF
 from baymorph.simulation.sersic import SyntheticSersic
 
 
@@ -143,8 +140,9 @@ def make_observation(
     sky : float, default=0.0
         Constant sky background level.
     psf_fwhm : float, optional
-        Gaussian PSF full width at half maximum, in pixels. If None, no PSF
-        convolution is performed.
+        Full width at half maximum, in pixels, of a Gaussian PSF before the
+        pixel (see :class:`GaussianPSF`). The galaxy is rendered through it as
+        a fit renders a model. If None, no PSF convolution is performed.
     poisson_noise : bool, default=True
         If True, apply Poisson noise.
     read_noise_sigma : float, optional
@@ -165,13 +163,18 @@ def make_observation(
     psf_kernel = None
 
     if psf_fwhm is not None:
+        # Imported here: the observation package imports this one.
+        from baymorph.observation.convolved import ConvolvedModel
+
         psf = GaussianPSF(psf_fwhm)
         psf_kernel = psf.kernel()
 
-        convolved_image = convolve_with_psf(
-            intrinsic_image,
+        # The same rendering as a fit with this PSF: the Gaussian integrated
+        # over the pixels, on a domain extended by the half side of the kernel.
+        convolved_image = ConvolvedModel(
+            galaxy,
             psf,
-        )
+        ).render(shape)
     else:
         convolved_image = intrinsic_image.copy()
 

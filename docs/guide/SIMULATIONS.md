@@ -19,7 +19,7 @@ observation = make_observation(
     galaxy,
     shape=(201, 201),                # (ny, nx)
     sky=20.0,                        # constant sky level
-    psf_fwhm=2.0,                    # Gaussian PSF, pixels
+    psf_fwhm=2.0,                    # Gaussian PSF before the pixel, pixels
     poisson_noise=False,
     read_noise_sigma=2.0,
     seed=42,
@@ -28,8 +28,9 @@ observation = make_observation(
 observation.to_fits("data/simulated.fits")
 ```
 
-`make_observation` renders the galaxy with the same Sérsic model BayMorph
-fits, convolves it with a Gaussian PSF, adds the sky and the noise, and
+`make_observation` renders the galaxy through a Gaussian PSF exactly as a
+fit renders a model, the Gaussian integrated over the pixels on a domain
+extended by the half side of its kernel, adds the sky and the noise, and
 returns every stage: `observation.intrinsic_image`,
 `observation.convolved_image`, `observation.image`, the final noisy image,
 and `observation.truth`, the true parameters. `flux` is the total flux of

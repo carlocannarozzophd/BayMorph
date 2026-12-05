@@ -63,8 +63,7 @@ component is validated; configuration validation enforces it too.
 Under an empirical PSF, the default, `q_bulge` and `q_disk` must be at least
 0.25, measured at 18 position angles about the rows, columns and diagonals of
 the pixels: outside the window of the effective-PSF rendering the profile of a
-thinner component is sampled at pixel centres and aliases. Under a Gaussian
-PSF the pixels are integrated adaptively and there is no such bound.
+thinner component is sampled at pixel centres and aliases. The same bound holds under a Gaussian PSF, rendered through its exact effective PSF.
 
 ![A plot of three rings of the same flux and different widths against radius, and the image of an inclined ring](figures/gaussian_ring_profiles-light.png#gh-light-mode-only)
 ![A plot of three rings of the same flux and different widths against radius, and the image of an inclined ring](figures/gaussian_ring_profiles-dark.png#gh-dark-mode-only)

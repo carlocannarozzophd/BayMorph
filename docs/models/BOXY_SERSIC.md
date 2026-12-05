@@ -54,9 +54,9 @@ effective-PSF rendering, and when they run along the rows of pixels the flux
 changes with the sub-pixel position of the centre by more than 0.1 percent;
 measured at 18 position angles about the rows, columns and diagonals of the
 pixels for `q` of 0.2, 0.3, 0.4 and 0.7, between two of which the bound of the
-lower one holds. The bound holds under any PSF, although that aliasing was
-measured with an empirical PSF: under a Gaussian PSF the pixels are integrated
-adaptively. The default priors, `q` from 0.4 and `c0` from −0.5, meet it. The
+lower one holds. The bound holds under any PSF; that aliasing was measured
+with an empirical PSF, whose rendering a Gaussian PSF shares. The default
+priors, `q` from 0.4 and `c0` from −0.5, meet it. The
 observation advisor raises the lower bound it proposes for `c0` when needed to
 meet this bound over the prior of `q`, and says so; a declared `c0` is never
 changed. The
@@ -68,8 +68,7 @@ posterior of `c0` lies well inside it.
 Under an empirical PSF, the default, the prior of `q` must stay at least 0.25,
 measured at 18 position angles about the rows, columns and diagonals of the
 pixels: outside the window of the effective-PSF rendering the profile of a
-thinner component is sampled at pixel centres and aliases. Under a Gaussian
-PSF the pixels are integrated adaptively and there is no such bound.
+thinner component is sampled at pixel centres and aliases. The same bound holds under a Gaussian PSF, rendered through its exact effective PSF.
 
 ![Three images of one Sérsic profile with discy, elliptical and boxy isophotes, with three isophotes drawn on each, and the outer isophote of each drawn together](figures/boxy_sersic_isophotes-light.png#gh-light-mode-only)
 ![Three images of one Sérsic profile with discy, elliptical and boxy isophotes, with three isophotes drawn on each, and the outer isophote of each drawn together](figures/boxy_sersic_isophotes-dark.png#gh-dark-mode-only)

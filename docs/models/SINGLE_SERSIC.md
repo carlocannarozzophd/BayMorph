@@ -40,8 +40,7 @@ not sampler settings.
 Under an empirical PSF, the default, the prior of `q` must stay at least 0.25,
 measured at 18 position angles about the rows, columns and diagonals of the
 pixels: outside the window of the effective-PSF rendering the profile of a
-thinner component is sampled at pixel centres and aliases. Under a Gaussian
-PSF the pixels are integrated adaptively and there is no such bound.
+thinner component is sampled at pixel centres and aliases. The same bound holds under a Gaussian PSF, rendered through its exact effective PSF.
 
 ![Grid of sixteen convolved Sérsic images: each row varies one parameter, the index n, the radius Re, the axis ratio q and the position angle theta](figures/single_sersic_parameters-light.png#gh-light-mode-only)
 ![Grid of sixteen convolved Sérsic images: each row varies one parameter, the index n, the radius Re, the axis ratio q and the position angle theta](figures/single_sersic_parameters-dark.png#gh-dark-mode-only)

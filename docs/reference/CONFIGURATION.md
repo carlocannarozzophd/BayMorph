@@ -282,7 +282,8 @@ A declared prior replaces the default prior of its parameter entirely, under
 `fit.priors.<model>` and under `fit.background.priors`: no key of the default
 is kept. `q: {type: beta, alpha: 2, beta: 2}` is a beta prior on 0–1, not on
 the bounds of the default prior of `q`; under an empirical PSF, the default,
-it is refused, since `q` must be at least 0.25 there (see below), and
+or a Gaussian PSF it is refused, since `q` must be at least 0.25 there (see
+below), and
 `q: {type: beta, alpha: 2, beta: 2, lower: 0.25, upper: 1}` keeps that bound.
 A prior of `x0` or `y0` is about the target only when it declares
 `relative_to`. The parameters without a declared
@@ -339,8 +340,9 @@ lowest `q` of its prior, so the corner of the prior box at both lowest values
 is checked: more discy isophotes have corners along the rows of pixels whose
 flux changes with the sub-pixel position of the centre.
 
-Under an empirical PSF, `psf.type: empirical`, the default, the axis ratio of
-every Sérsic-type component must be at least 0.25, in every model, the four
+Under an empirical PSF, `psf.type: empirical`, the default, and under a
+Gaussian PSF, `psf.type: gaussian`, the axis ratio of every Sérsic-type
+component must be at least 0.25, in every model, the four
 original ones included: `q` of `single_sersic`, `sersic_point_source`,
 `boxy_sersic` and `core_sersic`, and `q_bulge` and `q_disk` of the models with
 a bulge and a disc, where `q_disk` of `bulge_disk_spiral` keeps its own bound
@@ -348,13 +350,14 @@ of 0.4. Outside the window of the effective-PSF rendering the profile is
 sampled at pixel centres, and a thinner component aliases on the pixel grid;
 the bound was measured at 18 position angles about the rows, columns and
 diagonals of the pixels, for indices of 1 and 4 and effective radii from 5 to
-60 px. Under `psf.type: gaussian` the pixels are integrated adaptively and
-there is no such bound. A joint fit applies it to the shared and independent
-priors of an axis ratio: a shared prior keeps it when any image has an
-empirical PSF, and an independent prior keeps it for each such image. A
-hierarchical or wavelength-coupled axis ratio takes in every image a value
-with the support of its prior, so that prior keeps the bound when any image
-has an empirical PSF, as a shared prior does. A joint configuration that
+60 px. A Gaussian PSF is rendered the same way, through its exact effective
+PSF, and keeps the same bound. A joint fit applies it to the shared and
+independent priors of an axis ratio: a shared prior keeps it when any image
+has an empirical or a Gaussian PSF, and an independent prior keeps it for
+each such image. A hierarchical or wavelength-coupled axis ratio takes in
+every image a value with the support of its prior, so that prior keeps the
+bound when any image has such a PSF, as a shared prior does. A joint
+configuration that
 breaks the bound is refused when it is read, by every stage of the runner
 before any image is prepared, and `make_multi_observation_config` refuses it
 before writing any file. Within the domain, the rendering of a bright bar, or

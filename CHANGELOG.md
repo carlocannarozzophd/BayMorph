@@ -85,6 +85,28 @@ and the project follows Semantic Versioning in spirit.
   so pocoMC could not fit those priors at all. The prior is given to pocoMC
   as the log-uniform distribution of SciPy on the same bounds, whose quantile
   function is the transform of the prior.
+* A Gaussian PSF now includes the response of the pixel. Its kernel was the
+  Gaussian sampled at the pixel centres, convolved with the profile
+  integrated over the pixels, which left the pixel out for light that a
+  pixel does not resolve: a point source, a cusp, a component thinner than a
+  pixel. At 2.5 px FWHM a centred point source came out 7.6 % too peaked, and
+  the peak of a Sérsic profile of index 4 was 4.1 % too high at an effective
+  radius of 1 px and 1.6 % at 8 px; at 1.5 px FWHM the point source was 21.6 %
+  too peaked. Every kernel of `GaussianPSF` is now the Gaussian integrated
+  over the pixel, exact at any sub-pixel position, and a model follows the
+  effective-PSF rendering of empirical PSFs; a point source is the effective
+  PSF at its exact position. A simulated observation (`make_observation`) is
+  drawn the same way, on a domain extended by the half side of the kernel,
+  so a fit renders exactly the model that simulated the image. `fwhm` keeps
+  its meaning, the FWHM of the Gaussian before the pixel, so a star in the
+  image is broader by the pixel, 3.8 % in FWHM at 2.5 px. A fit with a
+  Gaussian PSF to a real image or to an image made by another program gives
+  other values than before, and its evidence and checkpoints are not
+  comparable with those of earlier versions. This version fits exactly the
+  model with which it simulates an image; images simulated by earlier
+  versions keep the old rendering. The noise-equivalent area of a Gaussian
+  PSF in the observation advisor now includes the pixel too: 7.5 % larger
+  at 2.5 px FWHM, 12 % at 2 px and 26 % at 1.5 px.
 
 ### Upgrading from 0.7.1
 
@@ -93,6 +115,19 @@ and the project follows Semantic Versioning in spirit.
   place of `effective_sample_size_below_400`. A fast fit that draws again
   spends about five times the likelihood evaluations of its first draws on
   its draws.
+* Under a Gaussian PSF, as under an empirical one, the axis ratio of every
+  Sérsic-type component must now be at least 0.25: a configuration whose
+  prior of `q` reaches below it is refused. A FWHM measured on the stars of
+  an image, or read from a seeing keyword, includes the pixel: declare
+  `sqrt(fwhm**2 - 0.462)` px as `psf.gaussian.fwhm`. `ImageInferenceProblem`
+  refuses a `psf` that includes the pixel response, a `GaussianPSF` or an
+  `EmpiricalPSF`, which it would apply to an image the model has already
+  integrated over the pixels: bind the PSF to the model with
+  `ConvolvedModel` or the model factory. For the same reason,
+  `convolve_with_psf(model.render(shape), GaussianPSF(fwhm))` now applies the
+  pixel twice: draw a model through a Gaussian PSF with `ConvolvedModel` or
+  `make_observation`. A checkpoint of a fit with a Gaussian PSF made by an
+  earlier version is not resumed.
 
 ---
 

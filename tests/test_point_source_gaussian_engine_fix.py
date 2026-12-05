@@ -1,9 +1,10 @@
-"""A point source under a Gaussian PSF is the shifted Gaussian at pixel centres."""
+"""A point source under a Gaussian PSF is the Gaussian integrated over the pixels."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.special import erf
 
 from baymorph.observation.effects import render_shifted_psf
 from baymorph.simulation.psf import GaussianPSF
@@ -12,11 +13,12 @@ KERNEL_SIZE = 25
 SHAPE = (41, 41)
 
 
-def _point_sampled(x0: float, y0: float, sigma: float) -> np.ndarray:
-    """Independent reference: the Gaussian at the centre of every pixel.
+def _pixel_integrated(x0: float, y0: float, sigma: float) -> np.ndarray:
+    """Independent reference: the Gaussian integrated over every pixel.
 
     The kernel covers the 25 x 25 pixels around the pixel nearest the centre
-    and holds unit flux; the centre of image pixel ``[j, i]`` is ``(i, j)``.
+    and holds unit flux; image pixel ``[j, i]`` spans ``i +- 1/2`` and
+    ``j +- 1/2``.
     """
     reference = np.zeros(SHAPE)
     half = KERNEL_SIZE // 2
@@ -24,17 +26,19 @@ def _point_sampled(x0: float, y0: float, sigma: float) -> np.ndarray:
     anchor_y = int(np.floor(y0 + 0.5))
     columns = np.arange(anchor_x - half, anchor_x + half + 1)
     rows = np.arange(anchor_y - half, anchor_y + half + 1)
+    scale = sigma * np.sqrt(2.0)
 
-    block = np.exp(
-        -((columns[None, :] - x0) ** 2 + (rows[:, None] - y0) ** 2) / (2.0 * sigma**2)
-    )
+    def integral(offsets: np.ndarray) -> np.ndarray:
+        return 0.5 * (erf((offsets + 0.5) / scale) - erf((offsets - 0.5) / scale))
+
+    block = np.outer(integral(rows - y0), integral(columns - x0))
     reference[np.ix_(rows, columns)] = block / block.sum()
 
     return reference
 
 
 @pytest.mark.parametrize("fwhm", [1.6, 1.7, 2.35, 3.0])
-def test_a_point_source_under_a_gaussian_psf_is_the_shifted_gaussian(
+def test_a_point_source_under_a_gaussian_psf_is_the_pixel_integrated_gaussian(
     fwhm: float,
 ) -> None:
     """At every sub-pixel phase the image matches the closed form to 1e-12."""
@@ -53,7 +57,7 @@ def test_a_point_source_under_a_gaussian_psf_is_the_shifted_gaussian(
                 shape=SHAPE,
                 kernel_size=KERNEL_SIZE,
             )
-            reference = _point_sampled(x0, y0, psf.sigma)
+            reference = _pixel_integrated(x0, y0, psf.sigma)
 
             assert np.max(np.abs(image - reference)) <= 1.0e-12 * reference.max()
 

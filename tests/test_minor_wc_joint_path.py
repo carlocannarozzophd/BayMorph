@@ -59,7 +59,7 @@ def _inputs(tmp_path: Path, names: tuple[str, str]) -> dict:
             "flux": independent(1.0, 1.0e6),
             "re_arcsec": independent(0.05, 30.0),
             "n": shared(0.1, 8.0),
-            "q": shared(0.1, 1.0),
+            "q": shared(0.25, 1.0),
             "position_angle": shared(-np.pi / 2.0, np.pi / 2.0),
             "ra": shared(149.99, 150.01),
             "dec": shared(1.99, 2.01),

@@ -25,11 +25,11 @@ prior (``BOXY_MINIMUM_C0``), which configuration validation checks on the
 corner of the prior box.
 
 The bounds that depend on the PSF (``PSF_VALIDATED_DOMAINS``) hold for every
-model, the four original ones included: under an empirical PSF, the axis
-ratio of every Sérsic-type component is at least
-``EMPIRICAL_PSF_MINIMUM_AXIS_RATIO``. Configuration validation enforces them
-for the fit of one observation, and for the shared and independent priors of
-a joint fit.
+model, the four original ones included: under an empirical or a Gaussian PSF,
+both rendered by the effective-PSF rendering, the axis ratio of every
+Sérsic-type component is at least ``EMPIRICAL_PSF_MINIMUM_AXIS_RATIO``.
+Configuration validation enforces them for the fit of one observation, and
+for the shared and independent priors of a joint fit.
 
 The fast mode draws a fit again with more draws when its first draws are
 flagged. It does so only inside the domain in which this was developed and
@@ -129,7 +129,7 @@ corners of the box. The core scale is not proven monotonic in ``n`` and
 
 
 EMPIRICAL_PSF_MINIMUM_AXIS_RATIO = 0.25
-"""Smallest axis ratio of a Sérsic-type component under an empirical PSF.
+"""Smallest axis ratio of a Sérsic-type component under an effective PSF.
 
 Outside the window of the effective-PSF rendering the profile is sampled at
 pixel centres, before the convolution. A component narrower than about a
@@ -143,8 +143,12 @@ compact core; at 0.2 these fail for n = 1, re = 5 px and for n = 4, re = 20
 and 60 px. A compact core keeps a larger error at its centre when
 flattened, the core error of the Sérsic rendering at high signal-to-noise:
 for n = 4, re = 5 px the largest pixel error grows from 4.5e-5 of the peak
-for round isophotes to 7.2e-5 at q = 0.4 and 1.3e-4 at q = 0.25. An
-analytic PSF integrates the pixels adaptively and has no such limit."""
+for round isophotes to 7.2e-5 at q = 0.4 and 1.3e-4 at q = 0.25. A Gaussian
+PSF is rendered the same way, through its exact effective PSF, and the flux
+criterion gives the same bound: at a position angle of 0 the flux changes
+with the sub-pixel position by 3.1e-6 at an axis ratio of 0.25 and by 3.5e-5
+at 0.2 for n = 1, re = 5 px, at a FWHM of 1.5, 2.5 and 4 px alike, and by
+1.4e-6 and 1.3e-5 for n = 4, re = 20 px, at 2.5 px."""
 
 BOXY_MINIMUM_C0: tuple[tuple[float, float], ...] = (
     (0.7, -0.8),
@@ -161,8 +165,9 @@ rendering, and their flux then changes with the sub-pixel position of the
 centre by more than 1e-3. Measured at 18 position angles for q of 0.2, 0.3,
 0.4 and 0.7, with n of 1 and 4 and re of 5 and 20 px; between two measured
 axis ratios the bound of the lower one holds. The last row, measured at
-q = 0.2, is also applied below it, where nothing was measured and only an
-analytic PSF reaches. The table holds under any PSF."""
+q = 0.2, is also applied below it, where nothing was measured and only the
+Python API reaches, since a configuration bounds the axis ratio by 0.25
+under either PSF type. The table holds under any PSF."""
 
 
 def boxy_minimum_c0(lowest_axis_ratio: float) -> float:
@@ -203,12 +208,13 @@ profiles, on ellipses or generalized ellipses, the core-Sérsic profile and
 the exponential discs, the broken one included."""
 
 PSF_VALIDATED_DOMAINS: dict[str, dict[str, dict[str, Bounds]]] = {
-    "empirical": {
+    psf_type: {
         model_name: {
             name: (EMPIRICAL_PSF_MINIMUM_AXIS_RATIO, None) for name in names
         }
         for model_name, names in SERSIC_AXIS_RATIOS.items()
-    },
+    }
+    for psf_type in ("empirical", "gaussian")
 }
 """Validated bounds that depend on the PSF, by ``psf.type`` and model.
 

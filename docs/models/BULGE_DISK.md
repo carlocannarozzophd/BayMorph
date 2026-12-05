@@ -44,9 +44,9 @@ flux and the bulge-to-total ratio (`total_flux` and `bulge_to_total`).
 Under an empirical PSF, the default, the priors of `q_bulge` and `q_disk` must
 stay at least 0.25, measured at 18 position angles about the rows, columns and
 diagonals of the pixels: outside the window of the effective-PSF rendering the
-profile of a thinner component is sampled at pixel centres and aliases. Under
-a Gaussian PSF the pixels are integrated adaptively and there is no such
-bound.
+profile of a thinner component is sampled at pixel centres and aliases. The
+same bound holds under a Gaussian PSF, rendered through its exact effective
+PSF.
 
 ## What it represents
 

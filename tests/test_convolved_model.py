@@ -15,6 +15,29 @@ from baymorph.observation import PSFEffect
 from baymorph.simulation import convolve_with_psf
 
 
+class _OpticalPSF:
+    """A PSF whose kernel does not include the pixel response.
+
+    Its kernel is the Gaussian sampled at integer offsets, which only a PSF
+    object given through the Python API can be since the Gaussian PSF of
+    BayMorph includes the pixel.
+    """
+
+    includes_pixel_response = False
+
+    def __init__(self, fwhm: float, size: int = 15) -> None:
+        sigma = fwhm / 2.354820045
+        offsets = np.arange(size) - size // 2
+        radius2 = offsets[:, None] ** 2 + offsets[None, :] ** 2
+        kernel = np.exp(-0.5 * radius2 / sigma**2)
+        self._kernel = kernel / kernel.sum()
+
+    def kernel(self, size: int | None = None) -> np.ndarray:
+        del size
+
+        return self._kernel
+
+
 def make_model(
     *,
     flux: float = 1000.0,
@@ -114,7 +137,7 @@ def test_convolved_model_matches_large_domain_reference() -> None:
         y0=14.7,
     )
 
-    psf = GaussianPSF(fwhm=2.5)
+    psf = _OpticalPSF(fwhm=2.5)
     convolved = ConvolvedModel(
         model,
         psf,
@@ -220,41 +243,46 @@ def test_convolved_model_rejects_empirical_psf_without_subpixel_kernels() -> Non
         convolved.render(shape=(31, 31))
 
 
-def test_convolved_model_gaussian_psf_still_pixel_integrates() -> None:
-    """A Gaussian PSF must keep the historical pixel-integration behavior."""
+def test_convolved_model_renders_a_gaussian_psf_through_its_effective_psf() -> None:
+    """A Gaussian PSF renders as an empirical PSF of the same effective PSF."""
     model = make_model()
     psf = GaussianPSF(fwhm=2.5)
-
-    convolved = ConvolvedModel(
-        model,
-        psf,
-        kernel_size=15,
+    effective = EmpiricalPSF(
+        kernel_array=psf.kernel(15),
+        subpixel_kernels=psf.subpixel_kernels(15),
     )
 
-    actual = convolved.render(
-        shape=(31, 31),
+    actual = ConvolvedModel(model, psf, kernel_size=15).render(shape=(31, 31))
+    expected = ConvolvedModel(model, effective, kernel_size=15).render(
+        shape=(31, 31)
     )
+
+    np.testing.assert_allclose(
+        actual,
+        expected,
+        rtol=0.0,
+        atol=1e-15 * float(expected.max()),
+    )
+
+
+def test_a_psf_without_the_pixel_response_still_pixel_integrates() -> None:
+    """The profile integrated over the pixels is convolved with such a kernel."""
+    model = make_model()
+    psf = _OpticalPSF(fwhm=2.5)
+
+    actual = ConvolvedModel(model, psf, kernel_size=15).render(shape=(31, 31))
 
     pad = 7
     extended = model.render(
         shape=(31 + 2 * pad, 31 + 2 * pad),
         origin=(-pad, -pad),
     )
-    expected = convolve_with_psf(
-        extended,
-        psf,
-        kernel_size=15,
-    )[
+    expected = convolve_with_psf(extended, psf, kernel_size=15)[
         pad : pad + 31,
         pad : pad + 31,
     ]
 
-    np.testing.assert_allclose(
-        actual,
-        expected,
-        rtol=0.0,
-        atol=0.0,
-    )
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=0.0)
 
 
 def test_convolved_model_rejects_composites_without_subpixel_kernels() -> None:

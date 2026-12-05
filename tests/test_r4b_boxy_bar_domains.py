@@ -107,8 +107,8 @@ def test_the_lowest_c0_depends_on_the_lowest_axis_ratio(
 
 
 def test_below_the_measured_axis_ratios_c0_starts_at_zero():
-    """Only a Gaussian PSF reaches q below 0.25; c0 then starts at 0."""
-    thin = {"q": _uniform(0.1, 1.0)}
+    """From the bound of 0.25 up to 0.3, below the measured rows, c0 starts at 0."""
+    thin = {"q": _uniform(0.25, 1.0)}
 
     validate_fit_priors(
         _config("boxy_sersic", GAUSSIAN_PSF, c0=_uniform(0.0, 1.0), **thin)

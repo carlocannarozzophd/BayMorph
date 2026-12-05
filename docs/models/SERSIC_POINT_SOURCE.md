@@ -41,8 +41,7 @@ point source (`total_flux` and `point_source_fraction`).
 Under an empirical PSF, the default, the prior of `q` must stay at least 0.25,
 measured at 18 position angles about the rows, columns and diagonals of the
 pixels: outside the window of the effective-PSF rendering the profile of a
-thinner component is sampled at pixel centres and aliases. Under a Gaussian
-PSF the pixels are integrated adaptively and there is no such bound.
+thinner component is sampled at pixel centres and aliases. The same bound holds under a Gaussian PSF, rendered through its exact effective PSF.
 
 ## What it represents
 
@@ -68,8 +67,8 @@ bulge, as an omitted bar does ([Gadotti 2008][gadotti2008]).
 
 - **Rendering.** The point source is placed by interpolating between the
   sub-pixel kernels of an empirical PSF or, under a Gaussian PSF, as the
-  Gaussian centred at its position and evaluated at the pixel centres, the
-  convention of the kernel that convolves the Sérsic component (see
+  Gaussian centred at its position and integrated over each pixel, the
+  effective PSF with which the Sérsic component is rendered (see
   [PSF](PSF.md)).
 - **Very deep images.** Under an empirical PSF the Sérsic component sets
   the limit of the model, as for [`single_sersic`](SINGLE_SERSIC.md). The

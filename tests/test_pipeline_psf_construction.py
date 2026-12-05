@@ -503,7 +503,13 @@ def test_crop_center_raises_if_too_large():
         crop_center(image, half_size=4)
 
 def test_equivalent_gaussian_fwhm_recovers_sampled_gaussian_width():
-    """Moment-based FWHM must recover the nominal Gaussian width."""
+    """Moment-based FWHM must recover the width of the pixelated Gaussian.
+
+    The kernel of a Gaussian PSF is the Gaussian integrated over the pixels,
+    whose second moment exceeds that of the Gaussian by 1/12 px^2 per axis:
+    its equivalent Gaussian has the FWHM ``sqrt(fwhm**2 + 8 ln 2 / 12)``.
+    """
+    import numpy as np
     import pytest
 
     from baymorph.pipeline.psf_construction import estimate_psf_equivalent_gaussian_fwhm
@@ -515,7 +521,7 @@ def test_equivalent_gaussian_fwhm_recovers_sampled_gaussian_width():
         equivalent_gaussian_fwhm = estimate_psf_equivalent_gaussian_fwhm(psf)
 
         assert equivalent_gaussian_fwhm == pytest.approx(
-            nominal_fwhm,
+            np.sqrt(nominal_fwhm**2 + 8.0 * np.log(2.0) / 12.0),
             abs=0.05,
         )
 
@@ -859,8 +865,12 @@ def test_psf_core_fwhm_recovers_sampled_gaussian_width():
             psf
         )
 
+        # The half maximum of the Gaussian integrated over the pixels:
+        # 2.5938 px for 2.5 px and 4.0581 px for 4 px.
+        expected = {2.5: 2.5938, 4.0: 4.0581}[nominal_fwhm]
+
         assert core_fwhm == pytest.approx(
-            nominal_fwhm,
+            expected,
             abs=0.05,
         )
 

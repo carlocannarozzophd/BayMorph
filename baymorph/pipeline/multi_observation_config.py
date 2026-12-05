@@ -493,8 +493,8 @@ def validate_multi_observation_psf_domains(
 ) -> None:
     """Refuse joint priors that leave a validated domain of an observation's PSF.
 
-    Under an empirical PSF the axis ratio of a Sérsic-type component has a
-    lower bound
+    Under an empirical or a Gaussian PSF the axis ratio of a Sérsic-type
+    component has a lower bound
     (:func:`baymorph.models.validated_domains.psf_validated_domain`). A shared
     prior states the support of a parameter in every observation, so it must
     keep the bounds of the PSF of each observation; an independent prior

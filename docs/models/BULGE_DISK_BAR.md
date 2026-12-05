@@ -63,9 +63,7 @@ not. A thinner bar with boxy isophotes aliases at its edge when it runs along
 the rows of pixels: measured at 18 position angles about the rows, columns and
 diagonals of the pixels, a bar of about 10 px with `alpha_bar` = 2 has at
 `q_bar` = 0.25 a flux that changes with the sub-pixel position of the centre
-by more than 0.1 percent. The bound holds under any PSF, although that
-aliasing was measured with an empirical PSF: under a Gaussian PSF the pixels
-are integrated adaptively. The narrower default prior of `q_bar`, 0.4 wide
+by more than 0.1 percent. The bound holds under any PSF; that aliasing was measured with an empirical PSF, whose rendering a Gaussian PSF shares. The narrower default prior of `q_bar`, 0.4 wide
 instead of 0.5, also raises the evidence of `bulge_disk_bar` against a model
 without a bar by ln(0.5/0.4) = 0.22 against the former default, when the
 posterior of `q_bar` lies well inside it. `re_bulge` and `re_disk` must be at
@@ -75,8 +73,7 @@ Sérsic component is validated; configuration validation enforces it too.
 Under an empirical PSF, the default, `q_bulge` and `q_disk` must be at least
 0.25, measured at 18 position angles about the rows, columns and diagonals of
 the pixels: outside the window of the effective-PSF rendering the profile of a
-thinner component is sampled at pixel centres and aliases. Under a Gaussian
-PSF the pixels are integrated adaptively and there is no such bound.
+thinner component is sampled at pixel centres and aliases. The same bound holds under a Gaussian PSF, rendered through its exact effective PSF.
 
 ![Images of an elliptical and a boxy bar with their isophotes, and a plot of the profile of a Ferrers bar against radius for four sharpnesses of its edge](figures/ferrers_bar_profiles-light.png#gh-light-mode-only)
 ![Images of an elliptical and a boxy bar with their isophotes, and a plot of the profile of a Ferrers bar against radius for four sharpnesses of its edge](figures/ferrers_bar_profiles-dark.png#gh-dark-mode-only)

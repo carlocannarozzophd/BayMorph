@@ -12,7 +12,7 @@ given through the Python API is scaled to unit sum.
 
 ## Gaussian PSF (`gaussian`)
 
-**Definition.** A circular Gaussian,
+**Definition.** A circular Gaussian before the detector,
 
 $$
 P(r) \propto \exp\left(-\frac{r^2}{2\sigma^2}\right),
@@ -20,28 +20,43 @@ P(r) \propto \exp\left(-\frac{r^2}{2\sigma^2}\right),
 \sigma = \frac{\mathrm{FWHM}}{2\sqrt{2\ln 2}} = \frac{\mathrm{FWHM}}{2.3548},
 $$
 
-evaluated at integer offsets on a kernel of 25 x 25 px and normalized to
-unit sum.
+seen through square pixels: a pixel records the integral of $P$ over its
+area, the effective PSF. Along each axis that integral is a difference of
+error functions, so every kernel of this PSF is exact: the effective PSF at
+integer offsets on a kernel of 25 x 25 px, normalized to unit sum, and at
+any sub-pixel offset.
 
 | Key | Meaning | Units |
 | --- | --- | --- |
-| `psf.gaussian.fwhm` | full width at half maximum | pixels |
+| `psf.gaussian.fwhm` | full width at half maximum of the Gaussian before the pixel | pixels |
 
-![The 25 by 25 pixel Gaussian kernel as an image, and its pixel values against radius with the continuous Gaussian and the half maximum](figures/gaussian_psf-light.png#gh-light-mode-only)
-![The 25 by 25 pixel Gaussian kernel as an image, and its pixel values against radius with the continuous Gaussian and the half maximum](figures/gaussian_psf-dark.png#gh-dark-mode-only)
+A star in the image is broader than this Gaussian: the pixel adds 1/12
+px² to its variance along each axis, and its FWHM is larger by 3.8 percent
+at 2.5 px and by 10.7 percent at 1.5 px. A FWHM measured on the stars of the
+image, or read from a seeing keyword, already includes the pixel: give
+$\sqrt{\mathrm{FWHM}_\star^2 - 0.462}$ px, the Gaussian of the same second
+moment, which is within 0.01 px of the exact value from 2 px up.
 
-*A Gaussian PSF of 3 px FWHM: the kernel and its pixel values, normalized to the peak, against the continuous Gaussian.*
+![The 25 by 25 pixel Gaussian kernel as an image, and its pixel values against radius with the Gaussian before the pixel and the half maximum](figures/gaussian_psf-light.png#gh-light-mode-only)
+![The 25 by 25 pixel Gaussian kernel as an image, and its pixel values against radius with the Gaussian before the pixel and the half maximum](figures/gaussian_psf-dark.png#gh-dark-mode-only)
 
-**Rendering.** The kernel is an optical PSF: it does not contain the pixel
-response, so a profile is integrated over each pixel before convolution. A
-point source is the same Gaussian centred at its sub-pixel position,
-evaluated at the pixel centres of a 25 x 25 px kernel and normalized to unit
-sum, the convention of the kernel with which the profiles are convolved. The
-profile is rendered on a domain extended by the half-width of the kernel, so
-that light from outside the cutout scattered into it is kept.
+*A Gaussian PSF of 3 px FWHM: the kernel, the Gaussian integrated over each pixel, and its pixel values, normalized to the peak, against the Gaussian before the pixel, which they exceed slightly in the wings.*
+
+**Rendering.** Since its kernels contain the pixel response, a model follows
+the effective-PSF rendering of the empirical PSF below, with the sub-pixel
+kernels computed exactly instead of measured. A point source is the
+effective PSF at its exact sub-pixel position, on a 25 x 25 px kernel
+normalized to unit sum, so a point source and a very compact component are
+drawn alike. The axis ratio of every Sérsic-type component is at least 0.25,
+as under an empirical PSF. On synthetic images this rendering agrees with an
+independent rendering of the Gaussian and the pixel within $10^{-4}$ of the
+peak for Gaussian profiles. In earlier versions the Gaussian was sampled at
+the pixel centres, which left out the pixel for unresolved light and drew a
+centred point source 7.6 percent too peaked at 2.5 px FWHM.
 
 **Use and limits.** It suits simulations and images whose PSF is known to be
-Gaussian. It is circular and constant across the image, and a Gaussian much
+Gaussian. It is circular and constant across the image, the pixel is a
+perfect square with no charge diffusion between pixels, and a Gaussian much
 wider than 8 px FWHM loses part of its wings to the 25 px kernel. It is not
 a substitute for an empirical PSF of a real image.
 

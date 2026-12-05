@@ -1,11 +1,12 @@
 """A joint configuration that the fit would refuse is refused before any work.
 
-Under an empirical PSF the axis ratio of a Sérsic-type component must stay at
-or above 0.25. A joint configuration whose shared prior of ``q`` starts at 0.2
-is refused by every joint stage of the runner before any image is prepared,
-and by ``make_multi_observation_config`` before any file is written. The work
-of each stage is a spy that records its call and writes a file in the run
-directory of its observation, as the stage itself would.
+Under an empirical or a Gaussian PSF the axis ratio of a Sérsic-type
+component must stay at or above 0.25. A joint configuration whose shared
+prior of ``q`` starts at 0.2 is refused by every joint stage of the runner
+before any image is prepared, and by ``make_multi_observation_config`` before
+any file is written. The work of each stage is a spy that records its call
+and writes a file in the run directory of its observation, as the stage itself
+would.
 """
 
 from __future__ import annotations
@@ -230,10 +231,22 @@ def test_the_configuration_maker_refuses_the_prior_before_writing(tmp_path: Path
     assert sorted(inputs["output_dir"].rglob("*.yaml")) == []
 
 
-def test_the_configuration_maker_writes_the_prior_under_gaussian_psfs(
+def test_the_configuration_maker_refuses_the_prior_under_gaussian_psfs(
     tmp_path: Path,
 ):
     inputs = _maker_inputs(tmp_path, psf_type="gaussian")
+
+    with pytest.raises(ValueError, match=BOUND.replace("empirical", "gaussian")):
+        make_multi_observation_config(**inputs)
+
+    assert sorted(inputs["output_dir"].rglob("*.yaml")) == []
+
+
+def test_the_configuration_maker_writes_the_bound_under_gaussian_psfs(
+    tmp_path: Path,
+):
+    inputs = _maker_inputs(tmp_path, psf_type="gaussian")
+    inputs["parameters"]["q"] = _shared(_uniform(0.25, 1.0))
 
     make_multi_observation_config(**inputs)
 

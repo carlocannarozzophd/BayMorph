@@ -76,8 +76,7 @@ enforces.
   least 0.25, measured at 18 position angles about the rows, columns and
   diagonals of the pixels: outside the window of the effective-PSF rendering
   the profile of a thinner component is sampled at pixel centres and aliases.
-  Under a Gaussian PSF the pixels are integrated adaptively and there is no
-  such bound.
+  The same bound holds under a Gaussian PSF, rendered through its exact effective PSF.
 
 ![Two log-log plots of the core-Sérsic profile against radius in units of the break radius: inner slopes 0, 0.3 and 0.9, and transitions 0.5, 1 and 2, each with the Sérsic body for comparison](figures/core_sersic_profiles-light.png#gh-light-mode-only)
 ![Two log-log plots of the core-Sérsic profile against radius in units of the break radius: inner slopes 0, 0.3 and 0.9, and transitions 0.5, 1 and 2, each with the Sérsic body for comparison](figures/core_sersic_profiles-dark.png#gh-dark-mode-only)

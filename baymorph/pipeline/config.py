@@ -1374,7 +1374,7 @@ def _require_psf_validated_support(
             "a Sérsic-type component is validated under psf.type "
             f"{psf_type!r}: a thinner component along the rows of pixels "
             "renders a flux that changes with the sub-pixel position of its "
-            "centre. An analytic PSF has no such bound."
+            "centre."
         )
 
 

@@ -1,6 +1,7 @@
 """Tests for Dynesty fits with PSF convolution."""
 
 import numpy as np
+import pytest
 
 from baymorph.core import make_constant_noise_map
 from baymorph.fitting import (
@@ -12,6 +13,26 @@ from baymorph.fitting.image_problem import ImageInferenceProblem
 from baymorph.likelihood import GaussianImageLikelihood
 from baymorph.models import SersicModel
 from baymorph.simulation import GaussianPSF
+
+
+class _OpticalPSF:
+    """A PSF whose kernel does not include the pixel response.
+
+    The problem convolves the rendered image with such a kernel; the
+    Gaussian PSF of BayMorph includes the pixel, so it is refused there.
+    """
+
+    includes_pixel_response = False
+
+    def kernel(self, size=None):
+        del size
+        offsets = np.arange(25) - 12
+        sigma = 3.0 / 2.354820045
+        kernel = np.exp(
+            -0.5 * (offsets[:, None] ** 2 + offsets[None, :] ** 2) / sigma**2
+        )
+
+        return kernel / kernel.sum()
 
 
 
@@ -49,9 +70,7 @@ def test_dynesty_uses_image_problem_psf():
         ]
     )
 
-    psf = GaussianPSF(
-        fwhm=3.0,
-    )
+    psf = _OpticalPSF()
 
     def model_factory(
         *,
@@ -99,3 +118,20 @@ def test_dynesty_uses_image_problem_psf():
         model_image,
         unconvolved_image,
     )
+
+
+def test_the_problem_refuses_a_gaussian_psf():
+    """A Gaussian PSF includes the pixel, so the problem must not convolve with it."""
+    data = np.zeros((20, 20))
+    likelihood = GaussianImageLikelihood(
+        data=data,
+        noise=make_constant_noise_map(data.shape, sigma=1.0),
+    )
+
+    with pytest.raises(ValueError, match="pixel twice"):
+        ImageInferenceProblem(
+            model_factory=lambda *, flux: None,
+            parameters=ParameterSet([Parameter(name="flux", lower=1.0, upper=2.0)]),
+            likelihood=likelihood,
+            psf=GaussianPSF(fwhm=3.0),
+        )

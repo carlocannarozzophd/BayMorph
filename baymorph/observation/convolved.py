@@ -14,7 +14,7 @@ from baymorph.rendering.effective_psf import (
     fine_box_origin,
     local_images,
 )
-from baymorph.simulation.psf import validate_odd_kernel_shape
+from baymorph.simulation.psf import GaussianPSF, validate_odd_kernel_shape
 
 
 class ConvolvedModel:
@@ -24,12 +24,13 @@ class ConvolvedModel:
     the half-width of the PSF kernel. This retains light originating outside
     the observed cutout that is scattered into it by the PSF.
 
-    With a PSF that provides the effective PSF at sub-pixel offsets, the
-    model follows the effective-PSF rendering of AD-046: about its centre
-    the profile is integrated over finer cells and convolved with the
-    sub-pixel kernels, elsewhere it is sampled at pixel centres and
-    convolved with the native kernel. The model must then declare its
-    centre and render on a finer grid.
+    With a PSF that provides the effective PSF at sub-pixel offsets, an
+    empirical PSF with its sub-pixel kernels or a Gaussian PSF, whose
+    effective PSF is exact, the model follows the effective-PSF rendering:
+    about its centre the profile is integrated over finer cells and convolved
+    with the sub-pixel kernels, elsewhere it is sampled at pixel centres and
+    convolved with the native kernel. The model must then declare its centre
+    and render on a finer grid.
 
     Parameters
     ----------
@@ -154,6 +155,18 @@ class ConvolvedModel:
             getattr(self.psf, "has_subpixel_kernels", False)
         )
 
+    def _fine_convolution(self):
+        """Return the sub-pixel convolution of the PSF.
+
+        A Gaussian PSF computes its sub-pixel kernels with the side of the
+        native kernel of this model, so that both parts of the rendering use
+        the same footprint.
+        """
+        if isinstance(self.psf, GaussianPSF):
+            return self.psf.fine_convolution(size=self.kernel_size)
+
+        return self.psf.fine_convolution()
+
     def _render_effective(
         self,
         extended_shape: tuple[int, int],
@@ -213,7 +226,7 @@ class ConvolvedModel:
 
         local = local_images(
             {name: np.asarray(image, dtype=float) for name, image in fine.items()},
-            self.psf.fine_convolution(),
+            self._fine_convolution(),
             x,
             y,
             extended_shape,

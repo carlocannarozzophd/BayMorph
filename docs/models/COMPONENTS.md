@@ -82,16 +82,17 @@ of the posterior, with the median in the range of the prior (see
 **Rendering.** Detector pixels are finite regions, so the expected value of
 a pixel is an integral of the profile, and the PSF decides which integral:
 
-- with a PSF that does not include the pixel response, such as the
-  Gaussian, the profile is integrated over each pixel before convolution.
-  The production integrator, `hybrid`, uses Gauss-Legendre quadrature away
+- with a PSF that does not include the pixel response, which only the
+  Python API can give, the profile is integrated over each pixel before
+  convolution. The production integrator, `hybrid`, uses Gauss-Legendre
+  quadrature away
   from the centre and semi-analytic pixel integrals about the cusp; it was
   measured accurate to 6e-9 of the total flux. When the centre lies off the
   line of a pixel edge but within 1e-3 px of it, the angular integrand of
   the semi-analytic integral has a narrow layer, which the integral resolves
   by splitting its angular intervals at points graded toward their ends;
-- with an empirical PSF, which already contains the pixel response, the
-  profile follows the effective-PSF rendering: within a smooth
+- with an empirical or a Gaussian PSF, which contain the pixel response,
+  the profile follows the effective-PSF rendering: within a smooth
   window about the centre it is integrated over cells eleven times finer and
   convolved with the sub-pixel kernels of the PSF, and outside it it is
   sampled at pixel centres and convolved with the native kernel. See
@@ -138,12 +139,12 @@ convolved twice.
 
 **Rendering.** With an empirical PSF the source is placed by interpolating
 between the sub-pixel kernels of the PSF. With a Gaussian PSF it is the
-Gaussian centred at the source position, evaluated at the pixel centres of
-a 25 x 25 px kernel and normalized to unit sum, the convention of the
-kernel that convolves the extended components, so a point source and a
-very compact component are drawn alike. Any other optical PSF without
-sub-pixel kernels, which only the Python API can give, has its normalized
-kernel shifted by cubic-spline interpolation; the negative ringing this
+Gaussian centred at the source position and integrated over each pixel of
+a 25 x 25 px kernel, normalized to unit sum: the effective PSF at the exact
+position, with which the extended components are rendered, so a point
+source and a very compact component are drawn alike. Any other optical PSF
+without sub-pixel kernels, which only the Python API can give, has its
+normalized kernel shifted by cubic-spline interpolation; the negative ringing this
 introduces is clipped only while it stays below 1 percent of the flux, and
 an error is raised beyond. A PSF that contains the pixel response but has
 no sub-pixel kernels cannot place a point source. Flux that falls outside
@@ -164,8 +165,9 @@ The components of `boxy_sersic`, `core_sersic`, `bulge_broken_disk`,
 the same rules as the Sérsic profile, so every PSF renders them as it
 renders the Sérsic profile:
 
-- under an analytic PSF, Gauss-Legendre quadrature over the pixels;
-- under an empirical PSF, the effective-PSF rendering;
+- under a PSF without the pixel response, Gauss-Legendre quadrature over
+  the pixels;
+- under an empirical or a Gaussian PSF, the effective-PSF rendering;
 - in both cases, adaptive integration about the centre and on the cells a
   component declares non-smooth;
 - for a component whose light ends at an edge, cells the edge crosses split
@@ -173,8 +175,8 @@ renders the Sérsic profile:
   cannot see a sliver of light that no node samples;
 - for an oscillating component, adaptive integration of the cells where its
   wavelength is shorter than the rule in use resolves: five cells for the
-  pixels under an analytic PSF, forty for the finer cells of the
-  effective-PSF rendering.
+  pixels under a PSF without the pixel response, forty for the finer cells
+  of the effective-PSF rendering.
 
 Their `flux` is the total flux over the whole plane, as for the Sérsic
 profile. Each is validated within a rendering domain, which the page of

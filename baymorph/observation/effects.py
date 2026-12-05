@@ -29,8 +29,8 @@ it is 0.13 at FWHM = 1.2 px, 3.7e-3 at 1.5 px, 1.1e-2 at 1.6 px, 1.3e-2 at
 1.7 px, 9.8e-3 at 1.8 px, 1.1e-3 at 2.0 px and 7e-7 at 2.5 px, so the
 tolerance rejects such a kernel at FWHM 1.6-1.7 px for some sub-pixel
 positions only. The shift is used only by PSFs that have no sub-pixel
-kernels and are not Gaussian: a Gaussian PSF places a point source by
-evaluating the shifted Gaussian exactly at the pixel centres.
+kernels and are not Gaussian: a Gaussian PSF places a point source with its
+effective PSF computed exactly at the sub-pixel position.
 """
 
 
@@ -121,12 +121,14 @@ def render_shifted_psf(
     footprint. Flux falling outside the footprint is therefore lost rather
     than redistributed into the retained pixels.
 
-    A Gaussian PSF places the source by evaluating the Gaussian, centred at
-    the sub-pixel position, at the centres of the pixels of a
-    ``kernel_size`` kernel normalized to unit sum. This is the point-sampled
-    convention of :meth:`GaussianPSF.kernel`, with which extended components
-    are convolved, so a point source and a very compact component are drawn
-    alike; at a pixel centre the kernel equals ``GaussianPSF.kernel()``.
+    A Gaussian PSF places the source with its effective PSF, the Gaussian
+    centred at the sub-pixel position and integrated over each pixel of a
+    ``kernel_size`` kernel, normalized to unit sum
+    (:meth:`GaussianPSF.kernel_at`). Extended components are rendered with the
+    same effective PSF, so a point source and a very compact component are
+    drawn alike; at a pixel centre the kernel equals ``GaussianPSF.kernel()``.
+    A PSF with sub-pixel kernels places the source by interpolating between
+    them.
 
     Numerical approximation
     ------------------------
@@ -202,6 +204,14 @@ def render_shifted_psf(
     shift_x = local_x - anchor_x
     shift_y = local_y - anchor_y
 
+    if isinstance(psf, GaussianPSF):
+        # The effective PSF of a Gaussian, the Gaussian integrated over the
+        # pixel, is exact at any sub-pixel position.
+        shifted_kernel = psf.kernel_at(
+            -shift_x, -shift_y, size=kernel_size
+        ) * float(flux)
+        return _place_kernel(shifted_kernel, shape, anchor_x, anchor_y)
+
     if getattr(psf, "has_subpixel_kernels", False):
         # AD-046: the effective PSF is known at sub-pixel offsets, so the
         # source is placed by interpolating between them instead of
@@ -214,18 +224,6 @@ def render_shifted_psf(
             "A PSF that already includes the pixel response must provide "
             "the effective PSF at sub-pixel offsets to place a point source."
         )
-
-    if isinstance(psf, GaussianPSF):
-        # A Gaussian centred at a sub-pixel offset is evaluated exactly at
-        # the pixel centres, instead of shifting the point-sampled kernel by
-        # spline interpolation.
-        shifted_kernel = _shifted_gaussian_kernel(
-            psf.sigma,
-            shift_x,
-            shift_y,
-            kernel_size,
-        ) * float(flux)
-        return _place_kernel(shifted_kernel, shape, anchor_x, anchor_y)
 
     kernel = normalized_psf_kernel(
         psf,
@@ -279,56 +277,6 @@ def render_shifted_psf(
     shifted_kernel *= float(flux)
 
     return _place_kernel(shifted_kernel, shape, anchor_x, anchor_y)
-
-
-def _shifted_gaussian_kernel(
-    sigma: float,
-    shift_x: float,
-    shift_y: float,
-    kernel_size: int,
-) -> FloatArray:
-    """Return a Gaussian kernel centred at a sub-pixel offset.
-
-    Parameters
-    ----------
-    sigma : float
-        Standard deviation of the circular Gaussian, in pixels.
-    shift_x, shift_y : float
-        Offset of the centre of the Gaussian from the centre of the kernel,
-        in pixels.
-    kernel_size : int
-        Side of the square kernel, a positive odd integer.
-
-    Returns
-    -------
-    ndarray
-        Kernel whose pixel ``[b, a]`` is the Gaussian evaluated at the centre
-        of the pixel at offset ``(a - h, b - h)`` from the centre of the
-        kernel, ``h = kernel_size // 2``, normalized to unit sum. With no
-        offset it equals ``GaussianPSF.kernel(kernel_size)`` bit for bit.
-    """
-    if (
-        not isinstance(kernel_size, (int, np.integer))
-        or kernel_size <= 0
-        or kernel_size % 2 == 0
-    ):
-        raise ValueError(
-            "Gaussian PSF kernel size must be a positive odd integer."
-        )
-
-    center = kernel_size // 2
-    y, x = np.mgrid[0:kernel_size, 0:kernel_size]
-
-    radius_squared = (
-        (x - center - float(shift_x)) ** 2
-        + (y - center - float(shift_y)) ** 2
-    )
-
-    kernel = np.exp(
-        -0.5 * radius_squared / float(sigma) ** 2
-    )
-
-    return kernel / kernel.sum()
 
 
 def _place_kernel(

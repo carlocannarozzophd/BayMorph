@@ -6,6 +6,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.fft import irfftn, next_fast_len, rfftn
 from scipy.ndimage import map_coordinates, spline_filter
+from scipy.special import ndtr
 
 from baymorph.rendering.effective_psf import (
     RENDERING_CONVENTION,
@@ -104,17 +105,62 @@ def validate_odd_kernel_shape(
         )
 
 
+def _pixel_integrated_gaussian(offsets: np.ndarray, sigma: float) -> np.ndarray:
+    """Return the integral of a unit Gaussian over pixels centred at ``offsets``.
+
+    The integral over ``[u - 1/2, u + 1/2]`` is evaluated at ``-|u|``, where
+    both normal integrals lie in the lower tail, so that it keeps its
+    precision far from the centre.
+    """
+    distance = -np.abs(np.asarray(offsets, dtype=float))
+
+    return ndtr((distance + 0.5) / sigma) - ndtr((distance - 0.5) / sigma)
+
+
+def _odd_kernel_size(size: int) -> int:
+    """Return a validated positive odd kernel side."""
+    if (
+        isinstance(size, bool)
+        or not isinstance(size, (int, np.integer))
+        or size <= 0
+        or size % 2 == 0
+    ):
+        raise ValueError(
+            "Gaussian PSF kernel size must be a positive odd integer."
+        )
+
+    return int(size)
+
+
 @dataclass
 class GaussianPSF:
-    """Circular Gaussian point-spread function.
+    """Circular Gaussian point-spread function, seen through square pixels.
+
+    The Gaussian is the PSF before the detector: a pixel records its
+    integral over the pixel. Every kernel of this PSF is that integral, the
+    effective PSF, which is exact and separable, so the PSF renders models by
+    the effective-PSF rendering of empirical PSFs with sub-pixel kernels
+    computed exactly, and places a point source with the effective PSF at its
+    exact sub-pixel position. A star in the image is therefore broader than
+    the Gaussian: its second moment is ``sigma**2 + 1/12`` px^2 per axis, and
+    its FWHM about ``sqrt(fwhm**2 + 0.462)`` px. A FWHM measured on stars, or
+    read from a seeing keyword, already includes the pixel.
 
     Parameters
     ----------
     fwhm : float
-        Full width at half maximum, in pixels.
+        Full width at half maximum of the Gaussian before the pixel, in
+        pixels.
+
+    Attributes
+    ----------
+    rendering_convention : str
+        The rendering convention of the effective-PSF rendering, recorded in
+        the checkpoint signature.
     """
 
     fwhm: float
+    rendering_convention: str = field(default=RENDERING_CONVENTION, init=False)
 
     def __post_init__(self) -> None:
         """Validate the Gaussian PSF parameters."""
@@ -127,23 +173,61 @@ class GaussianPSF:
     def includes_pixel_response(self) -> bool:
         """Return whether this kernel already includes the pixel response.
 
-        ``GaussianPSF`` is a point-sampled analytic profile: the detector
-        pixel response is not baked into the kernel, so the intrinsic model
-        must still be integrated over each pixel footprint before
-        convolution.
+        It does: every kernel of ``GaussianPSF`` is the Gaussian integrated
+        over a pixel, so the intrinsic model must not be integrated over the
+        pixels again before the convolution.
         """
-        return False
+        return True
+
+    @property
+    def has_subpixel_kernels(self) -> bool:
+        """Return whether the effective PSF is known at sub-pixel offsets."""
+        return True
 
     @property
     def sigma(self) -> float:
         """Return the Gaussian standard deviation in pixels."""
         return self.fwhm / 2.354820045
 
+    def kernel_at(
+        self,
+        phase_x: float,
+        phase_y: float,
+        size: int = 25,
+    ) -> np.ndarray:
+        """Return the normalized effective PSF at a sub-pixel phase.
+
+        Pixel ``[b, a]`` of the result is the Gaussian integrated over the
+        pixel at offset ``(a - h + phase_x, b - h + phase_y)``,
+        ``h = size // 2``, normalized to unit sum over the kernel.
+
+        Parameters
+        ----------
+        phase_x, phase_y : float
+            Sub-pixel phases, within half a pixel.
+        size : int, default=25
+            Side of the square kernel, a positive odd integer.
+        """
+        size = _odd_kernel_size(size)
+
+        if not (abs(phase_x) <= 0.5 and abs(phase_y) <= 0.5):
+            raise ValueError(
+                "Sub-pixel phases must lie within half a pixel."
+            )
+
+        offsets = np.arange(size, dtype=float) - size // 2
+        kernel = np.outer(
+            _pixel_integrated_gaussian(offsets + float(phase_y), self.sigma),
+            _pixel_integrated_gaussian(offsets + float(phase_x), self.sigma),
+        )
+
+        return kernel / kernel.sum()
+
     def kernel(
         self,
         size: int = 25,
     ) -> np.ndarray:
-        """Generate a normalized Gaussian PSF kernel.
+        """Return the normalized effective PSF at integer offsets.
 
         Parameters
         ----------
@@ -161,28 +245,59 @@ class GaussianPSF:
         ValueError
             If ``size`` is not a positive odd integer.
         """
-        if (
-            not isinstance(size, (int, np.integer))
-            or size <= 0
-            or size % 2 == 0
-        ):
-            raise ValueError(
-                "Gaussian PSF kernel size must be a positive odd integer."
+        return self.kernel_at(0.0, 0.0, size=size)
+
+    def subpixel_kernels(
+        self,
+        size: int = 25,
+    ) -> np.ndarray:
+        """Return the effective PSF at the sub-pixel phases of the rendering.
+
+        Element ``[j, i]`` of the result is :meth:`kernel_at` at the phase
+        ``((i - c) / f, (j - c) / f)``, ``f = SUBPIXEL_FACTOR`` and
+        ``c = (f - 1) / 2``, the layout of :class:`EmpiricalPSF`.
+        """
+        size = _odd_kernel_size(size)
+        factor = SUBPIXEL_FACTOR
+        centre = (factor - 1) // 2
+        kernels = np.empty((factor, factor, size, size))
+
+        for row in range(factor):
+            for column in range(factor):
+                kernels[row, column] = self.kernel_at(
+                    (column - centre) / factor,
+                    (row - centre) / factor,
+                    size=size,
+                )
+
+        return kernels
+
+    def fine_convolution(
+        self,
+        size: int = 25,
+    ) -> PolyphaseConvolution:
+        """Return the convolution of the effective-PSF rendering.
+
+        It is built, as for :class:`EmpiricalPSF`, from the sub-pixel kernels
+        of side ``size`` divided by the response of one fine cell, once per
+        side and FWHM, and kept on the object; a changed ``fwhm`` builds it
+        again.
+        """
+        size = _odd_kernel_size(size)
+        key = (size, float(self.fwhm))
+        cache = self.__dict__.setdefault("_fine_convolutions", {})
+        convolution = cache.get(key)
+
+        if convolution is None:
+            convolution = PolyphaseConvolution(
+                divide_cell_response(
+                    interleave(self.subpixel_kernels(size)),
+                    SUBPIXEL_FACTOR,
+                )
             )
+            cache[key] = convolution
 
-        center = size // 2
-        y, x = np.mgrid[0:size, 0:size]
-
-        radius_squared = (
-            (x - center) ** 2
-            + (y - center) ** 2
-        )
-
-        kernel = np.exp(
-            -0.5 * radius_squared / self.sigma**2
-        )
-
-        return kernel / kernel.sum()
+        return convolution
 
 
 @dataclass
@@ -596,6 +711,11 @@ def convolve_with_psf(
     Flux scattered beyond the finite image footprint is therefore not retained.
     This is preferable to edge replication, which creates artificial emission
     outside the rendered domain.
+
+    The kernel of a ``GaussianPSF`` or an ``EmpiricalPSF`` already includes
+    the pixel response, so convolving it with an image that a model has
+    integrated over the pixels applies the pixel twice: to draw a model
+    through such a PSF, use ``ConvolvedModel`` or ``make_observation``.
 
     Parameters
     ----------

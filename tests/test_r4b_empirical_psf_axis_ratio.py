@@ -1,9 +1,10 @@
-"""Under an empirical PSF every Sérsic-type axis ratio is at least 0.25.
+"""Under an empirical or a Gaussian PSF every Sérsic-type axis ratio is >= 0.25.
 
-The bound holds only under ``psf.type: empirical``, the default: under a
-Gaussian PSF the pixels are integrated adaptively. It holds for a single
-fit, and for the shared and independent priors of a joint fit. A boxy prior
-whose q starts below 0.3 also needs c0 from 0, under any PSF.
+The bound holds under ``psf.type: empirical``, the default, and under
+``psf.type: gaussian``, which is rendered through its exact effective PSF by
+the same rendering. It holds for a single fit, and for the shared and
+independent priors of a joint fit. A boxy prior whose q starts below 0.3
+also needs c0 from 0, under any PSF.
 """
 
 from __future__ import annotations
@@ -80,7 +81,8 @@ def test_every_sersic_axis_ratio_of_every_model_is_bounded():
         assert name in get_model(model_name).parameter_names
         assert psf_validated_domain(model_name, "empirical")[name] == (0.25, None)
         assert psf_validated_domain(model_name, " Empirical ")[name] == (0.25, None)
-        assert psf_validated_domain(model_name, "gaussian") == {}
+        assert psf_validated_domain(model_name, "gaussian")[name] == (0.25, None)
+        assert psf_validated_domain(model_name, "moffat") == {}
 
 
 @pytest.mark.parametrize(("model_name", "name"), AXIS_RATIOS)
@@ -102,10 +104,13 @@ def test_a_thin_component_is_refused_under_an_empirical_psf(model_name, name, ps
 
 
 @pytest.mark.parametrize(("model_name", "name"), PSF_BOUND_AXIS_RATIOS)
-def test_a_thin_component_is_accepted_under_a_gaussian_psf(model_name, name):
+def test_a_thin_component_is_refused_under_a_gaussian_psf(model_name, name):
     priors = {name: _thin(), **_round_corners(model_name)}
 
-    validate_fit_priors(_config(model_name, GAUSSIAN_PSF, **priors))
+    with pytest.raises(
+        ValueError, match=r"beyond \[0\.25, inf\], .* psf\.type 'gaussian'"
+    ):
+        validate_fit_priors(_config(model_name, GAUSSIAN_PSF, **priors))
 
 
 @pytest.mark.parametrize(("model_name", "name"), PSF_BOUND_AXIS_RATIOS)
@@ -123,13 +128,14 @@ def test_the_former_provisional_bound_is_refused(model_name, name):
         validate_fit_priors(_config(model_name, **priors))
 
 
-def test_a_beta_prior_on_zero_to_one_is_refused_under_an_empirical_psf():
+def test_a_beta_prior_on_zero_to_one_is_refused_under_either_psf():
     beta = {"type": "beta", "alpha": 2.0, "beta": 2.0}
 
     with pytest.raises(ValueError, match=r"fit\.priors\.single_sersic\.q spans"):
         validate_fit_priors(_config("single_sersic", q=beta))
 
-    validate_fit_priors(_config("single_sersic", GAUSSIAN_PSF, q=beta))
+    with pytest.raises(ValueError, match=r"fit\.priors\.single_sersic\.q spans"):
+        validate_fit_priors(_config("single_sersic", GAUSSIAN_PSF, q=beta))
 
 
 def test_a_shared_axis_ratio_is_named_as_declared():
@@ -193,26 +199,44 @@ SHARED_THIN = {"coupling": "shared", "prior": _thin()}
 def test_a_shared_thin_axis_ratio_is_refused_when_an_observation_is_empirical(
     tmp_path: Path,
 ):
-    _write_child(tmp_path, "g", GAUSSIAN_PSF)
+    _write_child(tmp_path, "g", None)
     _write_child(tmp_path, "r", None)
 
     with pytest.raises(
         ValueError,
         match=(
             r"fit\.multi_observation\.parameters\.q\.prior, which observation "
-            r"'r' shares, spans \[0\.1, 1\], beyond \[0\.25, inf\], .* "
+            r"'g' shares, spans \[0\.1, 1\], beyond \[0\.25, inf\], .* "
             r"psf\.type 'empirical'"
         ),
     ):
         resolve_multi_observation_config(_joint_config(SHARED_THIN), base_dir=tmp_path)
 
 
-def test_a_shared_thin_axis_ratio_is_accepted_under_gaussian_psfs(tmp_path: Path):
+def test_a_shared_thin_axis_ratio_is_refused_under_gaussian_psfs(tmp_path: Path):
     _write_child(tmp_path, "g", GAUSSIAN_PSF)
     _write_child(tmp_path, "r", GAUSSIAN_PSF)
 
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"fit\.multi_observation\.parameters\.q\.prior, which observation "
+            r"'g' shares, spans \[0\.1, 1\], beyond \[0\.25, inf\], .* "
+            r"psf\.type 'gaussian'"
+        ),
+    ):
+        resolve_multi_observation_config(_joint_config(SHARED_THIN), base_dir=tmp_path)
+
+
+def test_a_shared_axis_ratio_at_the_bound_is_accepted_under_gaussian_psfs(
+    tmp_path: Path,
+):
+    _write_child(tmp_path, "g", GAUSSIAN_PSF)
+    _write_child(tmp_path, "r", GAUSSIAN_PSF)
+    shared = {"coupling": "shared", "prior": _thin(0.25)}
+
     configs, layout = resolve_multi_observation_config(
-        _joint_config(SHARED_THIN), base_dir=tmp_path
+        _joint_config(shared), base_dir=tmp_path
     )
 
     assert set(configs) == {"g", "r"}
@@ -230,16 +254,21 @@ def test_an_independent_axis_ratio_keeps_the_bound_of_its_own_psf(tmp_path: Path
         }
 
     resolve_multi_observation_config(
-        _joint_config(independent(0.1, 0.25)), base_dir=tmp_path
+        _joint_config(independent(0.25, 0.25)), base_dir=tmp_path
     )
 
-    with pytest.raises(
-        ValueError,
-        match=(
-            r"fit\.multi_observation\.parameters\.q\.priors\.r spans "
-            r"\[0\.1, 1\], beyond \[0\.25, inf\]"
-        ),
+    for g_lower, r_lower, observation, psf_type in (
+        (0.1, 0.25, "g", "gaussian"),
+        (0.25, 0.1, "r", "empirical"),
     ):
-        resolve_multi_observation_config(
-            _joint_config(independent(0.25, 0.1)), base_dir=tmp_path
-        )
+        with pytest.raises(
+            ValueError,
+            match=(
+                rf"fit\.multi_observation\.parameters\.q\.priors\.{observation} "
+                r"spans \[0\.1, 1\], beyond \[0\.25, inf\], .* "
+                rf"psf\.type '{psf_type}'"
+            ),
+        ):
+            resolve_multi_observation_config(
+                _joint_config(independent(g_lower, r_lower)), base_dir=tmp_path
+            )

@@ -25,11 +25,13 @@ and concentration of the galaxy.
         fwhm: 2.5        # pixels
     ```
 
-    An analytic Gaussian. Useful for simulations and quick tests; a real
+    An analytic Gaussian, the PSF before the pixel: BayMorph integrates it
+    over the pixels, so a star in the image is a little broader than
+    `fwhm`. A FWHM measured on stars already includes the pixel; give
+    `sqrt(fwhm**2 - 0.462)`. Useful for simulations and quick tests; a real
     PSF has wings that a Gaussian does not have. A point source, as in
-    `sersic_point_source`, is drawn as the Gaussian centred at its position
-    and evaluated at the centres of the pixels, the convention with which
-    the extended components are convolved.
+    `sersic_point_source`, and the extended components are drawn through
+    the same pixel-integrated Gaussian.
 
 ## Building an empirical PSF
 
