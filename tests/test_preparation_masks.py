@@ -81,6 +81,7 @@ from baymorph.preparation.masks import (
     ExcludedPixels,
     FittingMask,
     ZeroPixels,
+    _degenerate_support,
     _quantization_of_header,
     curated_from_settings,
     excluded_pixels,
@@ -1561,14 +1562,19 @@ def test_a_target_under_the_grown_mask_of_a_neighbour_stops_naming_it(
 ) -> None:
     # A small target segment of 20 pixels that lies, whole, within 10 pixels
     # of the kept compact neighbour: the neighbour's segment grown by 20
-    # pixels takes the whole target, as on the small targets of the bench
-    # beside a near neighbour or a star. The stop names the grown segments,
-    # the growth and the curated mask as the remedies.
+    # pixels takes the whole target, as on small targets beside a near
+    # neighbour or a star. The stop names the grown segments, the growth and
+    # the curated mask as the remedies.
     _, made, excluded, sky = _stages(tmp_path, _galaxy(), CENTRE)
     labels = np.asarray(made.detection.labels)
     kept = made.release.kept_segments(labels)
+
+    assert np.any(kept)
+
     inside = np.zeros(labels.shape, dtype=bool)
-    inside[made.ymin : made.ymax, made.xmin : made.xmax] = True
+    left, bottom = made.origin
+    band = slice(made.ymin - bottom, made.ymax - bottom)
+    inside[band, made.xmin - left : made.xmax - left] = True
     ring = grown(kept, 10.0) & ~kept & inside & (labels != made.selection.label)
     rows, columns = np.nonzero(ring)
     x0, y0 = CENTRE[0] - made.origin[0], CENTRE[1] - made.origin[1]
@@ -1579,7 +1585,7 @@ def test_a_target_under_the_grown_mask_of_a_neighbour_stops_naming_it(
     block = np.zeros(labels.shape, dtype=bool)
     block[rows[nearest[:20]], columns[nearest[:20]]] = True
 
-    assert np.any(kept) and np.count_nonzero(block) == 20
+    assert np.count_nonzero(block) == 20
 
     with pytest.raises(ValueError, match="holds 0 pixels") as stop:
         fitting_mask(_on_support(made, block), excluded, sky)
@@ -1591,6 +1597,41 @@ def test_a_target_under_the_grown_mask_of_a_neighbour_stops_naming_it(
     assert "grown by 20 pixels" in message
     assert "preparation.masking.contaminant_growth_pixels" in message
     assert "data.mask_mode 'exact' or 'replace'" in message
+
+
+def test_the_stop_names_the_grown_segments_only_when_they_take_the_most() -> None:
+    # The sentence on the segments beside the target comes only when they
+    # take more of the target segment than every other mask, and names the
+    # contaminant rule that chose them.
+    target = np.zeros((10, 10), dtype=bool)
+    target[2:7, 2:6] = True
+    none = np.zeros_like(target)
+
+    def message(segments, curated, rule="local_excess"):
+        components = {"no_data": none, "segments": segments, "target_sources": none}
+        if curated is not None:
+            components["curated"] = curated
+        return _degenerate_support(
+            support_pixels=0,
+            n_pixels=20,
+            spread=None,
+            line=False,
+            target=target,
+            components=components,
+            mode="union",
+            growth=20.0,
+            contaminant_rule=rule,
+        )
+
+    alone = message(target, None)
+    tied = message(target, target)
+    other = message(target, None, rule="all_segments")
+
+    assert "the segments that the release keeps beside the target" in alone
+    assert "beside the target" not in tied
+    assert "every segment beside the target" in other
+    assert "contaminant_rule 'local_excess'" in other
+    assert "beside the target" not in message(none, target)
 
 
 # --- The masks stage: the fitting mask rebuilt and reproduced ------------------

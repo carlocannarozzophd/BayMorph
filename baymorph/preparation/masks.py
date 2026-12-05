@@ -1566,6 +1566,7 @@ def fitting_mask(
                 components=components,
                 mode=mode,
                 growth=growth_value,
+                contaminant_rule=contaminant_rule,
             )
         )
 
@@ -1833,13 +1834,15 @@ def _degenerate_support(
     components: Mapping[str, NDArray[np.bool_]],
     mode: str,
     growth: float,
+    contaminant_rule: str,
 ) -> str:
     """Return the message of a target support that holds no morphology.
 
-    When the grown segments of the sources kept beside the target take more
-    of the target segment than any other mask, the message names them and
-    their remedies, since the trail, the bad column and the curated mask of
-    the general remedy are then not the cause.
+    When the grown segments beside the target take more of the target
+    segment than every other mask, the message names them, under the
+    contaminant rule that chose them, and their remedies, since the trail,
+    the bad column and the curated mask of the general remedy are then not
+    the cause.
     """
     segment = int(np.count_nonzero(target))
     taken_by = {
@@ -1864,18 +1867,37 @@ def _degenerate_support(
     taken = ", ".join(
         f"{name.replace('_', ' ')} {count}" for name, count in taken_by.items()
     )
-    largest = max(taken_by, key=taken_by.__getitem__, default=None)
+    others = max(
+        (count for name, count in taken_by.items() if name != "segments"), default=0
+    )
     neighbours = ""
 
-    if largest == "segments" and taken_by["segments"] > 0:
+    if taken_by.get("segments", 0) > others:
+        if contaminant_rule == "all_segments":
+            which = (
+                "every segment beside the target (preparation.masking."
+                "contaminant_rule 'all_segments')"
+            )
+            rule_remedy = ", or use contaminant_rule 'local_excess'"
+        else:
+            which = "the segments that the release keeps beside the target"
+            rule_remedy = ""
+
         neighbours = (
-            " Here the segments that the release keeps beside the target, grown "
-            f"by {growth:g} pixels (preparation.masking.contaminant_growth_pixels), "
-            "take the most: a neighbour or a star lies within the growth of a "
-            "small target. Declare a curated mask (data.mask_path) that leaves "
-            "the galaxy to the fit, with data.mask_mode 'exact' or 'replace' so "
-            "that it alone decides which sources are masked, or lower the growth, "
-            "which leaves more of the light of the neighbours in the fit."
+            f" Here {which}, grown by {growth:g} pixels "
+            "(preparation.masking.contaminant_growth_pixels), take more of it than "
+            "any other mask: a neighbour, a star, or a source on the galaxy that "
+            "the deblending split from the target's own detection lies within the "
+            "growth of the target segment, and a segment split from that "
+            "detection may also hold part of the light of the galaxy. When a "
+            "warning says that the deblending split the target from a brighter "
+            "source, moving the target position helps only if that source is the "
+            "galaxy. Declare a curated mask (data.mask_path) that leaves the "
+            "galaxy to the fit, with data.mask_mode 'exact' or 'replace' so that it "
+            "alone decides which sources are masked, or lower the growth, which "
+            "leaves more of the light of the neighbours in the fit (the "
+            "field-separated estimate of the sky correlation needs "
+            f"{FIELD_SEPARATED_GROWTH_PIXELS:g}){rule_remedy}."
         )
 
     return (

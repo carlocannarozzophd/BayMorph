@@ -65,8 +65,9 @@ SKY_SEEDS = tuple(range(2000, 2020))
 """The seeds of the pure sky that counts the false segments of the detection."""
 
 GROWTH = 20.0
-"""The growth of the masks of the kept segments and the target sources in the
-cutout stage (AD-051)."""
+"""The growth of the masks of the kept segments in the cutout stage (AD-051);
+the target sources grow by their own ``growth``, two widths of a point source
+in the smoothed image."""
 
 RECURRENCE_PIXELS = 3.0
 """Two false sources closer than this, in pixels, are the same source."""
@@ -239,7 +240,7 @@ def _growth_stays_beyond_r_in(release):
     found = release.target_sources
     inside = _distance(found.pixels.shape, found.x0, found.y0) < found.r_in
 
-    return not np.any(found.mask(GROWTH) & inside & ~found.pixels)
+    return not np.any(found.mask(found.growth) & inside & ~found.pixels)
 
 
 def _taken_on(found, region):
@@ -324,7 +325,7 @@ def test_a_smooth_body_gets_no_more_false_sources_than_the_sky(name) -> None:
         )
         counts.append(len(peaks))
         positions.append(peaks)
-        masks = found.mask(GROWTH) | grown(
+        masks = found.mask(found.growth) | grown(
             release.kept_segments(detection.labels), GROWTH
         )
         shares.append(np.count_nonzero(masks & region) / np.count_nonzero(region))

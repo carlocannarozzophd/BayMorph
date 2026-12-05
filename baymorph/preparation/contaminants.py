@@ -143,16 +143,17 @@ q = 0.2 body, and the circle none."""
 TARGET_SOURCE_GROWTH_WIDTHS = 2.0
 """Growth of the mask of a target source, in widths ``w_d`` of a point source
 in the smoothed image, limited to the radii beyond ``r_in`` (the pixels of the
-source itself are masked whole): about 11 pixels for an ACS-like PSF of 0.10
-arcseconds on 0.03 arcsecond pixels, 13 for a DECam-like PSF of 1.1
-arcseconds on 0.262 arcsecond pixels, and 9.4 without a usable PSF FWHM in
-the header. A target source lies on the body of the galaxy, where every
-masked pixel removes light of the target: on a synthetic n = 4 body of
-effective radius 40 pixels and an n = 2.5 body of 10 pixels, a source 2
-pixels beyond ``r_in`` masked 2.7 and 4.5 per cent of the flux with a growth
-of 11.2 pixels, against 5.7 and 8.3 per cent with the 20 pixels of the kept
-segments (AD-051), which were set for sources beside the target on 0.21
-arcsecond pixels."""
+source itself are masked whole): 11.5 pixels for an ACS-like PSF of 0.10
+arcseconds on 0.03 arcsecond pixels, 12.6 for a DECam-like PSF of 1.1
+arcseconds on 0.262 arcsecond pixels, and 9.42 without a usable PSF FWHM in
+the header, whatever the true PSF. A target source lies on the body of the
+galaxy, where every masked pixel removes light of the target: on a synthetic
+n = 4 body of effective radius 40 pixels and an n = 2.5 body of 10 pixels,
+both at q = 0.7 under a PSF of 3 pixels, a compact source 2 pixels beyond
+``r_in``, masked whole with its growth limited to ``r_in``, masked 2.5 and 3.9
+per cent of the flux with a growth of 11.2 pixels, against 4.9 and 6.5 per
+cent with the 20 pixels of the kept segments (AD-051), which were set for
+sources beside the target on 0.21 arcsecond pixels."""
 
 INSIDE_R_IN = "its largest excess lies inside r_in"
 """Why a group is not a target source: its largest excess lies closer to the
@@ -778,7 +779,9 @@ class TargetSources:
         image (:data:`WIDTH_FROM_IMAGE`).
     w_d : float
         The width of a point source in the smoothed image that sets the area
-        of a compact group: ``w_header``, or the smoothing alone without it.
+        of a compact group and, times :data:`TARGET_SOURCE_GROWTH_WIDTHS`,
+        the growth of the mask of a target source: ``w_header``, or the
+        smoothing alone without it.
     r_in_source : str
         The width that sets ``r_in``: :data:`WIDTH_FROM_HEADER` or
         :data:`WIDTH_FROM_IMAGE`.

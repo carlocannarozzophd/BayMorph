@@ -58,7 +58,12 @@ from baymorph.preparation.cutout import (
 )
 from baymorph.preparation.detection import SMOOTHING_SIGMA
 from baymorph.preparation.identity import stage_identity
-from baymorph.preparation.masks import read_curated_mask, zero_pixels
+from baymorph.preparation.masks import (
+    excluded_pixels,
+    fitting_mask,
+    read_curated_mask,
+    zero_pixels,
+)
 from baymorph.preparation.opening import open_image
 from baymorph.preparation.profile import (
     CALIBRATED_ERROR,
@@ -78,6 +83,7 @@ from baymorph.preparation.profile import (
     monotone_fit,
 )
 from baymorph.preparation.schema import read_preparation_settings
+from baymorph.preparation.sky import measure_sky
 from baymorph.preparation.store import ProductStore
 from baymorph.preparation.target import resolve_target
 
@@ -1076,8 +1082,10 @@ def test_compact_sources_on_the_target_enter_the_profile_masks(
     # A star of 50 sky scales and a FWHM of 2.5 pixels on the disc of a
     # galaxy, 130 pixels from its centre, beyond the inner radius: the star
     # lies inside the target segment, the release finds it as a target
-    # source, and the profile leaves out its mask, grown like the masks of
-    # the other sources. With preparation.masking.target_sources false the
+    # source, and the profile and the fitting mask leave out its mask, grown
+    # by two widths of a point source (9.42 pixels without a FWHM in the
+    # header), not by the 20 pixels of the other sources. With
+    # preparation.masking.target_sources false the
     # star stays in the profile.
     shape = (601, 601)
     rows, columns = np.indices(shape)
@@ -1110,6 +1118,11 @@ def test_compact_sources_on_the_target_enter_the_profile_masks(
     assert taken["radius"] > sources.r_in
     assert np.count_nonzero(mask) > 0
     assert np.all(masks[0][mask])
+    assert not np.all(masks[0][sources.mask(20.0)])
+    excluded = excluded_pixels(opened, cutout)
+    made = fitting_mask(cutout, excluded, measure_sky(opened, cutout, excluded))
+    assert np.array_equal(made.components["target_sources"], mask[made.slices])
+    assert made.record["contaminants"]["target_source_growth"] == sources.growth
     assert cutout.record["release"]["target_sources"]["count"] == 1
     assert off.release.target_sources is None
     assert off.record["release"]["target_sources"] is None
