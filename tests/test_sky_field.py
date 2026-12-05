@@ -432,7 +432,7 @@ def test_the_record_of_a_fit_is_json():
     assert payload["flags"] == record.flags == []
 
 
-def test_prior_bound_contacts_follow_the_measure_of_each_prior():
+def test_prior_bound_contacts_follow_the_support_of_each_prior():
     shape = (21, 21)
     factory = ObservedModelFactory("single_sersic", psf=_psf())
     priors = {

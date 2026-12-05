@@ -1703,3 +1703,32 @@ def test_a_header_fwhm_converted_for_a_gaussian_psf_is_among_the_warnings(
     assert "The FWHM of the FITS header, 2.5 px, includes the pixel" in notes[0]
     assert notes[0] in proposal.provenance["warnings"]
     assert notes[0] in proposal.summary()
+
+
+def test_an_untested_gaussian_fwhm_warns_once_and_enters_the_proposal(
+    tmp_path: Path,
+    stages: list[dict],
+) -> None:
+    """One warning on screen; the proposal and its report record it."""
+    import warnings
+
+    fits_path = _write_coadd(tmp_path)
+    advisor = ObservationAdvisor(fits_path, target_position=(40.0, 40.0))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        proposal = advisor.propose_config(
+            output_path=tmp_path / "coadd.yaml",
+            outputs_root=tmp_path / "runs",
+            psf_type="gaussian",
+            gaussian_fwhm_pixels=1.5,
+        )
+
+    untested = "outside the FWHM range in which the rendering of a Gaussian PSF"
+    shown = [w for w in caught if untested in str(w.message)]
+    recorded = [w for w in proposal.warnings if untested in w]
+
+    assert len(shown) == 1
+    assert len(recorded) == 1
+    assert recorded[0] == str(shown[0].message)
+    assert recorded[0] in proposal.provenance["warnings"]

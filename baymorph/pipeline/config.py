@@ -1379,37 +1379,54 @@ def _require_psf_validated_support(
         )
 
 
-def _warn_untested_gaussian_fwhm(psf_config: Any, *, location: str) -> None:
-    """Warn when a Gaussian PSF lies outside its tested FWHM range.
+def _untested_gaussian_fwhm_message(psf_config: Any, *, location: str) -> str | None:
+    """Return the warning for a Gaussian PSF outside its tested FWHM range.
 
     Parameters
     ----------
     psf_config : mapping
         The ``psf`` section; nothing is checked unless its type is
-        ``gaussian`` and its FWHM a number, which other checks require.
+        ``gaussian`` and its FWHM a finite positive number, which other
+        checks require.
     location : str
         Where the FWHM is declared, named in the message.
 
-    Warns
-    -----
-    UserWarning
-        If the FWHM lies outside
-        :data:`baymorph.models.validated_domains.GAUSSIAN_PSF_TESTED_FWHM`.
+    Returns
+    -------
+    str or None
+        The message when the FWHM lies outside
+        :data:`baymorph.models.validated_domains.GAUSSIAN_PSF_TESTED_FWHM`,
+        None otherwise.
     """
     from baymorph.models.validated_domains import gaussian_psf_fwhm_warning
 
     if not isinstance(psf_config, Mapping):
-        return
+        return None
 
     if str(psf_config.get("type", "")).strip().lower() != "gaussian":
-        return
+        return None
 
     fwhm = (psf_config.get("gaussian") or {}).get("fwhm")
 
-    if not isinstance(fwhm, Real) or isinstance(fwhm, bool):
-        return
+    if (
+        not isinstance(fwhm, Real)
+        or isinstance(fwhm, bool)
+        or not (math.isfinite(fwhm) and fwhm > 0.0)
+    ):
+        return None
 
-    message = gaussian_psf_fwhm_warning(float(fwhm), location=location)
+    return gaussian_psf_fwhm_warning(float(fwhm), location=location)
+
+
+def _warn_untested_gaussian_fwhm(psf_config: Any, *, location: str) -> None:
+    """Warn when a Gaussian PSF lies outside its tested FWHM range.
+
+    Warns
+    -----
+    UserWarning
+        With the message of :func:`_untested_gaussian_fwhm_message`.
+    """
+    message = _untested_gaussian_fwhm_message(psf_config, location=location)
 
     if message is not None:
         warnings.warn(message, UserWarning, stacklevel=3)

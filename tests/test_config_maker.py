@@ -1206,9 +1206,15 @@ def test_a_gaussian_fwhm_outside_the_tested_range_warns(tmp_path, fwhm):
             gaussian_fwhm_pixels=fwhm,
         )
 
+    message = next(
+        str(warning.message)
+        for warning in caught
+        if _UNTESTED_FWHM in str(warning.message)
+    )
+
     assert config["psf"]["gaussian"]["fwhm"] == fwhm
-    assert f"psf.gaussian.fwhm is {fwhm:g} px" in str(caught[0].message)
-    assert "2 to 5 px" in str(caught[0].message)
+    assert f"psf.gaussian.fwhm is {fwhm:g} px" in message
+    assert "2 to 5 px" in message
 
 
 @pytest.mark.parametrize("fwhm", [2.0, 3.5, 5.0])
@@ -1229,3 +1235,16 @@ def test_a_gaussian_fwhm_inside_the_tested_range_is_silent(tmp_path, fwhm):
         )
 
     assert not [w for w in caught if _UNTESTED_FWHM in str(w.message)]
+
+
+@pytest.mark.parametrize("fwhm", [-1.0, 0.0, float("nan"), float("inf"), True])
+def test_an_invalid_gaussian_fwhm_gets_no_range_warning(fwhm):
+    """Other checks refuse such a FWHM; the range warning says nothing of it."""
+    from baymorph.pipeline.config import _untested_gaussian_fwhm_message
+
+    psf = {"type": "gaussian", "gaussian": {"fwhm": fwhm}}
+
+    assert _untested_gaussian_fwhm_message(psf, location="psf.gaussian.fwhm") is None
+    assert _untested_gaussian_fwhm_message(
+        {"type": "gaussian", "gaussian": {"fwhm": 1.5}}, location="psf.gaussian.fwhm"
+    ).startswith("psf.gaussian.fwhm is 1.5 px, outside the FWHM range")

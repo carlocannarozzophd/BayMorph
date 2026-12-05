@@ -34,6 +34,7 @@ from baymorph.pipeline.calibration_bridges import (
 )
 from baymorph.pipeline.config import (
     DEFAULT_CONFIG,
+    _untested_gaussian_fwhm_message,
     load_resolved_config,
     resolve_config,
     validate_fit_priors,
@@ -2490,6 +2491,7 @@ class ObservationAdvisor:
 
         # A Gaussian FWHM converted from the header is stated with both
         # values among the warnings, so the summary and the report hold it.
+        # Every chosen model is validated below, once.
         psf_notes: list[str] = []
         config = self.make_config(
             output_path=None,
@@ -2498,6 +2500,7 @@ class ObservationAdvisor:
                 parameter: deepcopy(proposal.prior)
                 for parameter, proposal in proposals[first].items()
             },
+            _require_complete_priors=False,
             _psf_notes=psf_notes,
             **config_options,
         )
@@ -2536,6 +2539,15 @@ class ObservationAdvisor:
             }
             for name in chosen
         }
+
+        # The warning of a Gaussian PSF outside its tested FWHM range goes
+        # into the proposal too, so its report records it.
+        untested_fwhm = _untested_gaussian_fwhm_message(
+            resolved["psf"], location="psf.gaussian.fwhm"
+        )
+
+        if untested_fwhm is not None:
+            warnings.append(untested_fwhm)
 
         # The priors of the centre stay about the target position (AD-055):
         # the centre of the prepared target must lie within them, as the fit

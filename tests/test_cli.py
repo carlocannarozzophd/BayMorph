@@ -1251,3 +1251,45 @@ def test_a_stop_of_the_psf_star_screen_prints_its_account(
     )
     assert error[2].startswith("baymorph:   group at 1.330 px: 7 within 5 per cent")
     assert error[3] == "baymorph:   taken for the stars: the group at 1.330 px"
+
+
+def test_config_command_prints_the_fwhm_converted_from_the_header(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The command states the header FWHM and the Gaussian before the pixel."""
+    fits_path = tmp_path / "seeing.fits"
+    output_path = tmp_path / "seeing.yaml"
+
+    _write_fits(fits_path)
+
+    with fits.open(fits_path, mode="update") as hdul:
+        hdul[0].header["FWHM"] = 2.5
+        hdul[0].header["FWHMUNIT"] = "pixels"
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "baymorph",
+            "config",
+            str(fits_path),
+            "--target-center",
+            "--psf",
+            "gaussian",
+            "--uniform-prior",
+            "flux",
+            "1",
+            "1000",
+            "--output",
+            str(output_path),
+        ],
+    )
+
+    assert main() == 0
+
+    printed = capsys.readouterr().out
+
+    # sqrt(2.5**2 - 8 ln 2 / 12) = 2.40581 px.
+    assert "the FWHM of the Gaussian before the pixel, 2.40581 px" in printed
+    assert "The FWHM of the FITS header, 2.5 px, includes the pixel" in printed

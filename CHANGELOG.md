@@ -91,10 +91,10 @@ and the project follows Semantic Versioning in spirit.
   was broader than the stars of the image by the pixel: by 5.9 % in FWHM at
   a header FWHM of 2 px and by 10.7 % at 1.5 px.
   A header FWHM of `F` px is now written as `sqrt(F**2 - 0.462)` px, the
-  Gaussian of the same second moment, both values are stated in a comment
+  Gaussian of the same second moment. Both values are stated in a comment
   above the `psf` section of the written file and printed by
-  `baymorph config`, or, with `--advise`, among the warnings of the proposal
-  and of its report, and a header FWHM of at most 0.68 px, which cannot
+  `baymorph config`, or, with `--advise`, given among the warnings of the
+  proposal and of its report. A header FWHM of at most 0.68 px, which cannot
   include the pixel, is refused. A FWHM given with `--gaussian-fwhm-pixels`
   or `gaussian_fwhm_pixels` is the Gaussian before the pixel and is written
   as given.
