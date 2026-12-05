@@ -1921,7 +1921,7 @@ def test_the_disc_structure_of_an_s0_is_recorded_and_not_taken() -> None:
 
 def test_a_bright_star_is_a_target_source_whatever_its_area() -> None:
     # A star at a peak S/N of 12 with four spikes of 18 px whose ridge, 10 px
-    # from its core, is at an S/N of 5. Its group exceeds four areas of a
+    # from its core, is at an S/N of 8. Its group exceeds four areas of a
     # point source of its peak, so it is not compact, but its peak exceeds
     # three times the local excess. The deblending is off (a contrast of 1),
     # so that the star stays in the target segment: with the contrast of the
@@ -1937,7 +1937,7 @@ def test_a_bright_star_is_a_target_source_whatever_its_area() -> None:
     local = SMOOTHED_SKY * math.sqrt(
         1.0 + ndimage.gaussian_filter(model, SMOOTHING_SIGMA)[row, column] / GAIN
     )
-    spikes *= 5.0 * local / ndimage.gaussian_filter(spikes, SMOOTHING_SIGMA)[
+    spikes *= 8.0 * local / ndimage.gaussian_filter(spikes, SMOOTHING_SIGMA)[
         row, column + 10
     ]
     star = _scaled_to_snr(_point(shape, x, y), model, x, y, 12.0) + spikes

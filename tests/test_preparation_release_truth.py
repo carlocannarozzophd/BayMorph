@@ -1,7 +1,8 @@
 """The release and the target sources on synthetic bodies, over many seeds.
 
 These tests check the release of the stage, with its detection made on the
-same image, against known answers that only many noise realizations give:
+same image in one pass, as the stage makes it, against known answers that
+only many noise realizations give:
 
 - on smooth bodies without any contaminant, the target sources and the kept
   segments that the release leaves on the body number no more than the false
@@ -10,8 +11,9 @@ same image, against known answers that only many noise realizations give:
   their axis ratio off by 0.05, adds no more target sources than the scatter
   of the count with centred annuli allows;
 - on the n = 4 body, compact sources at a peak S/N of 20 in the smoothed image
-  are found as target sources, and no target source has a pixel inside the
-  inner radius.
+  are found as target sources when the detection leaves them inside the
+  target segment, the release masks them all, and no target source has a
+  pixel inside the inner radius.
 
 Each image is synthetic, made in the test from explicit seeds; the bodies are
 convolved with a Gaussian PSF of FWHM 2.5 px, and their peak pixel has an S/N
@@ -464,9 +466,9 @@ SOURCE_SIGMA = 1.7
 """The width of the injected Gaussian sources, in pixels."""
 
 NO_DEBLENDING = 1.0
-"""The deblending contrast that splits nothing, so that every source on the
-body stays inside the target segment, where only the target sources can find
-it."""
+"""The deblending contrast that splits nothing, so that a source on the body
+stays inside the target segment, where only the target sources can find it,
+unless the detection finds it apart from the body."""
 
 
 def _placements(model, component):
@@ -513,11 +515,12 @@ def _place_of(detection, label, release, row, column, hit):
 
 
 def _completeness(name, component, smallest, *, contrast, levels):
-    """Return, for each peak S/N of ``levels``, the sources found as target
-    sources and the sources that the release masks (as a target source or
-    inside a kept segment) on a body, 20 seeds x 5 radii, with the deblending
-    ``contrast``, and print the completeness by radius and where the release
-    puts each source."""
+    """Return, for each peak S/N of ``levels``, the radius of each source,
+    whether it was found as a target source and where the release puts it
+    (:func:`_place_of`), and whether the release masks it (as a target
+    source or inside a kept segment), on a body, 20 seeds x 5 radii, with the
+    deblending ``contrast``; print the completeness by radius and where the
+    release puts the sources."""
     model = _body(name, smallest)
     side = model.shape[0]
     centre = (side - 1) / 2.0
@@ -556,8 +559,8 @@ def _completeness(name, component, smallest, *, contrast, levels):
                     and math.hypot(group["x"] - x, group["y"] - y) <= 3.0
                     for group in release.target_sources.groups
                 )
-                found[snr].append((radius, hit))
                 place = _place_of(detection, label, release, row, column, hit)
+                found[snr].append((radius, hit, place))
                 masked[snr].append(place in ("target sources", "kept segments"))
                 places[snr][place] = places[snr].get(place, 0) + 1
 
@@ -566,7 +569,7 @@ def _completeness(name, component, smallest, *, contrast, levels):
     r_e = max(component.r_e for component in BODIES[name])
 
     for snr, results in found.items():
-        hits = sum(hit for _, hit in results)
+        hits = sum(hit for _, hit, _ in results)
         bins = []
 
         for low, high, title in (
@@ -574,7 +577,7 @@ def _completeness(name, component, smallest, *, contrast, levels):
             (r_e, 2.0 * r_e, "1-2 R_e"),
             (2.0 * r_e, np.inf, "beyond 2 R_e"),
         ):
-            chosen = [hit for radius, hit in results if low <= radius < high]
+            chosen = [hit for radius, hit, _ in results if low <= radius < high]
             bins.append(f"{title} {sum(chosen)}/{len(chosen)}")
 
         print(f"{name}, S/N {snr:g}: found {hits}/{len(results)}; " + ", ".join(bins))
@@ -599,22 +602,33 @@ def test_sources_inside_the_target_segment_are_found_as_target_sources() -> None
     # One Gaussian source of 1.7 px per image on the n = 4 body, at a peak
     # S/N of 20 and of 10 in the smoothed image over the local smoothed noise
     # of the body, at a random angle and five elliptical radii between 1.5
-    # r_in and the 1 s isophote, 20 seeds each, detected without deblending
-    # so that every source stays inside the target segment. A source is
-    # found when a target source peaks within 3 px of it; at S/N 20, 95 per
-    # cent are.
+    # r_in and the 1 s isophote, 20 seeds each, detected without deblending,
+    # so that a source stays inside the target segment unless the detection
+    # finds it apart from the body: the threshold of one pass, which the light
+    # of the body raises, does so for a few at the outer radii, and the
+    # release keeps their segments. A source inside the target segment is
+    # found when a target source peaks within 3 px of it. At S/N 20, at least
+    # 90 per cent stay inside, 95 per cent of those are found, and the
+    # release masks 95 per cent of all.
     start = time.perf_counter()
-    found, _ = _completeness(
+    found, masked = _completeness(
         "n = 4, q = 0.8",
         BODIES["n = 4, q = 0.8"][0],
         513,
         contrast=NO_DEBLENDING,
         levels=(20.0, 10.0),
     )
-    hits = sum(hit for _, hit in found[20.0])
+    inside = [
+        hit
+        for _, hit, place in found[20.0]
+        if place in ("target sources", "target segment, not taken")
+    ]
+    print(f"S/N 20: inside the target segment {len(inside)}, found {sum(inside)}")
     print(f"{time.perf_counter() - start:.0f} s")
 
-    assert hits >= 0.95 * len(found[20.0])
+    assert len(inside) >= 0.9 * len(found[20.0])
+    assert sum(inside) >= 0.95 * len(inside)
+    assert sum(masked[20.0]) >= 0.95 * len(masked[20.0])
 
 
 def test_compact_sources_on_the_body_are_masked_by_the_release() -> None:

@@ -865,8 +865,10 @@ def test_an_image_without_noise_stops_with_the_remedy(tmp_path) -> None:
     # Mocks without noise. On a sky of zero the far sky holds the smooth wings
     # of an exponential galaxy, which the check of the far sky sees. With a
     # sky of 10 added, those wings fall below the precision of the pixels
-    # beyond about 90 pixels, and the detection finds no scatter at all, as
-    # on a flat image. The wings of a galaxy of index 4 reach the far sky.
+    # beyond about 90 pixels: the detection of one pass takes the light of the
+    # galaxy for scatter, and the far sky has none about its plane beyond the
+    # rounding of its values. A flat image gives the detection no scatter at
+    # all. The wings of a galaxy of index 4 reach the far sky.
     shape = (601, 601)
     exponential = _sersic(shape, *CENTRE)
     index_4 = _sersic(shape, *CENTRE, re=50.0, n=4.0, q=0.67, theta=0.5)
@@ -876,11 +878,15 @@ def test_an_image_without_noise_stops_with_the_remedy(tmp_path) -> None:
         r"scatter between horizontally adjacent pixels.* below 0\.1: that scale "
         "measures smooth light, not noise"
     )
+    constant = (
+        f"^{remedy} The far sky beyond .* pixels from the target position has no "
+        "scatter about its plane"
+    )
     detection = f"^{remedy} The detection finds no scatter about the sky plane"
 
     for name, image, message in (
         ("exponential.fits", exponential, far_sky),
-        ("exponential_on_sky.fits", exponential + 10.0, detection),
+        ("exponential_on_sky.fits", exponential + 10.0, constant),
         ("flat.fits", np.full(shape, 10.0), detection),
         ("index_4_on_sky.fits", index_4 + 10.0, far_sky),
     ):
@@ -979,9 +985,14 @@ def test_the_check_of_the_noise_stops_on_smooth_light_and_strong_smoothing() -> 
     with pytest.raises(ValueError, match="holds no noise.*below 0.1"):
         cutout_module._check_noise(0.05 * columns, region, 1.0, 150.0)
 
-    for scale in (0.0, math.nan):
+    # A scale within the rounding of the values of the far sky is none: a
+    # constant far sky leaves its plane only that rounding.
+    for scale in (0.0, math.nan, 1e-15):
         with pytest.raises(ValueError, match="holds no noise.*no scatter about"):
             cutout_module._check_noise(white, region, scale, 150.0)
+
+    with pytest.raises(ValueError, match="holds no noise.*no scatter about"):
+        cutout_module._check_noise(np.full(shape, 10.0), region, 3.8e-15, 150.0)
 
     # A far sky of isolated pixels has no neighbours to compare.
     checkerboard = np.indices(shape).sum(axis=0) % 2 == 0
@@ -1208,9 +1219,10 @@ def test_the_fwhm_of_the_psf_is_taken_only_from_a_usable_reading(
 def test_the_warnings_of_the_threshold_and_of_the_zeros_are_kept(
     tmp_path, monkeypatch
 ) -> None:
-    # The detection warns when its threshold could not be measured on the
-    # sky alone, the zeros when they cannot be told from data: the stage
-    # keeps both, in that order, after those of the target segment.
+    # A detection of two passes warns when its threshold could not be
+    # measured on the sky alone, the zeros when they cannot be told from
+    # data: the stage keeps both, in that order, after those of the target
+    # segment.
     find, zeros_of = cutout_module.detect, cutout_module.zero_pixels
     monkeypatch.setattr(
         cutout_module,
@@ -1570,8 +1582,8 @@ def test_the_rules_of_the_stage_enter_the_identity_and_the_record(
 
 
 def test_the_stage_is_version_4_by_default(tmp_path, monkeypatch) -> None:
-    # Version 4: the detection measures its threshold on the sky alone and
-    # leaves out the zeros, the release reads the local excess and masks the
+    # Version 4: the detection keeps the threshold of one pass and leaves
+    # out the zeros, the release reads the local excess and masks the
     # compact sources on the target, and the far sky must hold noise. As in
     # version 3, the release keeps the ellipse of the target segment in both
     # passes and leaves out of the level of the second the masks of the first
@@ -1614,7 +1626,8 @@ def test_the_stage_is_version_4_by_default(tmp_path, monkeypatch) -> None:
     assert record["settings"]["target_sources"] is True
     assert cutout.release.target_sources is not None
     assert release["target_sources"] == cutout.release.target_sources.as_dict()
-    assert record["detection"]["settings"]["threshold_passes"] == 2
+    assert record["detection"]["settings"]["threshold_passes"] == 1
+    assert record["detection"]["threshold_measurement"]["rule"] == "one pass"
     assert (record["release_rule"], record["weight_rule"]) == (
         RELEASE_KEPT_OUT,
         CALIBRATED_ERROR,
@@ -1638,7 +1651,8 @@ def test_the_stage_is_version_4_by_default(tmp_path, monkeypatch) -> None:
     assert stated["minimum_sector_pixels"] == CALIBRATED_SECTOR_PIXELS
     assert stated["far_sky_minimum_sector_pixels"] == FAR_SKY_SECTOR_PIXELS
     assert stated["calibration_annuli"] == CALIBRATION_ANNULI
-    assert stated["detection_threshold_passes"] == DETECTION_THRESHOLD_PASSES == 2
+    assert stated["detection_threshold_passes"] == DETECTION_THRESHOLD_PASSES == 1
+    assert stated["detection_threshold"].startswith("one pass")
     assert stated["target_source_growth_widths"] == TARGET_SOURCE_GROWTH_WIDTHS == 2
     assert stated["noise_free_ratio"] == NOISE_FREE_RATIO == 0.1
     assert "zeros" in stated["detection_leaves_out"]
@@ -1702,20 +1716,20 @@ VERSION_2_NUMBERS = {
         "bounds": {"xmin": 173, "xmax": 428, "ymin": 173, "ymax": 428},
         # Version 4: the release reads the local excess, so the noise radius moves.
         "radii": (106.11493962009101, 117.15946776726959),
-        # Version 4: the local excess and the threshold measured on the sky alone.
-        "kept": (*range(2, 12), 13, 15, 16, 26, 87, 94, 97, 99, *range(101, 113)),
+        # Version 4: the local excess.
+        "kept": (*range(1, 11), 12, 15, 16, 25, 84, 91, 94, 96, 97, *range(99, 111)),
         "released": (
-            1,
-            12,
+            11,
+            13,
             14,
-            *range(17, 26),
-            *range(27, 57),
-            *range(58, 87),
-            *range(88, 94),
+            *range(17, 25),
+            *range(26, 55),
+            *range(56, 84),
+            *range(85, 91),
+            92,
+            93,
             95,
-            96,
             98,
-            100,
         ),
     },
 }

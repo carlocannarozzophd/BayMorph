@@ -10,10 +10,12 @@ changes:
 - the sky of the smoothed image is a plane fitted with sigma clipping, not a
   constant, and the threshold is measured on the image less that plane, so a
   sky gradient no longer raises the threshold and hides faint sources;
-- the threshold is measured on the sky alone: a second pass leaves out of the
-  fit of the plane and of its scale the segments of the first pass, each grown
-  in proportion to its size, so the light of a bright galaxy no longer raises
-  the threshold and hides the faint sources about it;
+- on request, the threshold is measured on the sky alone: a second pass
+  leaves out of the fit of the plane and of its scale the segments of the
+  first pass, each grown in proportion to its size, so the light of a bright
+  galaxy no longer raises the threshold and hides the faint sources about it.
+  The detection makes one pass unless two are asked, and the cutout stage
+  makes one (:data:`baymorph.preparation.cutout.DETECTION_THRESHOLD_PASSES`);
 - the map of segments before the deblending is kept beside the deblended
   map, so that a segment can be traced to the detection it was split from
   (:func:`baymorph.preparation.target.select_target_segment`).
@@ -253,7 +255,7 @@ def detect(
     n_pixels: int = 20,
     n_levels: int = 32,
     contrast: float = 0.001,
-    threshold_passes: int = 2,
+    threshold_passes: int = 1,
 ) -> Detection:
     """Detect and deblend the sources of an image.
 
@@ -295,9 +297,10 @@ def detect(
     contrast : float, default=0.001
         Smallest fraction of the flux of a detection that a deblended segment
         holds.
-    threshold_passes : {1, 2}, default=2
-        The passes of the threshold: 2, the rule of the preparation, measures
-        it on the sky alone; 1 keeps the first pass, as before that rule.
+    threshold_passes : {1, 2}, default=1
+        The passes of the threshold: 1, the rule of the cutout stage, measures
+        it on the whole image, the excluded pixels left out; 2 measures it on
+        the sky alone, an option that the cutout stage does not take.
 
     Returns
     -------

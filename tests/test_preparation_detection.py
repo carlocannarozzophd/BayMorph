@@ -1,16 +1,18 @@
 """The detection of sources for the preparation.
 
 The detection is the one of 0.6 with three changes: the sky of the smoothed
-image is a clipped plane, so a gradient no longer raises the threshold; the
-threshold is measured on the sky alone, in a second pass that leaves out the
-segments of the first, each grown in proportion to its size; and the map
-before the deblending is kept. These tests check the three changes and the
-rules the detection keeps: excluded pixels take no part, the settings are
-checked, and an image without sources gives empty maps. For the second pass
-they check the threshold on white and correlated noise against its known
-value, on a galaxy that fills most of a large image against that of the sky
-alone, the floors of the pixels it needs, the mesh diagnostic, and that one
-pass repeats the detection before that rule exactly.
+image is a clipped plane, so a gradient no longer raises the threshold; on
+request, the threshold is measured on the sky alone, in a second pass that
+leaves out the segments of the first, each grown in proportion to its size;
+and the map before the deblending is kept. These tests check the three
+changes and the rules the detection keeps: excluded pixels take no part, the
+settings are checked, and an image without sources gives empty maps. They
+check the threshold on white and correlated noise against its known value in
+one pass, the default and the rule of the cutout stage, and in two; that one
+pass repeats the detection before the second pass existed exactly; and, for
+the second pass, the threshold on a galaxy that fills most of a large image
+against that of the sky alone, the floors of the pixels it needs and the mesh
+diagnostic.
 """
 
 from __future__ import annotations
@@ -181,6 +183,7 @@ def test_the_maps_are_read_only_and_record_their_settings() -> None:
 
     assert detection.settings["n_pixels"] == 20
     assert detection.settings["smoothing_sigma"] == SMOOTHING_SIGMA
+    assert detection.settings["threshold_passes"] == 1
 
 
 @pytest.mark.parametrize(
@@ -208,7 +211,7 @@ def test_a_plane_needs_three_pixels() -> None:
         fit_sky_plane(image, excluded)
 
 
-# --- The threshold from the sky alone ------------------------------------------------
+# --- The threshold, in one pass and from the sky alone -------------------------------
 
 FWHM_PER_SIGMA = 2.0 * math.sqrt(2.0 * math.log(2.0))
 SMOOTHED_WHITE_SCALE = 1.0 / (4.0 * math.sqrt(math.pi))
@@ -220,23 +223,35 @@ CORRELATION_SIGMA = 0.4963
 white noise to a lag-1 correlation of 0.254."""
 
 
-def test_on_white_noise_the_threshold_is_that_of_the_smoothed_noise() -> None:
+@pytest.mark.parametrize(
+    ("passes", "rule"), [(1, THRESHOLD_ONE_PASS), (2, THRESHOLD_AREA_SCALED)]
+)
+def test_on_white_noise_the_threshold_is_that_of_the_smoothed_noise(
+    passes, rule
+) -> None:
     # No source on 1024 x 1024 pixels of white noise of unit scale: the
     # threshold above the plane is n_sigma times the scale of the smoothed
-    # noise, 3 / (4 sqrt(pi)) = 0.423, within 5 per cent.
-    detection = detect(np.random.default_rng(101).normal(0.0, 1.0, (1024, 1024)))
+    # noise, 3 / (4 sqrt(pi)) = 0.423, within 5 per cent, in one pass, the
+    # rule of the cutout stage, and in two.
+    detection = detect(
+        np.random.default_rng(101).normal(0.0, 1.0, (1024, 1024)),
+        threshold_passes=passes,
+    )
 
     assert 3.0 * SMOOTHED_WHITE_SCALE == pytest.approx(0.423, abs=5e-4)
     assert abs(detection.threshold / (3.0 * SMOOTHED_WHITE_SCALE) - 1.0) <= 0.05
-    assert detection.threshold_passes == 2
-    assert detection.threshold_rule == THRESHOLD_AREA_SCALED
+    assert detection.threshold_passes == passes
+    assert detection.threshold_rule == rule
 
 
-def test_on_correlated_noise_the_threshold_is_that_of_the_smoothed_noise() -> None:
+@pytest.mark.parametrize("passes", [1, 2])
+def test_on_correlated_noise_the_threshold_is_that_of_the_smoothed_noise(
+    passes,
+) -> None:
     # White noise smoothed by a Gaussian kernel of 0.4963 px, whose lag-1
     # correlation, computed here from the kernel itself, is 0.254. The
     # threshold is n_sigma times the clipped scale of the same noise smoothed
-    # by the detection, within 5 per cent.
+    # by the detection, within 5 per cent, in one pass and in two.
     impulse = np.zeros(41)
     impulse[20] = 1.0
     kernel = ndimage.gaussian_filter1d(impulse, CORRELATION_SIGMA)
@@ -246,7 +261,7 @@ def test_on_correlated_noise_the_threshold_is_that_of_the_smoothed_noise() -> No
     # scale of the correlated noise is the sum of the squares of one.
     noise = ndimage.gaussian_filter(white, CORRELATION_SIGMA) / np.sum(kernel**2)
 
-    detection = detect(noise)
+    detection = detect(noise, threshold_passes=passes)
     _, scale = fit_sky_plane(ndimage.gaussian_filter(noise, SMOOTHING_SIGMA))
 
     assert correlation == pytest.approx(0.254, abs=5e-4)
@@ -259,10 +274,10 @@ def test_on_a_galaxy_that_fills_the_image_the_threshold_is_that_of_the_sky_alone
     # 0.3 rad and a flux of 4e6, convolved with a Gaussian PSF of FWHM 2.74
     # px, at the centre of 1451 x 1451 pixels on a sky of 100 with white
     # noise of scale 2.598, drawn first from the seed 1212; I_e is 3.77 noise
-    # scales. With and without a tilt of 0.49 noise scales across the image,
-    # the threshold is that of the same noise without the galaxy, within 5 per
-    # cent; the first pass, the threshold before this rule, errs high by about
-    # half.
+    # scales. With two passes, with and without a tilt of 0.49 noise scales
+    # across the image, the threshold is that of the same noise without the
+    # galaxy, within 5 per cent; the first pass, the threshold of one pass and
+    # of the cutout stage, errs high by about half.
     shape = (1451, 1451)
     centre, scale, sky = 725.0, 2.598, 100.0
     noise = np.random.default_rng(1212).normal(0.0, scale, shape)
@@ -279,9 +294,9 @@ def test_on_a_galaxy_that_fills_the_image_the_threshold_is_that_of_the_sky_alone
     galaxy = ndimage.gaussian_filter(galaxy, 2.74 / FWHM_PER_SIGMA)
     tilt = 0.49 * scale * (columns - centre) / shape[1]
 
-    flat = detect(sky + noise)
-    on_galaxy = detect(sky + galaxy + noise)
-    tilted = detect(sky + galaxy + noise + tilt)
+    flat = detect(sky + noise, threshold_passes=2)
+    on_galaxy = detect(sky + galaxy + noise, threshold_passes=2)
+    tilted = detect(sky + galaxy + noise + tilt, threshold_passes=2)
 
     assert i_e / scale == pytest.approx(3.77, abs=0.01)
     assert flat.threshold / scale == pytest.approx(3.0 * SMOOTHED_WHITE_SCALE, rel=0.05)
@@ -347,14 +362,23 @@ def _galaxy_with_neighbours():
 
 
 def test_one_pass_repeats_the_detection_before_the_sky_alone_rule() -> None:
+    # One pass is the default, and the detection of the cutout stage.
     image, excluded = _galaxy_with_neighbours()
 
     detection = detect(image, excluded=excluded, threshold_passes=1)
+    default = detect(image, excluded=excluded)
     expected = _detection_of_one_pass(image, excluded)
 
     for name in ("labels", "parents", "smoothed"):
         assert np.array_equal(getattr(detection, name), expected[name]), name
+        assert np.array_equal(getattr(default, name), expected[name]), name
 
+    assert default.threshold_passes == default.settings["threshold_passes"] == 1
+    assert (default.plane, default.noise, default.threshold) == (
+        detection.plane,
+        detection.noise,
+        detection.threshold,
+    )
     assert detection.plane == expected["plane"]
     assert detection.noise == expected["noise"]
     assert detection.threshold == expected["threshold"]
@@ -384,7 +408,7 @@ def test_when_the_scaled_growth_leaves_too_few_pixels_the_growth_is_fixed() -> N
     # 20 px, about 11 800.
     image = _source_filling(151, 14.0)
 
-    detection = detect(image)
+    detection = detect(image, threshold_passes=2)
     first = detect(image, threshold_passes=1)
     record = json.loads(json.dumps(detection.threshold_record()))
 
@@ -405,7 +429,7 @@ def test_when_even_the_fixed_growth_leaves_too_few_pixels_the_first_pass_is_kept
     # maps, with a warning.
     image = _source_filling(141, 16.0)
 
-    detection = detect(image)
+    detection = detect(image, threshold_passes=2)
     first = detect(image, threshold_passes=1)
     record = json.loads(json.dumps(detection.threshold_record()))
 
@@ -429,7 +453,7 @@ def test_when_even_the_fixed_growth_leaves_too_few_pixels_the_first_pass_is_kept
 
 
 def test_an_image_without_noise_makes_no_second_pass() -> None:
-    detection = detect(np.full((64, 64), 7.0))
+    detection = detect(np.full((64, 64), 7.0), threshold_passes=2)
 
     assert detection.threshold_rule == THRESHOLD_FIRST_PASS_KEPT
     assert detection.threshold_reason.startswith("no noise")
@@ -444,11 +468,14 @@ def test_the_smallest_growth_is_that_of_the_masks_of_the_cutout_stage() -> None:
 
 
 def test_the_mesh_diagnostic_is_measured_or_says_why_not() -> None:
-    measured = detect(_noise((256, 256), seed=21))
-    narrow = detect(_noise((31, 400), seed=22))
+    # The second pass measures the mesh diagnostic.
+    measured = detect(_noise((256, 256), seed=21), threshold_passes=2)
+    narrow = detect(_noise((31, 400), seed=22), threshold_passes=2)
     excluded = np.zeros((200, 200), dtype=bool)
     excluded[:, ::5] = True
-    refused = detect(_noise((200, 200), seed=23), excluded=excluded)
+    refused = detect(
+        _noise((200, 200), seed=23), excluded=excluded, threshold_passes=2
+    )
 
     # On noise alone the median of the boxes holds only noise, and the scale
     # less it stays within a few per cent of the scale about the plane.
@@ -471,7 +498,10 @@ def test_the_passes_of_the_threshold_are_one_or_two(value) -> None:
 
 def test_the_threshold_record_says_how_the_threshold_was_measured() -> None:
     shape = (201, 201)
-    detection = detect(_noise(shape, seed=24) + _blob(shape, 100.0, 100.0, 30.0, 4.0))
+    detection = detect(
+        _noise(shape, seed=24) + _blob(shape, 100.0, 100.0, 30.0, 4.0),
+        threshold_passes=2,
+    )
     record = detection.threshold_record()
 
     assert json.loads(json.dumps(record)) == record

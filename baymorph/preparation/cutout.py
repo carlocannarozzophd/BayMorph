@@ -15,9 +15,9 @@ the galaxy reaches, and reads two radii from it:
 The measurement is the same in both modes:
 
 1. the sources of the working region are detected on the image less a sky
-   plane (:func:`baymorph.preparation.detection.detect`), with the threshold
-   measured on the sky alone: a second pass fits the plane and its scale
-   without the segments of the first, each grown in proportion to its size
+   plane (:func:`baymorph.preparation.detection.detect`), in one pass: the
+   plane and the threshold are measured on the whole working region, so the
+   light of a galaxy that fills it raises the threshold
    (:data:`DETECTION_THRESHOLD_PASSES`). The detection leaves out the pixels
    without data, those of the curated mask, ``data.mask_path``, and the exact
    zeros of an image whose stored values are continuous, which hold no data
@@ -148,8 +148,6 @@ from baymorph.preparation.contaminants import (
     release_segments,
 )
 from baymorph.preparation.detection import (
-    MINIMUM_GROWTH_PIXELS,
-    MINIMUM_THRESHOLD_PIXELS,
     PLANE_CLIP_SIGMA,
     PLANE_MAX_ITERATIONS,
     SMOOTHING_SIGMA,
@@ -210,20 +208,29 @@ kept (:data:`RELEASE_KEPT_OUT`), and weighs the non-increasing fit by the
 calibrated pixel error, with sectors of at least
 :data:`~baymorph.preparation.profile.CALIBRATED_SECTOR_PIXELS` pixels in the
 profile (:data:`~baymorph.preparation.profile.CALIBRATED_ERROR`). Version 4
-measures the threshold of the detection on the sky alone
-(:data:`DETECTION_THRESHOLD_PASSES`), leaves the exact zeros of an image
-whose stored values are continuous out of the detection, the far sky, the
-noise region and the profile, tests the segments with the local excess,
-masks the target sources in the profile, counts the areas without data that
-the data enclose as masked in the completeness of the annuli, and stops on an
-image that holds no noise (:data:`NOISE_FREE_RATIO`)."""
+leaves the exact zeros of an image whose stored values are continuous out of
+the detection, the far sky, the noise region and the profile, tests the
+segments with the local excess, masks the target sources in the profile,
+counts the areas without data that the data enclose as masked in the
+completeness of the annuli, and stops on an image that holds no noise
+(:data:`NOISE_FREE_RATIO`); its detection keeps the threshold of one pass
+(:data:`DETECTION_THRESHOLD_PASSES`)."""
 
-DETECTION_THRESHOLD_PASSES = 2
+DETECTION_THRESHOLD_PASSES = 1
 """Passes of the threshold of the detection
-(:func:`~baymorph.preparation.detection.detect`): the second fits the sky
-plane and its scale without the segments of the first, each grown in
-proportion to its size, so that the light of a bright galaxy does not raise
-the threshold and hide the faint sources about it."""
+(:func:`~baymorph.preparation.detection.detect`): one, the sky plane and its
+scale fitted to the whole smoothed working region, the excluded pixels left
+out. The light of a galaxy that fills the region raises that scale, and with
+it the threshold and the floor of the local excess of the release: faint
+sources about the galaxy may stay undetected, or inside the target segment
+without being taken as target sources, and a source on its outskirts may be
+detected apart from the target segment. The second pass of the detection,
+which measures the threshold on the sky alone, is not taken: it finds more
+sources and more pieces of the galaxy, each masked whole and grown by a fixed
+number of pixels, and on synthetic galaxies of known parameters injected into
+survey images it masked more of the light of small or faint galaxies and
+their intervals held the true effective radius less often. It stays an option
+of the detection, for masks whose growth follows the light of each source."""
 
 NOISE_FREE_RATIO = 0.1
 """Smallest ratio of the scatter between neighbouring pixels of the far sky to
@@ -384,13 +391,10 @@ def rule(
 
     return {
         "detection_threshold": (
-            "measured on the sky alone: the second pass fits the plane and its "
-            "scale without the segments of the first, each grown by the larger "
-            "of the minimum growth and the radius of a circle of its area"
+            "one pass: the plane and the scale of the whole smoothed working "
+            "region, the excluded pixels left out"
         ),
         "detection_threshold_passes": DETECTION_THRESHOLD_PASSES,
-        "detection_minimum_growth_pixels": MINIMUM_GROWTH_PIXELS,
-        "detection_minimum_threshold_pixels": MINIMUM_THRESHOLD_PIXELS,
         "detection_leaves_out": (
             "the pixels without data, the curated mask and the exact zeros of an "
             "image of continuous values or quantized with subtractive dither (the "
@@ -1472,7 +1476,11 @@ def _check_noise(
     differences of the horizontally adjacent pixels of the far sky, over
     ``sqrt(2)``; the image holds no noise when it falls below
     :data:`NOISE_FREE_RATIO` times the scale of the far sky about its plane,
-    or when that scale is not positive. The differences leave out the
+    or when that scale does not exceed the rounding of the values of the far
+    sky, the machine epsilon times their number times their largest absolute
+    value, the rounding below which the plane of the detection has no scale
+    either: a far sky of constant pixels, as in a mock without noise, leaves
+    its plane only that rounding. The differences leave out the
     gradient of the plane, a constant offset that the median absolute
     deviation does not see. The share of the differences that are exactly 0
     is recorded: when it exceeds one half, the robust scale is 0 and the
@@ -1492,7 +1500,13 @@ def _check_noise(
 
     neighbours = float(robust_sigma(differences)) / math.sqrt(2.0)
     zero_share = float(np.mean(differences == 0.0))
-    measured = math.isfinite(scale) and scale > 0.0
+    values = data[region & np.isfinite(data)]
+    rounding = (
+        np.finfo(float).eps * values.size * float(np.max(np.abs(values)))
+        if values.size
+        else 0.0
+    )
+    measured = math.isfinite(scale) and scale > rounding
     ratio = neighbours / scale if measured else None
 
     if ratio is None:
