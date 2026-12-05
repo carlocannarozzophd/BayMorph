@@ -219,9 +219,10 @@ percent in median. On a strongly curved posterior its intervals can come
 out too narrow without a flag, and a mode that none of its local searches
 reaches is missed without a flag. Near a prior bound where the posterior is
 skewed, such as `n = 6`, the end of an interval on the side of the bound can
-stop short of the exact one, by around a tenth of the half-width of the
-interval in simulations, and neither the flags nor the precision rule see
-it. There the bootstrap also understates the Monte Carlo error of the ends
+stop short of the exact one: on simulated posteriors near the bound of `n`,
+the ends of the 68 % and 95 % intervals on that side fell short by 0.03 to
+0.05 of the half-width on average, and neither the flags nor the precision
+rule see it. There the bootstrap also understates the Monte Carlo error of the ends
 on the side of the bound, so the ratios recorded under `precision` for them
 are too small: in tests on simulated posteriors shaped like single-Sérsic
 fits, for ends within two half-widths of the 68 % interval from the bound,
