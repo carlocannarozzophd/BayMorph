@@ -28,6 +28,7 @@ from photutils.utils.exceptions import NoDetectionsWarning
 from scipy import ndimage
 from scipy.special import gamma, gammaincinv
 
+import baymorph.preparation.detection as detection_module
 from baymorph.core.detection import detect_sources_segmentation
 from baymorph.preparation.detection import (
     MESH_BOX_PIXELS,
@@ -487,7 +488,43 @@ def test_the_mesh_diagnostic_is_measured_or_says_why_not() -> None:
     assert "smaller than a box" in narrow.noise_mesh_reason
     # Every box loses a fifth of its pixels, more than Photutils accepts.
     assert refused.noise_mesh is None
-    assert "All boxes contain <=" in refused.noise_mesh_reason
+    assert "All boxes contain" in refused.noise_mesh_reason
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "All boxes contain <= 921 good pixels. Please check your data or increase "
+        '"exclude_percentile" to allow more boxes to be included.',
+        "All boxes contain fewer than 921.6 unmasked or finite pixels or are "
+        "completely masked (box_size=(32, 32), exclude_percentile=10.0). Please "
+        'check your data or increase "exclude_percentile" to allow more boxes to '
+        "be included",
+    ],
+)
+def test_the_refusal_of_the_boxes_is_read_in_both_wordings_of_photutils(
+    monkeypatch, message
+) -> None:
+    # Photutils 3.0 and 3.1 word the refusal of a background whose boxes hold
+    # too few pixels differently; the mesh diagnostic reads both, and any
+    # other error of the background still stops the detection.
+    def refuse(*arguments, **keywords):
+        raise ValueError(message)
+
+    monkeypatch.setattr(detection_module, "Background2D", refuse)
+
+    detection = detect(_noise((256, 256), seed=21), threshold_passes=2)
+
+    assert detection.noise_mesh is None
+    assert message in detection.noise_mesh_reason
+
+    def fail(*arguments, **keywords):
+        raise ValueError("The box size is not valid.")
+
+    monkeypatch.setattr(detection_module, "Background2D", fail)
+
+    with pytest.raises(ValueError, match="The box size is not valid"):
+        detect(_noise((256, 256), seed=21), threshold_passes=2)
 
 
 @pytest.mark.parametrize("value", [0, 3, True, 2.0, "2"])
