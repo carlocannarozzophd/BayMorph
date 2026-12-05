@@ -35,7 +35,6 @@ class _OpticalPSF:
         return kernel / kernel.sum()
 
 
-
 def test_dynesty_uses_image_problem_psf():
     """Dynesty should use PSF convolution owned by ImageInferenceProblem."""
     data = SersicModel(

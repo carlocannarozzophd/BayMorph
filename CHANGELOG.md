@@ -126,8 +126,11 @@ and the project follows Semantic Versioning in spirit.
   `ConvolvedModel` or the model factory. For the same reason,
   `convolve_with_psf(model.render(shape), GaussianPSF(fwhm))` now applies the
   pixel twice: draw a model through a Gaussian PSF with `ConvolvedModel` or
-  `make_observation`. A checkpoint of a fit with a Gaussian PSF made by an
-  earlier version is not resumed.
+  `make_observation`. A model drawn through a Gaussian PSF by
+  `ConvolvedModel` must now declare its centre and render on a finer grid,
+  `centre()` and `scaled()`, as under an empirical PSF; the built-in models
+  do. A checkpoint of a fit with a Gaussian PSF made by an earlier version is
+  not resumed.
 
 ---
 

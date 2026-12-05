@@ -84,8 +84,7 @@ a pixel is an integral of the profile, and the PSF decides which integral:
 
 - with a PSF that does not include the pixel response, which only the
   Python API can give, the profile is integrated over each pixel before
-  convolution. The production integrator, `hybrid`, uses Gauss-Legendre
-  quadrature away
+  convolution. The integrator, `hybrid`, uses Gauss-Legendre quadrature away
   from the centre and semi-analytic pixel integrals about the cusp; it was
   measured accurate to 6e-9 of the total flux. When the centre lies off the
   line of a pixel edge but within 1e-3 px of it, the angular integrand of

@@ -4,8 +4,8 @@ A profile component is an intrinsic surface brightness defined on the whole
 plane by a closed-form expression. It renders through the generic cell rules
 of :mod:`baymorph.rendering.profile_integration`, with the renderer names of
 :class:`baymorph.models.SersicModel`, so the observation model renders it
-under an analytic PSF and under the effective-PSF rendering of AD-046
-without knowing its type.
+under a PSF without the pixel response and under the effective-PSF
+rendering without knowing its type.
 """
 
 from __future__ import annotations

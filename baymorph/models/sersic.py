@@ -498,9 +498,9 @@ class SersicModel:
     ) -> FloatArray:
         """Render the continuous model on the requested pixel grid.
 
-        ``hybrid`` is the production default for PSFs that do not already
-        include the detector pixel response, which only a PSF object given
-        through the Python API can be.
+        ``hybrid`` is the default for PSFs that do not already include the
+        detector pixel response, which only a PSF object given through the
+        Python API can be.
         It combines moderate-order Gauss-Legendre quadrature over the smooth
         outer image with automatic semi-analytic integration of the
         numerically difficult Sérsic core.

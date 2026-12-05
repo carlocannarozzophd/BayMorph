@@ -84,7 +84,8 @@ Under an empirical PSF, the default, `q_bulge` must be at least 0.25, measured
 at 18 position angles about the rows, columns and diagonals of the pixels:
 outside the window of the effective-PSF rendering the profile of a thinner
 component is sampled at pixel centres and aliases; `q_disk` keeps its own
-bound of 0.4. The same bound holds under a Gaussian PSF, rendered through its exact effective PSF.
+bound of 0.4. The bound of `q_bulge` holds under a Gaussian PSF too, rendered
+through its exact effective PSF.
 
 ![Images of three discs with two arms: arms that draw a Z, arms that draw an S, and tighter arms, with the crests drawn over them, and a plot of the pitch angle against the winding](figures/spiral_arms-light.png#gh-light-mode-only)
 ![Images of three discs with two arms: arms that draw a Z, arms that draw an S, and tighter arms, with the crests drawn over them, and a plot of the pitch angle against the winding](figures/spiral_arms-dark.png#gh-dark-mode-only)

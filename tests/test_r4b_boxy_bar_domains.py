@@ -107,16 +107,20 @@ def test_the_lowest_c0_depends_on_the_lowest_axis_ratio(
 
 
 def test_below_the_measured_axis_ratios_c0_starts_at_zero():
-    """From the bound of 0.25 up to 0.3, below the measured rows, c0 starts at 0."""
-    thin = {"q": _uniform(0.25, 1.0)}
+    """Below the lowest measured row, which only the Python API reaches, c0
+    starts at 0; a configuration stops at the axis-ratio bound of 0.25."""
+    from baymorph.models.validated_domains import boxy_minimum_c0
 
-    validate_fit_priors(
-        _config("boxy_sersic", GAUSSIAN_PSF, c0=_uniform(0.0, 1.0), **thin)
-    )
+    assert boxy_minimum_c0(0.1) == 0.0
 
-    with pytest.raises(ValueError, match=r"validated only for c0 of at least 0"):
+    with pytest.raises(ValueError, match=r"beyond \[0\.25, inf\]"):
         validate_fit_priors(
-            _config("boxy_sersic", GAUSSIAN_PSF, c0=_uniform(-0.1, 1.0), **thin)
+            _config(
+                "boxy_sersic",
+                GAUSSIAN_PSF,
+                c0=_uniform(0.0, 1.0),
+                q=_uniform(0.1, 1.0),
+            )
         )
 
 

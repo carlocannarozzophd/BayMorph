@@ -49,8 +49,10 @@ effective PSF at its exact sub-pixel position, on a 25 x 25 px kernel
 normalized to unit sum, so a point source and a very compact component are
 drawn alike. The axis ratio of every Sérsic-type component is at least 0.25,
 as under an empirical PSF. On synthetic images this rendering agrees with an
-independent rendering of the Gaussian and the pixel within $10^{-4}$ of the
-peak for Gaussian profiles. In earlier versions the Gaussian was sampled at
+exact rendering of the Gaussian and the pixel within $10^{-4}$ of the peak
+for Gaussian profiles at a FWHM of 2 to 5 px; below 2 px the error grows, to
+$2.6 \times 10^{-4}$ at 1.5 px and $1.5 \times 10^{-3}$ at 1.2 px. In earlier
+versions the Gaussian was sampled at
 the pixel centres, which left out the pixel for unresolved light and drew a
 centred point source 7.6 percent too peaked at 2.5 px FWHM.
 
