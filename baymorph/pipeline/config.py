@@ -1698,9 +1698,9 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
     lowest ``c0`` depends on the lowest ``q``. For every model, the bounds
     that depend on ``psf.type`` (``empirical`` by default) hold too: under an
     empirical PSF, the axis ratio of every Sérsic-type component has a lower
-    bound. A Gaussian PSF whose FWHM lies outside the range in which its
-    rendering is tested raises a ``UserWarning``, and the configuration
-    stays valid (see
+    bound. Once every check has passed, a Gaussian PSF whose FWHM lies
+    outside the range in which its rendering is tested raises a
+    ``UserWarning``, and the configuration stays valid (see
     :data:`baymorph.models.validated_domains.GAUSSIAN_PSF_TESTED_FWHM`).
 
     A prior under a name that the model does not read is refused (see
@@ -1737,8 +1737,6 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
         .strip()
         .lower()
     )
-
-    _warn_untested_gaussian_fwhm(config.get("psf"), location="psf.gaussian.fwhm")
 
     for model_name in fit_config.get("models", []):
         if model_name not in configured_priors:
@@ -1836,6 +1834,9 @@ def validate_fit_priors(config: dict[str, Any]) -> None:
 
     if "background" in fit_config:
         validate_background_prior_names(fit_config["background"])
+
+    # Only a configuration that passed every check is told it stays valid.
+    _warn_untested_gaussian_fwhm(config.get("psf"), location="psf.gaussian.fwhm")
 
 
 def resolve_likelihood_config(likelihood: Any) -> Any:

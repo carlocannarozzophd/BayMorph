@@ -298,11 +298,18 @@ def gaussian_psf_fwhm_warning(fwhm: float, *, location: str) -> str | None:
             "and 3.3e-3 at 1 px."
         )
     else:
+        # The pixel integrals over the 25 x 25 px kernel add up to the
+        # Gaussian integral over its square of side 25 px.
+        sigma = fwhm / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+        left_out = 1.0 - math.erf(12.5 / (sigma * math.sqrt(2.0))) ** 2
+        mantissa, exponent = f"{left_out:.1e}".split("e")
         reason = (
-            "Above it the 25 px kernel leaves out part of the Gaussian, 1.9e-6 "
-            "of its flux at 6 px, 5.2e-5 at 7 px and 4.7e-4 at 8 px, and, since "
-            "the kernel is normalized, draws the core of a profile too high by "
-            "about the same fraction of its peak."
+            "Above it the 25 px kernel leaves out a growing part of the "
+            f"Gaussian, {mantissa}e{int(exponent)} of its flux at {fwhm:g} px "
+            "(1.9e-6 at "
+            "6 px, 5.2e-5 at 7 px and 4.7e-4 at 8 px); since the kernel is "
+            "normalized, the core of a profile is drawn too high, by about that "
+            "fraction of its peak while the fraction is small."
         )
 
     return (

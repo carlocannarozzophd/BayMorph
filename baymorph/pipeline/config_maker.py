@@ -38,6 +38,7 @@ from baymorph.pipeline.psf_candidate_screen import (
     POINT_SOURCE_SCREEN_RULES,
 )
 from baymorph.pipeline.multi_observation_config import (
+    _warn_untested_gaussian_fwhms,
     build_multi_observation_parameter_layout,
     resolve_multi_observation_observation_configs,
     validate_multi_observation_psf_domains,
@@ -1249,6 +1250,7 @@ def make_multi_observation_config(
     validate_multi_observation_psf_domains(
         observation_configs, layout, model_name=model_name
     )
+    _warn_untested_gaussian_fwhms(observation_configs)
 
     # Serialize every file before writing any, so a value that YAML cannot
     # write leaves no partial set of configurations.

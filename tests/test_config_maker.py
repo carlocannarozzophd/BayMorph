@@ -1248,3 +1248,24 @@ def test_an_invalid_gaussian_fwhm_gets_no_range_warning(fwhm):
     assert _untested_gaussian_fwhm_message(
         {"type": "gaussian", "gaussian": {"fwhm": 1.5}}, location="psf.gaussian.fwhm"
     ).startswith("psf.gaussian.fwhm is 1.5 px, outside the FWHM range")
+
+
+def test_a_refused_configuration_gets_no_range_warning(tmp_path):
+    """The warning says the configuration stays valid: only a valid one gets it."""
+    import warnings
+
+    fits_path = tmp_path / "refused.fits"
+    _write_test_fits(fits_path)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+
+        with pytest.raises(ValueError, match="Missing prior configuration"):
+            _make_config_from_fits(
+                fits_path,
+                target_position="center",
+                psf_type="gaussian",
+                gaussian_fwhm_pixels=1.5,
+            )
+
+    assert not [w for w in caught if _UNTESTED_FWHM in str(w.message)]

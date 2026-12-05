@@ -522,13 +522,6 @@ def validate_multi_observation_psf_domains(
     ValueError
         If a prior leaves such a bound. The message names the prior, the
         observation, the bound and the PSF type.
-
-    Warns
-    -----
-    UserWarning
-        For each observation whose Gaussian PSF lies outside the FWHM range
-        in which its rendering is tested
-        (:data:`baymorph.models.validated_domains.GAUSSIAN_PSF_TESTED_FWHM`).
     """
     psf_types = {
         observation: str(
@@ -541,12 +534,6 @@ def validate_multi_observation_psf_domains(
         for observation, observation_config in observation_configs.items()
     }
     prefix = "fit.multi_observation.parameters"
-
-    for observation, observation_config in observation_configs.items():
-        _warn_untested_gaussian_fwhm(
-            observation_config.get("psf"),
-            location=f"psf.gaussian.fwhm of observation {observation!r}",
-        )
 
     for specification in layout.specifications:
         name = specification.name
@@ -590,6 +577,29 @@ def validate_multi_observation_psf_domains(
                 _require_psf_validated_support(
                     prior, bounds, location=location, psf_type=psf_type
                 )
+
+
+def _warn_untested_gaussian_fwhms(
+    observation_configs: Mapping[str, Mapping[str, Any]],
+) -> None:
+    """Warn for each observation whose Gaussian PSF has an untested FWHM.
+
+    Called where a joint configuration is made and where a joint problem is
+    built, once each, rather than in the checks that every joint stage runs
+    again.
+
+    Warns
+    -----
+    UserWarning
+        For each observation whose Gaussian PSF lies outside the FWHM range
+        in which its rendering is tested
+        (:data:`baymorph.models.validated_domains.GAUSSIAN_PSF_TESTED_FWHM`).
+    """
+    for observation, observation_config in observation_configs.items():
+        _warn_untested_gaussian_fwhm(
+            observation_config.get("psf"),
+            location=f"psf.gaussian.fwhm of observation {observation!r}",
+        )
 
 
 def multi_observation_parameter_frame(config: Mapping[str, Any]) -> str:

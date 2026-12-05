@@ -53,6 +53,7 @@ from baymorph.pipeline.multi_observation_persistence import (
     save_multi_observation_fit_products,
 )
 from baymorph.pipeline.multi_observation_config import (
+    _warn_untested_gaussian_fwhms,
     multi_observation_background_model,
     multi_observation_parameter_frame,
     multi_observation_posterior_priors,
@@ -719,6 +720,7 @@ def _build_multi_observation_context(
     observation_configs, parameter_layout = resolve_multi_observation_config(
         raw_config, base_dir=base_dir
     )
+    _warn_untested_gaussian_fwhms(observation_configs)
 
     fit_config = raw_config["fit"]
 

@@ -14,6 +14,7 @@ from baymorph.pipeline.config_maker import (
 )
 from baymorph.pipeline.multi_observation_config import (
     build_multi_observation_parameter_layout,
+    resolve_multi_observation_config,
     resolve_multi_observation_observation_configs,
 )
 from baymorph.runner import BayMorphRunner
@@ -860,5 +861,45 @@ def test_a_joint_gaussian_fwhm_outside_the_tested_range_names_its_observation(
         if "rendering of a Gaussian PSF" in str(warning.message)
     ]
 
-    assert messages
-    assert all("of observation 'wide' is 8 px" in message for message in messages)
+    assert len(messages) == 1
+    assert "of observation 'wide' is 8 px" in messages[0]
+    assert "4.7e-4 of its flux at 8 px" in messages[0]
+
+
+def test_resolving_a_joint_configuration_does_not_warn_again(
+    tmp_path: Path,
+) -> None:
+    """Every joint stage resolves the configuration; the warning is not repeated."""
+    import warnings
+
+    observation_names = ("wide", "tested")
+    paths = {}
+
+    for name in observation_names:
+        paths[name] = tmp_path / f"{name}.fits"
+        _write_fits(paths[name])
+
+    output_dir = tmp_path / "configs"
+
+    with pytest.warns(UserWarning, match="rendering of a Gaussian PSF"):
+        joint = make_multi_observation_config(
+            paths,
+            target_positions={name: "center" for name in observation_names},
+            parameters=_sky_parameters(observation_names),
+            output_dir=output_dir,
+            outputs_root=tmp_path / "runs",
+            observation_options={
+                "wide": {"psf_type": "gaussian", "gaussian_fwhm_pixels": 8.0},
+                "tested": {"psf_type": "gaussian", "gaussian_fwhm_pixels": 3.0},
+            },
+        )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        resolve_multi_observation_config(joint, base_dir=output_dir)
+
+    assert not [
+        warning
+        for warning in caught
+        if "rendering of a Gaussian PSF" in str(warning.message)
+    ]
