@@ -114,8 +114,8 @@ ML_MAX_ITERATIONS = 200
 """Largest number of iterations of the optimizer."""
 
 ML_METHOD = (
-    "L-BFGS-B in units of the posterior standard deviation, from the posterior "
-    "median"
+    "L-BFGS-B in the coordinates (theta - start) / scales, with central "
+    "differences of step 0.01 in those coordinates"
 )
 """The optimizer of the maximum-likelihood estimate, recorded with it."""
 
@@ -1018,8 +1018,15 @@ class SkyFieldUncertainty:
     field: SkyField
     noise_estimator: str
 
-    def as_dict(self) -> dict[str, Any]:
-        """Return the record as a JSON-compatible mapping."""
+    @property
+    def flags(self) -> list[str]:
+        """Return what limits the record, an empty list when nothing does.
+
+        ``estimate_not_converged`` when the optimizer did not reach
+        ``ML_CONVERGED_GRADIENT``, and ``field_length_at_bound`` when the
+        length of the field ended on one of ``SKY_FIELD_LENGTH_BOUNDS``. The
+        widths are still given with either flag.
+        """
         flags = []
 
         if not self.estimate.converged:
@@ -1028,6 +1035,11 @@ class SkyFieldUncertainty:
         if self.field.length_at_bound:
             flags.append("field_length_at_bound")
 
+        return flags
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the record as a JSON-compatible mapping."""
+        flags = self.flags
         record: dict[str, Any] = {
             "schema_version": SKY_FIELD_SCHEMA_VERSION,
             "baymorph_version": _package_version(),

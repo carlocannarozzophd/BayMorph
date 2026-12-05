@@ -429,6 +429,7 @@ def test_the_record_of_a_fit_is_json():
     assert set(payload["widths"]["widths"]) == set(problem.parameter_names)
     assert payload["maximum_likelihood"]["converged"] is True
     assert payload["field"]["variance"] == pytest.approx(_field().variance)
+    assert payload["flags"] == record.flags == []
 
 
 def test_prior_bound_contacts_follow_the_measure_of_each_prior():

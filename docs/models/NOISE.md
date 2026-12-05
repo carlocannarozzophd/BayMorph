@@ -188,8 +188,8 @@ of $V$; without the field it is the width that the likelihood gives alone.
 - `estimate_sky_field(image, sky_region, sky_scale=s)` fits
   $v e^{-r/\ell} + c$ to the correlation of the sky pixels of a region about
   the target, after removing one plane: on the lags beyond the 8 pixels of
-  the noise kernel, averaged in rings of 1 pixel that hold at least 1000
-  pixel pairs, up to a quarter of the smaller side of the region, with
+  the noise kernel that have at least 1000 pixel pairs, averaged in rings of
+  1 pixel, up to a quarter of the smaller side of the region, with
   $\ell$ between 16 and 1000 pixels. Measure it on a region larger than the
   cutout of the fit, such as the whole image.
 - `sky_field_uncertainty(problem, posterior, field, noise_calibration=...)`
@@ -197,8 +197,10 @@ of $V$; without the field it is the width that the likelihood gives alone.
   of the posterior standard deviations, and returns the widths of the
   estimate with the field and without it, beside the posterior standard
   deviations. `as_dict()` gives the record as a mapping ready for a JSON
-  file. `maximum_likelihood_estimate` and `sky_field_widths` are its two
-  steps.
+  file; its `flags` name what limits it, `estimate_not_converged` when the
+  maximization did not converge and `field_length_at_bound` when $\ell$ ended
+  on a bound, and the widths are given with either flag.
+  `maximum_likelihood_estimate` and `sky_field_widths` are its two steps.
 
 **Limits.**
 
@@ -211,7 +213,9 @@ of $V$; without the field it is the width that the likelihood gives alone.
 - The field is taken as stationary, Gaussian and exponential, and the
   uncertainty of $v$ and $\ell$ is not propagated. The expansion is linear
   about the estimate and holds the preparation fixed, so a bias that the
-  preparation adds is not in the widths.
+  preparation adds is not in the widths. The covariance of the noise is held
+  at its value at the estimate: its dependence on the model, through the
+  Poisson variance of the source, enters neither $J$ nor $F$.
 - One observation only.
 
 **Validation.** On simulated images with a Gaussian field of exponential
