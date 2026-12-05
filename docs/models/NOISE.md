@@ -163,6 +163,67 @@ fit:
 The factorization, `nearest_neighbor` with 24 neighbours, and the complete
 normalization are the defaults and the only values a fit accepts.
 
+## Widths with a large-scale sky field
+
+With `field_separated`, the large-scale field that the estimator separates
+from the noise is left out of the likelihood, so the posterior intervals of
+the flux, the radius and the index are too narrow on such a sky.
+`baymorph.analysis.sky_field` gives the width that the field adds to each
+value of the fit of one image. It is the width of the maximum-likelihood
+estimate over skies that differ in the field, not a posterior interval:
+
+$$
+V = F^{-1} + F^{-1} J^\top C^{-1} K C^{-1} J F^{-1},
+\qquad F = J^\top C^{-1} J,
+$$
+
+where $J$ holds the derivatives of the expected image with respect to the
+parameters at the estimate, on the pixels of the likelihood, the residual
+background included; $C$ is the covariance of the noise model at the
+estimate; and $K$ is the covariance $v s^2 e^{-r/\ell}$ of a stationary
+Gaussian field, $s$ being the sky noise of the region on which the field is
+measured. The width of a parameter is the square root of its diagonal term
+of $V$; without the field it is the width that the likelihood gives alone.
+
+- `estimate_sky_field(image, sky_region, sky_scale=s)` fits
+  $v e^{-r/\ell} + c$ to the correlation of the sky pixels of a region about
+  the target, after removing one plane: on the lags beyond the 8 pixels of
+  the noise kernel, averaged in rings of 1 pixel that hold at least 1000
+  pixel pairs, up to a quarter of the smaller side of the region, with
+  $\ell$ between 16 and 1000 pixels. Measure it on a region larger than the
+  cutout of the fit, such as the whole image.
+- `sky_field_uncertainty(problem, posterior, field, noise_calibration=...)`
+  maximizes the likelihood of the fit from its posterior median, in units
+  of the posterior standard deviations, and returns the widths of the
+  estimate with the field and without it, beside the posterior standard
+  deviations. `as_dict()` gives the record as a mapping ready for a JSON
+  file. `maximum_likelihood_estimate` and `sky_field_widths` are its two
+  steps.
+
+**Limits.**
+
+- The widths hold only for a fit whose sky correlation was estimated by
+  `field_separated`: one estimated by `autocovariance` keeps the variance of
+  the field in the noise of the likelihood, and is refused.
+- An estimate on a bound of its prior, or within $10^{-3}$ of it in the unit
+  cube of the prior, gets no width: an expansion about it cannot describe a
+  value that does not cross the bound.
+- The field is taken as stationary, Gaussian and exponential, and the
+  uncertainty of $v$ and $\ell$ is not propagated. The expansion is linear
+  about the estimate and holds the preparation fixed, so a bias that the
+  preparation adds is not in the widths.
+- One observation only.
+
+**Validation.** On simulated images with a Gaussian field of exponential
+covariance and one galaxy ($R_e$ = 30 px, $n$ = 5.6, $q$ = 0.85), the field
+measured on the whole image, about 6.7 field lengths across with a reach of
+1.7 lengths, gave widths whose standardized errors had a standard deviation
+of 0.90 to 1.05 and a 68 % coverage of 0.63 to 0.70 for the flux, the
+radius, the index and the axis ratio, on 54 and 47 realizations. Measured on
+the cutout of the fit alone, the field gave widths 1.36 to 1.44 times too
+narrow for the flux, the radius and the index. The widths have not yet been
+validated on real skies.
+
 ## Other likelihoods
 
 | Type | Describes | Status |

@@ -32,6 +32,16 @@ and the project follows Semantic Versioning in spirit.
   problem, a joint one or an `ImageInferenceProblem` built without its new
   `extension_domain` argument, declares none, and its flagged first draws are
   never drawn again.
+* `baymorph.analysis.sky_field` gives the uncertainty that a large-scale sky
+  field adds to the values of the fit of one image whose sky correlation was
+  estimated by `field_separated`, a field that the likelihood leaves out.
+  `estimate_sky_field` fits a stationary exponential field to the sky of a
+  region about the target, and `sky_field_uncertainty` maximizes the
+  likelihood from the posterior median and returns the widths of that
+  estimate from its sandwich covariance, with the field and without it,
+  beside the posterior standard deviations. An estimate on a bound of its
+  prior gets no width, and a fit whose sky correlation was estimated by
+  `autocovariance` is refused, because its noise already holds the field.
 
 ### Changed
 

@@ -153,6 +153,14 @@ builds for the fit of one image declares that of `fast_extension_domain`, in
 `ImageInferenceProblem` built without its `extension_domain` argument,
 declares none, and its flagged first draws are never drawn again.
 
+`baymorph.analysis.sky_field` gives the widths that a large-scale sky field
+adds to the values of the fit of one image whose sky correlation was
+estimated by `field_separated`: `estimate_sky_field` measures the field on a
+region about the target, and `sky_field_uncertainty` finds the
+maximum-likelihood estimate from the posterior median and returns its widths
+with the field and without it (see
+[Noise Models](../models/NOISE.md#widths-with-a-large-scale-sky-field)).
+
 ## Stability
 
 BayMorph is a work in progress (pre-1.0): the names on this page are its
