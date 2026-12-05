@@ -254,7 +254,7 @@ def psf_validated_domain(model_name: str, psf_type: str) -> Mapping[str, Bounds]
     return PSF_VALIDATED_DOMAINS.get(psf, {}).get(model_name, {})
 
 
-GAUSSIAN_PSF_TESTED_FWHM: tuple[float, float] = (2.0, 5.0)
+GAUSSIAN_PSF_TESTED_FWHM: tuple[float, float] = (2.0, 6.0)
 """FWHM range, in pixels, in which the rendering of a Gaussian PSF is tested.
 
 The FWHM is ``psf.gaussian.fwhm``, that of the Gaussian before the pixel.
@@ -263,11 +263,11 @@ Gaussian and the pixel within 1e-4 of the peak for Gaussian profiles, and
 within 1.8e-3 for Sérsic profiles of index up to 6 and effective radius of at
 least 1 px. Below it the error grows: on the same Sérsic profiles to 2.3e-3 of
 the peak at 1.5 px and 3.3e-3 at 1 px, where flattened extended discs reach
-2.4e-3 too. Above it the 25 px kernel leaves out a growing part of the
-Gaussian, 1.9e-6 of its flux at 6 px, 5.2e-5 at 7 px and 4.7e-4 at 8 px,
-and, since the kernel is normalized, draws the core of a profile too high by
-about the same fraction of its peak. Configuration validation warns outside
-the range; it does not refuse."""
+2.4e-3 too. Above it the part of the Gaussian that the 25 px kernel leaves
+out grows, from 1.9e-6 of its flux at 6 px to 5.2e-5 at 7 px and 4.7e-4 at
+8 px, and, since the kernel is normalized, the core of a profile is drawn too
+high by about the same fraction of its peak. Configuration validation warns
+outside the range; it does not refuse."""
 
 
 def gaussian_psf_fwhm_warning(fwhm: float, *, location: str) -> str | None:

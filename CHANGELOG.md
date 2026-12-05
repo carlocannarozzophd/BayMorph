@@ -42,11 +42,11 @@ and the project follows Semantic Versioning in spirit.
   beside the posterior standard deviations. An estimate on a bound of its
   prior gets no width, and a fit whose sky correlation was estimated by
   `autocovariance` is refused, because its noise already holds the field.
-* A configuration whose Gaussian PSF has a FWHM outside 2 to 5 px, the range
+* A configuration whose Gaussian PSF has a FWHM outside 2 to 6 px, the range
   in which its rendering is tested, raises a `UserWarning` when it is made
   or validated for a fit, of one image or joint, and stays valid. Below 2 px
   the error of the rendering grows, on Sérsic profiles of index up to 6,
-  from 1.8e-3 of the peak at 2 px to 3.3e-3 at 1 px; above 5 px the 25 px
+  from 1.8e-3 of the peak at 2 px to 3.3e-3 at 1 px; above 6 px the 25 px
   kernel leaves out part of the Gaussian, 5.2e-5 of its flux at 7 px and
   4.7e-4 at 8 px.
 

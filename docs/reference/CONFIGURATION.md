@@ -125,7 +125,7 @@ subsections are rejected.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `psf.type` | `empirical` or `gaussian` | `empirical` | An empirical PSF is built from stars of the image; a Gaussian PSF is analytic. |
-| `psf.gaussian.fwhm` | number | | FWHM in pixels of a Gaussian PSF before the pixel, required with `gaussian`; a star of the image is broader by the pixel (see [PSF](../models/PSF.md)). Outside 2 to 5 px, the range in which its rendering is tested, validation warns and the configuration stays valid. |
+| `psf.gaussian.fwhm` | number | | FWHM in pixels of a Gaussian PSF before the pixel, required with `gaussian`; a star of the image is broader by the pixel (see [PSF](../models/PSF.md)). Outside 2 to 6 px, the range in which its rendering is tested, validation warns and the configuration stays valid. |
 | `psf.empirical.candidate_selection.auto` | boolean | `true` | Not read by the current code. |
 | `psf.empirical.candidate_selection.target_n_candidates` | integer | 30 | Largest number of candidates kept. |
 | `psf.empirical.candidate_selection.min_area` | integer | 10 | Smallest segment area of a candidate, in pixels. |

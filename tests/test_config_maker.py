@@ -1192,7 +1192,7 @@ def test_config_maker_rejects_a_point_source_screen_for_a_gaussian_psf(tmp_path)
 _UNTESTED_FWHM = "outside the FWHM range in which the rendering of a Gaussian PSF"
 
 
-@pytest.mark.parametrize("fwhm", [1.5, 5.5])
+@pytest.mark.parametrize("fwhm", [1.5, 6.5])
 def test_a_gaussian_fwhm_outside_the_tested_range_warns(tmp_path, fwhm):
     """The configuration stays valid, with a warning that names the range."""
     fits_path = tmp_path / "untested.fits"
@@ -1214,10 +1214,10 @@ def test_a_gaussian_fwhm_outside_the_tested_range_warns(tmp_path, fwhm):
 
     assert config["psf"]["gaussian"]["fwhm"] == fwhm
     assert f"psf.gaussian.fwhm is {fwhm:g} px" in message
-    assert "2 to 5 px" in message
+    assert "2 to 6 px" in message
 
 
-@pytest.mark.parametrize("fwhm", [2.0, 3.5, 5.0])
+@pytest.mark.parametrize("fwhm", [2.0, 3.5, 5.5, 6.0])
 def test_a_gaussian_fwhm_inside_the_tested_range_is_silent(tmp_path, fwhm):
     """The bounds of the range belong to it."""
     import warnings

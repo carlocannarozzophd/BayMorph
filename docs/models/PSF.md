@@ -54,7 +54,7 @@ normalized to unit sum, so a point source and a very compact component are
 drawn alike. The axis ratio of every Sérsic-type component is at least 0.25,
 as under an empirical PSF. On synthetic images this rendering agrees with an
 exact rendering of the Gaussian and the pixel within $10^{-4}$ of the peak
-for Gaussian profiles at a FWHM of 2 to 5 px; below 2 px the error grows, to
+for Gaussian profiles at a FWHM of 2 to 6 px; below 2 px the error grows, to
 $2.6 \times 10^{-4}$ at 1.5 px and $1.5 \times 10^{-3}$ at 1.2 px. In earlier
 versions the Gaussian was sampled at
 the pixel centres, which left out the pixel for unresolved light and drew a
@@ -63,18 +63,18 @@ centred point source 7.6 percent too peaked at 2.5 px FWHM.
 **Use and limits.** It suits simulations and images whose PSF is known to be
 Gaussian. It is circular and constant across the image, and the pixel is a
 perfect square with no charge diffusion between pixels. Its rendering is
-tested from 2 to 5 px FWHM, where it agrees with an exact rendering within
+tested from 2 to 6 px FWHM, where it agrees with an exact rendering within
 $1.8 \times 10^{-3}$ of the peak for Sérsic profiles of index up to 6 and an
 effective radius of at least 1 px, and configuration validation warns, without
 refusing, outside that range. Below 2 px the error grows, on the same
 profiles to $2.3 \times 10^{-3}$ of the peak at 1.5 px and
 $3.3 \times 10^{-3}$ at 1 px, where flattened extended discs reach
-$2.4 \times 10^{-3}$ too. Above 5 px the 25 px kernel leaves out a growing
-part of the Gaussian, $1.9 \times 10^{-6}$ of its flux at 6 px,
+$2.4 \times 10^{-3}$ too. Above 6 px the part of the Gaussian that the 25 px
+kernel leaves out grows, from $1.9 \times 10^{-6}$ of its flux at 6 px to
 $5.2 \times 10^{-5}$ at 7 px and $4.7 \times 10^{-4}$ at 8 px, and, since
-the kernel is normalized, draws the core of a profile too high by about the
-same fraction of its peak. It is not a substitute for an empirical PSF of a
-real image.
+the kernel is normalized, the core of a profile is drawn too high by about
+the same fraction of its peak. It is not a substitute for an empirical PSF of
+a real image.
 
 **Python.** `baymorph.GaussianPSF(fwhm)`.
 
