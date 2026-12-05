@@ -140,11 +140,19 @@ minor axis of a flat cuspy galaxy, where an elliptical inner radius left two
 false sources in every one of 20 noise realizations of a synthetic n = 4,
 q = 0.2 body, and the circle none."""
 
-TARGET_SOURCE_GROWTH_PIXELS = 20.0
-"""Growth, in pixels, of the mask of a target source, limited to the radii
-beyond ``r_in`` (the pixels of the source itself are masked whole): the growth
-of the masks of the kept segments (AD-051), so that a source on the target is
-masked as a source beside it."""
+TARGET_SOURCE_GROWTH_WIDTHS = 2.0
+"""Growth of the mask of a target source, in widths ``w_d`` of a point source
+in the smoothed image, limited to the radii beyond ``r_in`` (the pixels of the
+source itself are masked whole): about 11 pixels for an ACS-like PSF of 0.10
+arcseconds on 0.03 arcsecond pixels, 13 for a DECam-like PSF of 1.1
+arcseconds on 0.262 arcsecond pixels, and 9.4 without a usable PSF FWHM in
+the header. A target source lies on the body of the galaxy, where every
+masked pixel removes light of the target: on a synthetic n = 4 body of
+effective radius 40 pixels and an n = 2.5 body of 10 pixels, a source 2
+pixels beyond ``r_in`` masked 2.7 and 4.5 per cent of the flux with a growth
+of 11.2 pixels, against 5.7 and 8.3 per cent with the 20 pixels of the kept
+segments (AD-051), which were set for sources beside the target on 0.21
+arcsecond pixels."""
 
 INSIDE_R_IN = "its largest excess lies inside r_in"
 """Why a group is not a target source: its largest excess lies closer to the
@@ -797,13 +805,20 @@ class TargetSources:
         """int : The number of target sources."""
         return sum(1 for group in self.groups if group["taken"])
 
+    @property
+    def growth(self) -> float:
+        """float : The growth of their mask in pixels,
+        :data:`TARGET_SOURCE_GROWTH_WIDTHS` times ``w_d``."""
+        return TARGET_SOURCE_GROWTH_WIDTHS * self.w_d
+
     def mask(self, growth: float) -> NDArray[np.bool_]:
         """Return the pixels of the target sources, whole, and their growth.
 
         Parameters
         ----------
         growth : float
-            The growth, in pixels, finite and at least 0.
+            The growth, in pixels, finite and at least 0; the stages pass
+            :attr:`growth`.
 
         Returns
         -------
@@ -848,6 +863,8 @@ class TargetSources:
             "w_image": self.w_image,
             "w_d": self.w_d,
             "w_d_source": self.w_d_source,
+            "growth": self.growth,
+            "growth_widths": TARGET_SOURCE_GROWTH_WIDTHS,
             "x0": self.x0,
             "y0": self.y0,
             "r_in_widths": R_IN_WIDTHS,
@@ -1565,7 +1582,7 @@ __all__ = [
     "NO_PASS_MADE",
     "OTHER_DETECTIONS",
     "R_IN_WIDTHS",
-    "TARGET_SOURCE_GROWTH_PIXELS",
+    "TARGET_SOURCE_GROWTH_WIDTHS",
     "TARGET_SOURCE_REASONS",
     "WIDTH_FROM_HEADER",
     "WIDTH_FROM_IMAGE",

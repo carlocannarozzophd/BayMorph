@@ -57,7 +57,6 @@ from scipy.special import gamma, gammaincinv
 
 import baymorph.preparation.opening as opening
 from baymorph.core.correlated_noise import FIELD_SEPARATED_GROWTH_PIXELS
-from baymorph.preparation.contaminants import TARGET_SOURCE_GROWTH_PIXELS
 from baymorph.preparation.cutout import resolve_cutout
 from baymorph.preparation.header import (
     IMAGE_UNIT,
@@ -1350,7 +1349,7 @@ def test_each_mode_composes_the_fitting_mask_pixel_for_pixel(
         expected["target_sources"] = (
             np.zeros(mask.shape, dtype=bool)
             if sources is None
-            else sources.mask(TARGET_SOURCE_GROWTH_PIXELS)[rows, columns]
+            else sources.mask(sources.growth)[rows, columns]
         )
 
     expected["curated"] = curated[rows, columns]
@@ -1469,6 +1468,8 @@ def test_a_one_row_sliver_of_the_target_stops_in_seconds_with_the_remedy(
     assert "spread by 0.00 pixels" in str(stop.value)
     assert "data.mask_path" in str(stop.value)
     assert "data.target_position" in str(stop.value)
+    # The curated mask, not a neighbour, takes the target here.
+    assert "beside the target" not in str(stop.value)
 
 
 @pytest.mark.xfail(
@@ -1555,6 +1556,43 @@ def test_a_support_below_n_pixels_or_one_pixel_wide_stops_and_two_wide_does_not(
             assert record["minor_axis_spread"] == spread
 
 
+def test_a_target_under_the_grown_mask_of_a_neighbour_stops_naming_it(
+    tmp_path,
+) -> None:
+    # A small target segment of 20 pixels that lies, whole, within 10 pixels
+    # of the kept compact neighbour: the neighbour's segment grown by 20
+    # pixels takes the whole target, as on the small targets of the bench
+    # beside a near neighbour or a star. The stop names the grown segments,
+    # the growth and the curated mask as the remedies.
+    _, made, excluded, sky = _stages(tmp_path, _galaxy(), CENTRE)
+    labels = np.asarray(made.detection.labels)
+    kept = made.release.kept_segments(labels)
+    inside = np.zeros(labels.shape, dtype=bool)
+    inside[made.ymin : made.ymax, made.xmin : made.xmax] = True
+    ring = grown(kept, 10.0) & ~kept & inside & (labels != made.selection.label)
+    rows, columns = np.nonzero(ring)
+    x0, y0 = CENTRE[0] - made.origin[0], CENTRE[1] - made.origin[1]
+    seed = int(np.argmin(np.hypot(columns - x0, rows - y0)))
+    nearest = np.argsort(
+        np.hypot(rows - rows[seed], columns - columns[seed]), kind="stable"
+    )
+    block = np.zeros(labels.shape, dtype=bool)
+    block[rows[nearest[:20]], columns[nearest[:20]]] = True
+
+    assert np.any(kept) and np.count_nonzero(block) == 20
+
+    with pytest.raises(ValueError, match="holds 0 pixels") as stop:
+        fitting_mask(_on_support(made, block), excluded, sky)
+
+    message = str(stop.value)
+
+    assert "segments 20, target sources 0" in message
+    assert "the segments that the release keeps beside the target" in message
+    assert "grown by 20 pixels" in message
+    assert "preparation.masking.contaminant_growth_pixels" in message
+    assert "data.mask_mode 'exact' or 'replace'" in message
+
+
 # --- The masks stage: the fitting mask rebuilt and reproduced ------------------
 
 
@@ -1623,7 +1661,7 @@ def test_the_fitting_mask_is_rebuilt_from_its_product_and_keeps_the_kept_set(
         mask.components["target_sources"],
         np.zeros(mask.shape, dtype=bool)
         if sources is None
-        else sources.mask(TARGET_SOURCE_GROWTH_PIXELS)[rows, columns],
+        else sources.mask(sources.growth)[rows, columns],
     )
 
     # The fitting mask is rebuilt from the components and the record, as made

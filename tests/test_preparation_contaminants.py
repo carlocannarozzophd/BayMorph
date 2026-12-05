@@ -49,6 +49,7 @@ from baymorph.preparation.contaminants import (
     NOT_COMPACT_NOR_BRIGHT,
     OTHER_DETECTIONS,
     R_IN_WIDTHS,
+    TARGET_SOURCE_GROWTH_WIDTHS,
     WIDTH_FROM_HEADER,
     WIDTH_FROM_IMAGE,
     WIDTH_FROM_SMOOTHING,
@@ -1805,6 +1806,13 @@ def test_the_widths_of_a_point_source_set_the_inner_radius() -> None:
     assert image.w_d == pytest.approx(4.71, abs=0.005)
     assert image.w_d_source == WIDTH_FROM_SMOOTHING
     assert R_IN_WIDTHS == 3.0
+    # The mask of a target source grows by two such widths: 2 x 5.33 px with
+    # the header's FWHM of 2.5 px, 2 x 4.71 = 9.42 px with the smoothing alone.
+    assert TARGET_SOURCE_GROWTH_WIDTHS == 2.0
+    assert header.growth == pytest.approx(2.0 * width, rel=1e-12)
+    assert image.growth == pytest.approx(9.42, abs=0.005)
+    assert header.as_dict()["growth"] == header.growth
+    assert image.as_dict()["growth_widths"] == TARGET_SOURCE_GROWTH_WIDTHS
 
 
 def test_off_the_target_segment_the_width_is_read_at_its_nearest_pixel() -> None:
@@ -2043,6 +2051,32 @@ def test_a_target_source_across_the_inner_radius_is_masked_whole_and_its_growth_
 
     with pytest.raises(ValueError, match="growth"):
         found.mask(-1.0)
+
+
+def test_the_growth_of_a_target_source_is_two_widths_and_stops_at_r_in(
+    n4_sources,
+) -> None:
+    # The same point source, 2 px beyond r_in: grown by 2 w_d (10.66 px from
+    # the PSF FWHM of 2.5 px that the stage is given), its mask is a subset of
+    # the mask grown by 20 px, smaller, still whole, and its growth still never
+    # inside r_in.
+    model = n4_sources["model"]
+    r_in = n4_sources["release"].target_sources.r_in
+    x, y = _at(r_in + 2.0, 0.7)
+    image = model + _scaled_to_snr(_point(model.shape, x, y), model, x, y, 40.0)
+
+    _, _, release = _stage_release(image, seed=N4_SEED)
+    found = release.target_sources
+    rows, columns = np.indices(model.shape)
+    inside = np.hypot(columns - BODY_CENTRE[0], rows - BODY_CENTRE[1]) < r_in
+    narrow, wide = found.mask(found.growth), found.mask(20.0)
+
+    assert found.w_d == found.w_header == pytest.approx(5.33, abs=0.005)
+    assert found.growth == pytest.approx(2.0 * found.w_d, rel=1e-12)
+    assert np.all(wide[narrow]) and np.all(narrow[found.pixels])
+    assert np.count_nonzero(found.pixels) < np.count_nonzero(narrow)
+    assert np.count_nonzero(narrow) < np.count_nonzero(wide)
+    assert np.array_equal(narrow & inside, found.pixels & inside)
 
 
 def test_a_lone_target_still_gets_its_target_sources() -> None:

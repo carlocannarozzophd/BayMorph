@@ -70,7 +70,7 @@ from astropy.io import fits
 from numpy.typing import NDArray
 
 from baymorph.core.correlated_noise import FIELD_SEPARATED_GROWTH_PIXELS
-from baymorph.preparation.contaminants import TARGET_SOURCE_GROWTH_PIXELS, light_level
+from baymorph.preparation.contaminants import TARGET_SOURCE_GROWTH_WIDTHS, light_level
 from baymorph.preparation.header import IMAGE_UNIT, HeaderQuantity, HeaderReading
 from baymorph.preparation.identity import FileIdentity, file_identity, stage_identity
 from baymorph.preparation.opening import (
@@ -1373,9 +1373,9 @@ def fitting_mask(
       ``growth`` pixels (AD-051); with ``all_segments``, every segment but
       the target, grown likewise; and, under either rule, the target sources
       of the release, the compact sources inside the target segment, grown
-      by :data:`~baymorph.preparation.contaminants.TARGET_SOURCE_GROWTH_PIXELS`,
-      each source whole and its growth limited to the radii beyond their
-      inner radius;
+      by :data:`~baymorph.preparation.contaminants.TARGET_SOURCE_GROWTH_WIDTHS`
+      widths of a point source in the smoothed image, each source whole and
+      its growth limited to the radii beyond their inner radius;
     - the curated mask, ``data.mask_path``: added to the contaminant mask
       under ``union``, in its place under ``exact`` and ``replace``, two
       names of one rule, so that the user's mask then decides alone which
@@ -1530,7 +1530,7 @@ def fitting_mask(
         components["target_sources"] = (
             np.zeros(shape, dtype=bool)
             if sources is None
-            else sources.mask(TARGET_SOURCE_GROWTH_PIXELS)[rows, columns]
+            else sources.mask(sources.growth)[rows, columns]
         )
     else:
         masked_labels = []
@@ -1565,6 +1565,7 @@ def fitting_mask(
                 target=target,
                 components=components,
                 mode=mode,
+                growth=growth_value,
             )
         )
 
@@ -1588,7 +1589,7 @@ def fitting_mask(
         "mode": mode,
         "contaminant_rule": contaminant_rule,
         "growth": growth_value,
-        "target_source_growth": TARGET_SOURCE_GROWTH_PIXELS,
+        "target_source_growth_widths": TARGET_SOURCE_GROWTH_WIDTHS,
         "line_spread_pixels": LINE_SPREAD_PIXELS,
     }
     identity = stage_identity(
@@ -1641,7 +1642,12 @@ def fitting_mask(
             "target_sources": (
                 None if release.target_sources is None else release.target_sources.count
             ),
-            "target_source_growth": TARGET_SOURCE_GROWTH_PIXELS,
+            "target_source_growth": (
+                None
+                if release.target_sources is None
+                else release.target_sources.growth
+            ),
+            "target_source_growth_widths": TARGET_SOURCE_GROWTH_WIDTHS,
             "target_source_rule": (
                 "the target sources, whole, grown, their growth limited to the "
                 "radii beyond their inner radius"
@@ -1826,9 +1832,20 @@ def _degenerate_support(
     target: NDArray[np.bool_],
     components: Mapping[str, NDArray[np.bool_]],
     mode: str,
+    growth: float,
 ) -> str:
-    """Return the message of a target support that holds no morphology."""
+    """Return the message of a target support that holds no morphology.
+
+    When the grown segments of the sources kept beside the target take more
+    of the target segment than any other mask, the message names them and
+    their remedies, since the trail, the bad column and the curated mask of
+    the general remedy are then not the cause.
+    """
     segment = int(np.count_nonzero(target))
+    taken_by = {
+        name: int(np.count_nonzero(array & target))
+        for name, array in components.items()
+    }
 
     if line:
         problem = (
@@ -1845,17 +1862,30 @@ def _degenerate_support(
         )
 
     taken = ", ".join(
-        f"{name.replace('_', ' ')} {int(np.count_nonzero(array & target))}"
-        for name, array in components.items()
+        f"{name.replace('_', ' ')} {count}" for name, count in taken_by.items()
     )
+    largest = max(taken_by, key=taken_by.__getitem__, default=None)
+    neighbours = ""
+
+    if largest == "segments" and taken_by["segments"] > 0:
+        neighbours = (
+            " Here the segments that the release keeps beside the target, grown "
+            f"by {growth:g} pixels (preparation.masking.contaminant_growth_pixels), "
+            "take the most: a neighbour or a star lies within the growth of a "
+            "small target. Declare a curated mask (data.mask_path) that leaves "
+            "the galaxy to the fit, with data.mask_mode 'exact' or 'replace' so "
+            "that it alone decides which sources are masked, or lower the growth, "
+            "which leaves more of the light of the neighbours in the fit."
+        )
 
     return (
         "The target support, the pixels of the target segment inside the cutout "
         f"that the fitting mask leaves to the fit, {problem}. The target segment "
         f"holds {segment} pixels inside the cutout, of which the masks take: "
-        f"{taken} (data.mask_mode {mode!r}). Check that data.target_position lies "
-        "on the galaxy and not on a trail, a bad column or a spike, and that the "
-        "curated mask (data.mask_path) does not cover the galaxy."
+        f"{taken} (data.mask_mode {mode!r}).{neighbours} Check that "
+        "data.target_position lies on the galaxy and not on a trail, a bad column "
+        "or a spike, and that the curated mask (data.mask_path) does not cover the "
+        "galaxy."
     )
 
 

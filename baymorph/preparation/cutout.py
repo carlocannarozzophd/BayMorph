@@ -67,8 +67,9 @@ The measurement is the same in both modes:
 5. the profile is the clipped mean of each complete annulus less that plane,
    with the segments that hold a source masked and grown, and the target
    sources masked and grown by
-   :data:`~baymorph.preparation.contaminants.TARGET_SOURCE_GROWTH_PIXELS`
-   pixels, each whole and its growth never inside their inner radius, and
+   :data:`~baymorph.preparation.contaminants.TARGET_SOURCE_GROWTH_WIDTHS`
+   widths of a point source in the smoothed image, each whole and its growth
+   never inside their inner radius, and
    the error of each annulus from its sectors of at least
    :data:`~baymorph.preparation.profile.CALIBRATED_SECTOR_PIXELS` pixels; each
    radius is where the non-increasing fit of the profile crosses its
@@ -142,7 +143,7 @@ from baymorph.preparation.contaminants import (
     FIRST_PASS_MASKS_AND_KEPT,
     OTHER_DETECTIONS,
     R_IN_WIDTHS,
-    TARGET_SOURCE_GROWTH_PIXELS,
+    TARGET_SOURCE_GROWTH_WIDTHS,
     Release,
     release_segments,
 )
@@ -427,7 +428,7 @@ def rule(
         "target_source_inner_radius_widths": R_IN_WIDTHS,
         "target_source_compact_area_factor": COMPACT_AREA_FACTOR,
         "target_source_bright_excess_factor": BRIGHT_EXCESS_FACTOR,
-        "target_source_growth_pixels": TARGET_SOURCE_GROWTH_PIXELS,
+        "target_source_growth_widths": TARGET_SOURCE_GROWTH_WIDTHS,
         "far_sky_sector_half_share": SECTOR_HALF_SHARE,
         "far_sky_minimum_sector_pixels": FAR_SKY_SECTOR_PIXELS,
         "mask_growth_pixels": MASK_GROWTH_PIXELS,
@@ -963,7 +964,7 @@ def resolve_cutout(
 
     if release.target_sources is not None:
         # Whole, and grown, but the growth never inside their inner radius.
-        others |= release.target_sources.mask(TARGET_SOURCE_GROWTH_PIXELS)
+        others |= release.target_sources.mask(release.target_sources.growth)
 
     reference = far_sky(ellipse)
     far_region = skies[ellipse][1]

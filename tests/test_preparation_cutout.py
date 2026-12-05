@@ -32,7 +32,7 @@ import baymorph.preparation.opening as opening
 from baymorph.preparation.contaminants import (
     FIRST_PASS_MASKS_AND_KEPT,
     NO_PASS_MADE,
-    TARGET_SOURCE_GROWTH_PIXELS,
+    TARGET_SOURCE_GROWTH_WIDTHS,
 )
 from baymorph.preparation.cutout import (
     AUTOMATIC_CUTOUT_LIMITATION,
@@ -41,7 +41,6 @@ from baymorph.preparation.cutout import (
     CUTOUT_VERSION,
     DETECTION_THRESHOLD_PASSES,
     FAR_SKY_LIMITATION,
-    MASK_GROWTH_PIXELS,
     MINIMUM_NOISE_PIXELS,
     NOISE_FREE_RATIO,
     NOISE_LIGHT_THRESHOLD,
@@ -1101,9 +1100,9 @@ def test_compact_sources_on_the_target_enter_the_profile_masks(
     off = resolve_cutout(opened, target, mode="auto", target_sources=False)
     sources = cutout.release.target_sources
     (taken,) = [group for group in sources.groups if group["taken"]]
-    mask = sources.mask(TARGET_SOURCE_GROWTH_PIXELS)
+    mask = sources.mask(sources.growth)
 
-    assert TARGET_SOURCE_GROWTH_PIXELS == MASK_GROWTH_PIXELS
+    assert sources.growth == TARGET_SOURCE_GROWTH_WIDTHS * sources.w_d
     assert len(masks) == 2
     assert cutout.detection.labels[round(y), round(x)] == cutout.release.target
     assert sources.count == 1
@@ -1627,7 +1626,7 @@ def test_the_stage_is_version_4_by_default(tmp_path, monkeypatch) -> None:
     assert stated["far_sky_minimum_sector_pixels"] == FAR_SKY_SECTOR_PIXELS
     assert stated["calibration_annuli"] == CALIBRATION_ANNULI
     assert stated["detection_threshold_passes"] == DETECTION_THRESHOLD_PASSES == 2
-    assert stated["target_source_growth_pixels"] == TARGET_SOURCE_GROWTH_PIXELS
+    assert stated["target_source_growth_widths"] == TARGET_SOURCE_GROWTH_WIDTHS == 2
     assert stated["noise_free_ratio"] == NOISE_FREE_RATIO == 0.1
     assert "zeros" in stated["detection_leaves_out"]
     assert "target sources" in stated["profile_masks"]
