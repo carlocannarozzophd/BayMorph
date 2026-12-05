@@ -113,7 +113,7 @@ an evidence comparison with `single_sersic` depends on that prior.
 
 - **Rendering.** Tested on 102 cases with `rb` from 0.5 to 5 px, `gamma`
   from 0 to 0.9, `alpha` from 0.5 to 2 and `n` of 4 and 6, under PSFs of
-  2.3 and 3.5 px FWHM: the largest pixel error is 5e-4 of the peak. With
+  2.3 and 3.5 px FWHM: the largest pixel error is 1.3e-4 of the peak. With
   its axes along the rows or the columns of pixels, a core at the corner of
   the domain (n = 6, `rb` = 0.5 px, `gamma` = 0.9, `alpha` = 0.5), seen at
   `q` = 0.2, below the bound of 0.25, is rendered within 4.0e-4 of the peak.
@@ -125,6 +125,11 @@ an evidence comparison with `single_sersic` depends on that prior.
   gathers the light into a spike narrower than 1e-3 cell: the cells about
   the centre are then split down to the scale of the spike, as described in
   [Core-Sérsic profile](COMPONENTS.md#core-sersic-profile).
+- **Very deep images.** Under an empirical PSF the rendering error is a
+  fixed fraction of the profile, so it becomes comparable with the noise
+  above a peak signal-to-noise of 3.5e3 to 1.7e4 on the cases above. A
+  cuspy core, `gamma` = 0.9, reaches it first, from 3.5e3 under the PSF of
+  2.3 px FWHM; a core without a cusp, `gamma` = 0, above 5.3e3.
 - **Flux.** The normalization agrees with an independent radial integral
   within 1e-9.
 - **Recovery.** On a simulated image whose core is resolved, the posterior

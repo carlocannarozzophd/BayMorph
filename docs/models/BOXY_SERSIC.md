@@ -108,6 +108,13 @@ model with two components.
   with the corners of discy isophotes along the rows of pixels, the lowest
   `c0` rendered accurately depends on the axis ratio, from −0.8 at `q` = 0.7
   to 0 at 0.2, hence the lower bound of the domain.
+- **Very deep images.** Under an empirical PSF the rendering error is a
+  fixed fraction of the profile, so it becomes comparable with the noise
+  above a peak signal-to-noise that depends on n, Rₑ and the isophotes. On
+  the cases above that lie in the domain, `c0` of −0.5, 0.5 and 1, it ranges
+  from 1.0e3, for n = 6 and Rₑ = 1 px under the PSF of 2.3 px FWHM, to
+  1.9e4; the rhombic isophotes of `c0` = −1, outside the domain, reach it
+  from 555.
 - **Flux.** The rendered flux agrees with the analytic flux within 1e-8, and
   within 3e-6 at `c0` = −1, where the radius has a kink on the axes.
 - **Recovery.** On a simulated image, the posterior of `c0` and `n` covers
