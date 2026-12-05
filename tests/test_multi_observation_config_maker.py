@@ -785,3 +785,46 @@ def test_multi_observation_config_forwards_the_point_source_screen(
     }
 
     assert screens == {"g": "size_sequence_v1", "r": "none"}
+
+
+def test_a_header_fwhm_is_converted_and_stated_in_the_observation_file(
+    tmp_path: Path,
+) -> None:
+    """The file of an observation states the FWHM converted from its header."""
+    observation_names = ("header", "explicit")
+    paths = {}
+
+    for name in observation_names:
+        paths[name] = tmp_path / f"{name}.fits"
+        _write_fits(paths[name])
+
+        with fits.open(paths[name], mode="update") as hdul:
+            hdul[0].header["FWHM"] = 2.5
+            hdul[0].header["FWHMUNIT"] = "pixels"
+
+    output_dir = tmp_path / "configs"
+
+    make_multi_observation_config(
+        paths,
+        target_positions={name: "center" for name in observation_names},
+        parameters=_sky_parameters(observation_names),
+        output_dir=output_dir,
+        outputs_root=tmp_path / "runs",
+        observation_options={
+            "header": {"psf_type": "gaussian"},
+            "explicit": {"psf_type": "gaussian", "gaussian_fwhm_pixels": 2.5},
+        },
+    )
+
+    header_text = (output_dir / "header.yaml").read_text(encoding="utf-8")
+    explicit_text = (output_dir / "explicit.yaml").read_text(encoding="utf-8")
+    header_config = yaml.safe_load(header_text)
+
+    assert header_config["psf"]["gaussian"]["fwhm"] == pytest.approx(
+        np.sqrt(2.5**2 - 8.0 * np.log(2.0) / 12.0)
+    )
+    assert "# psf.gaussian.fwhm is the FWHM of the Gaussian before the pixel" in (
+        header_text
+    )
+    assert yaml.safe_load(explicit_text)["psf"]["gaussian"]["fwhm"] == 2.5
+    assert "#" not in explicit_text

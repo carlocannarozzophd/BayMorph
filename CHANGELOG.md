@@ -76,6 +76,21 @@ and the project follows Semantic Versioning in spirit.
   a prior bound near which the posterior is skewed, and whose Monte Carlo
   error the bootstrap understates there. The method is recorded as
   `logit_cube_laplace_psis_v3`.
+* `baymorph config --psf gaussian`, `make_config_from_fits` and
+  `make_multi_observation_config` now convert the FWHM they read from the
+  FITS header to the Gaussian before the pixel, the meaning of
+  `psf.gaussian.fwhm`. The FWHM of the header describes the point sources of
+  the image, which include the pixel, and was written unchanged, so the PSF
+  was broader than the stars of the image by the pixel: by 5.9 % in FWHM at
+  a header FWHM of 2 px and by 10.7 % at 1.5 px.
+  A header FWHM of `F` px is now written as `sqrt(F**2 - 0.462)` px, the
+  Gaussian of the same second moment, both values are stated in a comment
+  above the `psf` section of the written file and printed by
+  `baymorph config`, or, with `--advise`, among the warnings of the proposal
+  and of its report, and a header FWHM of at most 0.68 px, which cannot
+  include the pixel, is refused. A FWHM given with `--gaussian-fwhm-pixels`
+  or `gaussian_fwhm_pixels` is the Gaussian before the pixel and is written
+  as given.
 
 ### Fixed
 
@@ -119,7 +134,9 @@ and the project follows Semantic Versioning in spirit.
   Sérsic-type component must now be at least 0.25: a configuration whose
   prior of `q` reaches below it is refused. A FWHM measured on the stars of
   an image, or read from a seeing keyword, includes the pixel: declare
-  `sqrt(fwhm**2 - 0.462)` px as `psf.gaussian.fwhm`. `ImageInferenceProblem`
+  `sqrt(fwhm**2 - 0.462)` px as `psf.gaussian.fwhm`. A configuration that an
+  earlier version made from the FWHM of the header holds that FWHM: make it
+  again, or declare the converted value. `ImageInferenceProblem`
   refuses a `psf` that includes the pixel response, a `GaussianPSF` or an
   `EmpiricalPSF`, which it would apply to an image the model has already
   integrated over the pixels: bind the PSF to the model with

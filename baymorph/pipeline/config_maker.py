@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import textwrap
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from numbers import Real
@@ -349,37 +350,92 @@ def _normalize_background_config(
     return {"model": model, "priors": normalized_priors}
 
 
+PIXEL_FWHM_SQUARED = 8.0 * math.log(2.0) / 12.0
+"""What a square pixel of unit side adds to the squared FWHM of a Gaussian of
+the same second moment, about 0.462 px^2: the pixel adds 1/12 px^2 to the
+variance along each axis, and the squared FWHM is 8 ln 2 times the
+variance."""
+
+
 def _gaussian_psf_config(
     observation: Observation,
     *,
     pixel_scale: float | None,
     gaussian_fwhm_pixels: float | None,
-) -> dict[str, Any]:
-    """Build an explicitly requested Gaussian-PSF configuration."""
+) -> tuple[dict[str, Any], str | None]:
+    """Build an explicitly requested Gaussian-PSF configuration.
+
+    ``psf.gaussian.fwhm`` is the FWHM of the Gaussian before the pixel. An
+    explicit ``gaussian_fwhm_pixels`` is written as given. The FWHM of the
+    header describes the point sources of the image, which include the
+    pixel, so it is converted to the Gaussian before the pixel of the same
+    second moment, ``sqrt(F**2 - PIXEL_FWHM_SQUARED)`` px; a header FWHM of
+    at most ``sqrt(PIXEL_FWHM_SQUARED)``, 0.68 px, cannot include the pixel
+    and is refused.
+
+    Returns
+    -------
+    dict
+        The ``psf`` section.
+    str or None
+        For a FWHM converted from the header, a note that states both values,
+        which the written configuration carries as a comment; None for an
+        explicit FWHM.
+    """
     if gaussian_fwhm_pixels is not None:
         fwhm_pixels = _finite_positive(gaussian_fwhm_pixels)
 
         if fwhm_pixels is None:
             raise ValueError("gaussian_fwhm_pixels must be finite and positive.")
-    else:
-        fwhm_pixels = resolve_seeing_fwhm_pixels(
-            observation.metadata, pixel_scale_arcsec=pixel_scale
+
+        return {"type": "gaussian", "gaussian": {"fwhm": float(fwhm_pixels)}}, None
+
+    header_fwhm = resolve_seeing_fwhm_pixels(
+        observation.metadata, pixel_scale_arcsec=pixel_scale
+    )
+
+    if header_fwhm is None:
+        reading = observation.metadata.header_reading
+
+        if reading is not None and reading["psf_fwhm"].status == "ambiguous":
+            reason = "the FITS FWHM unit is unresolved"
+        else:
+            reason = "no explicitly convertible FITS FWHM is available"
+
+        raise ValueError(
+            "Gaussian PSF generation requires gaussian_fwhm_pixels "
+            f"because {reason}."
         )
 
-        if fwhm_pixels is None:
-            reading = observation.metadata.header_reading
+    header_fwhm = float(header_fwhm)
 
-            if reading is not None and reading["psf_fwhm"].status == "ambiguous":
-                reason = "the FITS FWHM unit is unresolved"
-            else:
-                reason = "no explicitly convertible FITS FWHM is available"
+    if header_fwhm**2 <= PIXEL_FWHM_SQUARED:
+        raise ValueError(
+            f"The FWHM of the FITS header, {header_fwhm:.6g} px, is at most "
+            f"{math.sqrt(PIXEL_FWHM_SQUARED):.2f} px, the FWHM that the pixel "
+            "alone gives a point source, so it cannot be the FWHM of a point "
+            "source of the image, which includes the pixel. Give "
+            "gaussian_fwhm_pixels, the FWHM of the Gaussian before the pixel."
+        )
 
-            raise ValueError(
-                "Gaussian PSF generation requires gaussian_fwhm_pixels "
-                f"because {reason}."
-            )
+    fwhm_pixels = math.sqrt(header_fwhm**2 - PIXEL_FWHM_SQUARED)
+    metadata = observation.metadata
+    header_text = f"{header_fwhm:.6g} px"
 
-    return {"type": "gaussian", "gaussian": {"fwhm": float(fwhm_pixels)}}
+    if metadata.seeing_fwhm_unit == "arcsec":
+        header_text = (
+            f"{float(metadata.seeing_fwhm):.6g} arcsec, {header_fwhm:.6g} px at "
+            f"{float(pixel_scale):.6g} arcsec per pixel"
+        )
+
+    note = (
+        "psf.gaussian.fwhm is the FWHM of the Gaussian before the pixel, "
+        f"{fwhm_pixels:.6g} px. The FWHM of the FITS header, {header_text}, "
+        "includes the pixel, so it was converted to "
+        f"sqrt({header_fwhm:.6g}**2 - 0.462) px."
+    )
+
+    return {"type": "gaussian", "gaussian": {"fwhm": fwhm_pixels}}, note
 
 
 def _python_scalars(value: Any) -> Any:
@@ -404,9 +460,25 @@ def _python_scalars(value: Any) -> Any:
     return value
 
 
-def _yaml_text(config: Mapping[str, Any]) -> str:
-    """Return the YAML text of one configuration."""
-    return yaml.safe_dump(dict(config), sort_keys=False)
+def _yaml_text(config: Mapping[str, Any], *, psf_note: str | None = None) -> str:
+    """Return the YAML text of one configuration.
+
+    A note on the PSF, such as the conversion of the FWHM of the header, is
+    written as a comment above the ``psf`` section.
+    """
+    text = yaml.safe_dump(dict(config), sort_keys=False)
+
+    if psf_note is None:
+        return text
+
+    lines = text.splitlines(keepends=True)
+    index = lines.index("psf:\n")
+    wrapped = textwrap.wrap(
+        psf_note, 86, break_long_words=False, break_on_hyphens=False
+    )
+    comment = "".join(f"# {line}\n" for line in wrapped)
+
+    return "".join(lines[:index]) + comment + "".join(lines[index:])
 
 
 def _write_text_atomically(path: Path, text: str) -> None:
@@ -430,9 +502,11 @@ def _write_text_atomically(path: Path, text: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _write_yaml(path: Path, config: Mapping[str, Any]) -> None:
+def _write_yaml(
+    path: Path, config: Mapping[str, Any], *, psf_note: str | None = None
+) -> None:
     """Write one YAML configuration, serialized in full before any write."""
-    _write_text_atomically(path, _yaml_text(config))
+    _write_text_atomically(path, _yaml_text(config, psf_note=psf_note))
 
 
 def _normalize_sampler_config(
@@ -536,6 +610,7 @@ def make_config_from_fits(
     psf_point_source_screen: str | None = None,
     preparation: Mapping[str, Any] | None = None,
     _require_complete_priors: bool = True,
+    _psf_notes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Create a runnable BayMorph configuration from one FITS image.
 
@@ -600,10 +675,16 @@ def make_config_from_fits(
     psf_type : {"empirical", "gaussian"}, default="empirical"
         PSF strategy.
     gaussian_fwhm_pixels : float, optional
-        Gaussian PSF FWHM in detector pixels. When Gaussian mode is requested
-        and this value is omitted, BayMorph uses FITS FWHM metadata only when
-        its unit is explicitly declared as pixels, or as arcseconds with a
-        valid celestial pixel scale.
+        FWHM of the Gaussian PSF before the pixel, in detector pixels,
+        written as given. When Gaussian mode is requested and this value is
+        omitted, BayMorph uses FITS FWHM metadata only when its unit is
+        explicitly declared as pixels, or as arcseconds with a valid
+        celestial pixel scale. That FWHM describes the point sources of the
+        image, which include the pixel, so BayMorph writes
+        ``sqrt(F**2 - 0.462)`` px for a header FWHM of ``F`` px, the Gaussian
+        before the pixel of the same second moment, and states both values
+        in a comment above the ``psf`` section of the written file; a header
+        FWHM of at most 0.68 px is refused.
     psf_max_peak : float, optional
         Explicit upper limit on the peak pixel of empirical-PSF candidate
         stars, in science-image units. It is the caller's decision after
@@ -685,6 +766,8 @@ def make_config_from_fits(
     normalized_min_peak = _normalize_psf_peak(psf_min_peak, name="psf_min_peak")
     normalized_screen = _normalize_point_source_screen(psf_point_source_screen)
 
+    psf_note = None
+
     if normalized_psf_type == "empirical":
         psf = _empirical_psf_config(
             max_peak=normalized_max_peak,
@@ -704,7 +787,7 @@ def make_config_from_fits(
                     "Gaussian PSF selects no candidate stars."
                 )
 
-        psf = _gaussian_psf_config(
+        psf, psf_note = _gaussian_psf_config(
             observation,
             pixel_scale=pixel_scale,
             gaussian_fwhm_pixels=gaussian_fwhm_pixels,
@@ -789,9 +872,13 @@ def make_config_from_fits(
 
         serialized_config["outputs"]["root"] = str(serialized_outputs_root.resolve())
 
-        _write_yaml(Path(output_path), serialized_config)
+        _write_yaml(Path(output_path), serialized_config, psf_note=psf_note)
 
         config = serialized_config
+
+    # A caller that writes the file itself, or reports it, receives the note.
+    if _psf_notes is not None and psf_note is not None:
+        _psf_notes.append(psf_note)
 
     return config
 
@@ -1073,8 +1160,11 @@ def make_multi_observation_config(
 
     observation_configs: dict[str, dict[str, Any]] = {}
 
+    psf_notes: dict[str, str | None] = {}
+
     for name in observation_names:
         options = normalized_options[name]
+        notes: list[str] = []
 
         observation_configs[name] = make_config_from_fits(
             normalized_observations[name],
@@ -1084,6 +1174,7 @@ def make_multi_observation_config(
             likelihood=options.get("likelihood"),
             sampler=normalized_sampler,
             _require_complete_priors=False,
+            _psf_notes=notes,
             outputs_root=outputs_root,
             overwrite=bool(options.get("overwrite", overwrite)),
             cutout_mode=str(options.get("cutout_mode", "auto")),
@@ -1092,6 +1183,7 @@ def make_multi_observation_config(
             gaussian_fwhm_pixels=options.get("gaussian_fwhm_pixels"),
             psf_point_source_screen=options.get("psf_point_source_screen"),
         )
+        psf_notes[name] = notes[0] if notes else None
 
     object_names = [config["object"]["name"] for config in observation_configs.values()]
 
@@ -1161,7 +1253,10 @@ def make_multi_observation_config(
     # Serialize every file before writing any, so a value that YAML cannot
     # write leaves no partial set of configurations.
     documents = [
-        (observation_paths[name], _yaml_text(observation_configs[name]))
+        (
+            observation_paths[name],
+            _yaml_text(observation_configs[name], psf_note=psf_notes[name]),
+        )
         for name in observation_names
     ]
     documents.append((joint_path, _yaml_text(joint_config)))

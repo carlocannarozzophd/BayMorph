@@ -412,6 +412,7 @@ def _command_config(args: argparse.Namespace) -> int:
             "the new configuration to another path with --output."
         )
 
+    psf_notes: list[str] = []
     config = make_config_from_fits(
         fits_path,
         target_position=target_position,
@@ -433,9 +434,13 @@ def _command_config(args: argparse.Namespace) -> int:
         psf_min_peak=args.psf_min_peak,
         psf_point_source_screen=args.psf_point_source_screen,
         preparation=preparation,
+        _psf_notes=psf_notes,
     )
 
     print("BayMorph configuration written to:\n" f"{output_path.resolve()}")
+
+    for note in psf_notes:
+        print(note)
 
     if isinstance(target_position, SkyPosition):
         target = config["data"]["target_position"]
@@ -849,8 +854,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--gaussian-fwhm-pixels",
         type=float,
         help=(
-            "Gaussian PSF FWHM in pixels. Required only when it cannot "
-            "be derived from FITS metadata."
+            "FWHM of the Gaussian PSF before the pixel, in pixels. Required "
+            "only when it cannot be derived from FITS metadata; a FWHM of the "
+            "header includes the pixel and is written as sqrt(FWHM**2 - 0.462)."
         ),
     )
 

@@ -2488,6 +2488,9 @@ class ObservationAdvisor:
             )
         )
 
+        # A Gaussian FWHM converted from the header is stated with both
+        # values among the warnings, so the summary and the report hold it.
+        psf_notes: list[str] = []
         config = self.make_config(
             output_path=None,
             model_name=first,
@@ -2495,8 +2498,10 @@ class ObservationAdvisor:
                 parameter: deepcopy(proposal.prior)
                 for parameter, proposal in proposals[first].items()
             },
+            _psf_notes=psf_notes,
             **config_options,
         )
+        warnings.extend(psf_notes)
 
         # Every part of the proposal must rest on one settlement of the
         # calibration: a change of the file or of the declarations while the

@@ -482,6 +482,8 @@ def test_config_maker_can_derive_gaussian_psf_pixels_from_header(
         psf_type="gaussian",
     )
 
+    # 0.8 arcsec at 0.2 arcsec per pixel is 4 px with the pixel; the Gaussian
+    # before the pixel of the same second moment is sqrt(16 - 8 ln 2 / 12).
     assert config[
         "psf"
     ][
@@ -489,7 +491,7 @@ def test_config_maker_can_derive_gaussian_psf_pixels_from_header(
     ][
         "fwhm"
     ] == pytest.approx(
-        4.0
+        np.sqrt(4.0**2 - 8.0 * np.log(2.0) / 12.0)
     )
 
 
@@ -696,7 +698,10 @@ def test_config_maker_accepts_explicit_likelihood(
 
 
 def test_config_maker_uses_pixel_header_fwhm_directly(tmp_path):
-    """A pixel-valued FITS FWHM must not be divided by pixel scale."""
+    """A pixel-valued FITS FWHM is not divided by the pixel scale.
+
+    It is only converted to the Gaussian before the pixel.
+    """
     fits_path = tmp_path / "gaussian_pixels.fits"
     _write_test_fits(fits_path)
 
@@ -710,7 +715,105 @@ def test_config_maker_uses_pixel_header_fwhm_directly(tmp_path):
         psf_type="gaussian",
     )
 
-    assert config["psf"]["gaussian"]["fwhm"] == pytest.approx(4.0)
+    assert config["psf"]["gaussian"]["fwhm"] == pytest.approx(
+        np.sqrt(4.0**2 - 8.0 * np.log(2.0) / 12.0)
+    )
+
+
+def _write_pixel_fwhm_fits(path, fwhm: float) -> None:
+    """Write the test image with a header FWHM in pixels."""
+    _write_test_fits(path)
+
+    with fits.open(path, mode="update") as hdul:
+        hdul[0].header["FWHM"] = fwhm
+        hdul[0].header["FWHMUNIT"] = "pixels"
+
+
+def test_a_header_fwhm_becomes_the_gaussian_before_the_pixel(tmp_path):
+    """The header FWHM includes the pixel; the file states both values."""
+    fits_path = tmp_path / "seeing.fits"
+    output_path = tmp_path / "seeing.yaml"
+    _write_pixel_fwhm_fits(fits_path, 2.5)
+
+    config = make_config_from_fits(
+        fits_path,
+        target_position="center",
+        psf_type="gaussian",
+        output_path=output_path,
+    )
+
+    # sqrt(2.5**2 - 0.4621) = 2.4058 px: the pixel adds 1/12 px^2 to the
+    # variance of each axis, 8 ln 2 / 12 px^2 to the square of the FWHM.
+    fwhm = config["psf"]["gaussian"]["fwhm"]
+
+    assert fwhm == pytest.approx(np.sqrt(2.5**2 - 8.0 * np.log(2.0) / 12.0))
+    assert fwhm == pytest.approx(2.4058, abs=1e-4)
+
+    text = output_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    psf_line = lines.index("psf:")
+    comment = " ".join(
+        line[2:] for line in lines[:psf_line] if line.startswith("# ")
+    )
+
+    assert lines[psf_line - 1].startswith("# ")
+    assert "before the pixel, 2.40581 px" in comment
+    assert "The FWHM of the FITS header, 2.5 px, includes the pixel" in comment
+    assert yaml.safe_load(text) == config
+
+
+def test_a_header_fwhm_in_arcsec_is_stated_in_both_units(tmp_path):
+    """The note gives the header value in its own unit and in pixels."""
+    fits_path = tmp_path / "seeing_arcsec.fits"
+    output_path = tmp_path / "seeing_arcsec.yaml"
+    _write_test_fits(fits_path)
+
+    make_config_from_fits(
+        fits_path,
+        target_position="center",
+        psf_type="gaussian",
+        output_path=output_path,
+    )
+
+    comment = " ".join(
+        line[2:]
+        for line in output_path.read_text(encoding="utf-8").splitlines()
+        if line.startswith("# ")
+    )
+
+    assert "0.8 arcsec, 4 px at 0.2 arcsec per pixel" in comment
+    assert "sqrt(4**2 - 0.462) px" in comment
+
+
+def test_a_header_fwhm_not_wider_than_the_pixel_is_refused(tmp_path):
+    """A FWHM of at most 0.68 px cannot include the pixel."""
+    fits_path = tmp_path / "narrow.fits"
+    _write_pixel_fwhm_fits(fits_path, 0.6)
+
+    with pytest.raises(ValueError, match="cannot be the FWHM of a point source"):
+        make_config_from_fits(
+            fits_path,
+            target_position="center",
+            psf_type="gaussian",
+        )
+
+
+def test_an_explicit_gaussian_fwhm_is_written_as_given(tmp_path):
+    """An explicit FWHM is the Gaussian before the pixel: no conversion."""
+    fits_path = tmp_path / "explicit.fits"
+    output_path = tmp_path / "explicit.yaml"
+    _write_pixel_fwhm_fits(fits_path, 2.5)
+
+    config = make_config_from_fits(
+        fits_path,
+        target_position="center",
+        psf_type="gaussian",
+        gaussian_fwhm_pixels=2.5,
+        output_path=output_path,
+    )
+
+    assert config["psf"]["gaussian"]["fwhm"] == 2.5
+    assert "#" not in output_path.read_text(encoding="utf-8")
 
 
 def test_config_maker_rejects_ambiguous_header_fwhm(tmp_path):

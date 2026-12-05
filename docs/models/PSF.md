@@ -36,6 +36,10 @@ at 2.5 px and by 10.7 percent at 1.5 px. A FWHM measured on the stars of the
 image, or read from a seeing keyword, already includes the pixel: give
 $\sqrt{\mathrm{FWHM}_\star^2 - 0.462}$ px, the Gaussian of the same second
 moment, which is within 0.01 px of the exact value from 2 px up.
+`baymorph config --psf gaussian` makes this conversion when it reads the FWHM
+from the header, refuses a header FWHM of at most 0.68 px, which cannot include
+the pixel, and states both values in a comment above the `psf` section of the
+file it writes, or, with `--advise`, among the warnings of the proposal.
 
 ![The 25 by 25 pixel Gaussian kernel as an image, and its pixel values against radius with the Gaussian before the pixel and the half maximum](figures/gaussian_psf-light.png#gh-light-mode-only)
 ![The 25 by 25 pixel Gaussian kernel as an image, and its pixel values against radius with the Gaussian before the pixel and the half maximum](figures/gaussian_psf-dark.png#gh-dark-mode-only)

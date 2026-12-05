@@ -1667,3 +1667,39 @@ def test_products_of_another_screen_name_the_option_of_the_advisor(
 
     assert "psf_point_source_screen='none' reuses them unchanged" in str(error.value)
     assert "another object_name selects screened stars" in str(error.value)
+
+
+def test_a_header_fwhm_converted_for_a_gaussian_psf_is_among_the_warnings(
+    tmp_path: Path,
+    stages: list[dict],
+) -> None:
+    """The proposal states the FWHM of the header and the converted one."""
+    fits_path = _write_coadd(tmp_path, saturation_unit_known=True)
+
+    with fits.open(fits_path, mode="update") as hdul:
+        hdul[0].header["FWHM"] = 2.5
+        hdul[0].header["FWHMUNIT"] = "pixels"
+
+    advisor = ObservationAdvisor(fits_path, target_position=(40.0, 40.0), online=False)
+
+    proposal = advisor.propose_config(
+        output_path=tmp_path / "coadd.yaml",
+        outputs_root=tmp_path / "runs",
+        psf_type="gaussian",
+    )
+
+    # sqrt(2.5**2 - 8 ln 2 / 12) = 2.4058 px, the Gaussian before the pixel.
+    assert proposal.config["psf"]["gaussian"]["fwhm"] == pytest.approx(
+        np.sqrt(2.5**2 - 8.0 * np.log(2.0) / 12.0)
+    )
+
+    notes = [
+        warning
+        for warning in proposal.warnings
+        if warning.startswith("psf.gaussian.fwhm is the FWHM of the Gaussian")
+    ]
+
+    assert len(notes) == 1
+    assert "The FWHM of the FITS header, 2.5 px, includes the pixel" in notes[0]
+    assert notes[0] in proposal.provenance["warnings"]
+    assert notes[0] in proposal.summary()
