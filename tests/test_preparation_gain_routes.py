@@ -57,6 +57,7 @@ from baymorph.preparation.gain_routes import (
     ERROR_WEIGHT_DEPTH,
     EXPOSURE_SPREAD_NOTE,
     JWST_RESAMPLE_SYSTEMATIC,
+    LOCAL_SCALE_RANGE,
     NATIVE_FRAME_SYSTEMATIC,
     ROUTE_NAMES,
     ROUTE_RANKING,
@@ -64,6 +65,7 @@ from baymorph.preparation.gain_routes import (
     SKY_KERNEL_MINIMUM_PIXELS,
     VETO_RULES,
     VOTING_SIGMA,
+    WCS_SCALE_TOLERANCE,
     WEIGHT_STRUCTURE_NOTE,
     GainRoute,
     coadd_gain,
@@ -690,6 +692,38 @@ def test_the_drizzle_route_with_the_context_map_is_T_times_K_res() -> None:
     assert "assumes equal weights of the exposures" in route.notes[0]
     assert "1 + c**2" in route.notes[0]
     _assert_json(route)
+
+
+@pytest.mark.parametrize(
+    ("kernel", "input_scale", "expected", "check"),
+    [
+        ("square", 0.049, True, False),
+        ("square", 0.04, False, True),
+        ("gaussian", 0.049, False, True),
+        ("gaussian", INPUT_SCALE, False, False),
+    ],
+)
+def test_the_weight_scale_note_calls_only_a_local_scale_difference_expected(
+    kernel, input_scale, expected, check
+) -> None:
+    # D###WTSC holds the nominal ratio 0.6. A declared input scale of 0.049
+    # arcsec gives the ratio 0.6122, 2.0 per cent away: the local scale of a
+    # square kernel explains it, the nominal scale of a Gaussian kernel does
+    # not. At 0.04 arcsec the ratio is 0.75, 20 per cent away: beyond the
+    # local range of either kernel.
+    assert WCS_SCALE_TOLERANCE < 0.02 < LOCAL_SCALE_RANGE < 0.2
+    cards = {f"D{number:03d}KERN": kernel for number in range(1, 9)}
+    route = _route(
+        _drizzle_header(**cards),
+        weight=True,
+        context=True,
+        input_pixel_scale=input_scale,
+    )
+    notes = [note for note in route.notes if "WTSC" in note]
+
+    assert any("is expected" in note for note in notes) == expected
+    assert any("check the declared pixel scales" in note for note in notes) == check
+    assert len(notes) == int(expected or check)
 
 
 def test_the_witnesses_bracket_the_gain_with_the_sigma_of_the_route() -> None:

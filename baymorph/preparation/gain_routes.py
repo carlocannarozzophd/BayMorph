@@ -470,6 +470,13 @@ WCS_SCALE_TOLERANCE = 0.01
 """Largest relative difference between the declared output pixel scale and
 the pixel scale of the WCS of the header."""
 
+LOCAL_SCALE_RANGE = 0.07
+"""Largest relative difference between the nominal scale ratio of D###WTSC
+and the declared ratio that the drizzle route calls expected with the square
+kernel, which takes the local input scale: a choice, above the 6.2 per cent
+of the ACS/WFC (the square root of 0.88, ACS Instrument Handbook, section
+10.4)."""
+
 ELECTRON_DETECTORS = (("ACS", "WFC"), ("WFC3", "UVIS"))
 """The instruments and detectors, as INSTRUME and DETECTOR write them, whose
 calibrated flt and flc exposures are in electrons."""
@@ -1462,7 +1469,10 @@ def drizzle_gain(
       D###DEXP**2 / s**4``, ``s`` the ratio of the output to the input pixel
       scale of the drizzle (``buildIVMmask`` in ``imageObject.py`` of
       drizzlepac), so it holds the drizzle's nominal ratio; it is reported,
-      never used;
+      never used. Beyond :data:`WCS_SCALE_TOLERANCE` a note asks to check the
+      declared pixel scales, except with the square kernel within
+      :data:`LOCAL_SCALE_RANGE`, where the local scale makes a difference
+      expected and the note says so;
     - ``exposure_time_spread``, the flux-weighted relative standard deviation
       of ``T`` over the fit region, with the weights ``max(image, 0)``: ``T``
       per pixel from the context map or, without it, proportional to the
@@ -3162,7 +3172,7 @@ def _weight_scale_witness(
 
     worst = max(abs(ratio / scale_ratio - 1.0) for ratio in ratios.values())
 
-    if worst > WCS_SCALE_TOLERANCE and reading.kernel == "square":
+    if WCS_SCALE_TOLERANCE < worst <= LOCAL_SCALE_RANGE and reading.kernel == "square":
         nominal = float(np.median(list(ratios.values())))
         notes.append(
             f"D###WTSC holds the nominal scale ratio of the drizzle, {nominal:.6g}; "
@@ -3235,6 +3245,7 @@ __all__ = [
     "GAUSSIAN_FWHM_PER_SIGMA",
     "INVERSE_VARIANCE_RANGE",
     "JWST_RESAMPLE_SYSTEMATIC",
+    "LOCAL_SCALE_RANGE",
     "NANOMAGGY_AB_MAGNITUDE",
     "NATIVE_FRAME_SYSTEMATIC",
     "ROUTE_NAMES",

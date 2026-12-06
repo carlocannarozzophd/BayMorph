@@ -2076,7 +2076,8 @@ def measured_gain(
 
     if not sigma4 <= VOTING_SIGMA:
         reasons.append(
-            f"its sigma of ln g, {sigma4:.3g}, exceeds the voting limit of 5 per cent"
+            f"its sigma of ln g, {sigma4:.3g}, exceeds the voting limit of "
+            f"{100.0 * VOTING_SIGMA:g} per cent"
         )
 
     if not structure_passes:

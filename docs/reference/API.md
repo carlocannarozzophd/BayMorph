@@ -226,7 +226,9 @@ either test fires, the fit uses the `field_separated` kernel and
 `noise.field_widths_mandatory` is True: the widths of the large-scale sky
 field are then mandatory for a fit of the image. The order is the first of
 24, 48, 64 and 96 neighbours whose reported widths fall short of the exact
-ones by at most 5 per cent on a set of templates. The fit path of this
+ones by at most 5 per cent on a set of templates, for the kernel and for 90
+per cent of the kernels estimated again on its simulated skies; when no
+order passes, the stage stops with every factor. The fit path of this
 version builds the factorization with 24 neighbours, and a warning says
 when the stage chooses more.
 
@@ -239,10 +241,14 @@ Surveys, `sdss_frame_gain` for a corrected SDSS frame and
 `measure_gain(..., routes=[...])`. The stage adds the gain measured from
 the photon noise of the sources and, as a lower bound, the gain from the
 level of the sky; two routes that vote must agree within 10 per cent. When the routes
-disagree, are inconclusive or none votes, the stage stops with every
-route's numbers; a declaration settles the gain and is recorded,
-`declaration={"gain": value, "reason": "..."}` or
-`declaration={"route": name, "reason": "..."}`.
+disagree, are inconclusive, a witness vetoes their gain or none votes, the
+stage stops with every route's numbers; a declaration settles the gain and
+is recorded, `declaration={"gain": value, "reason": "..."}` or
+`declaration={"route": name, "reason": "..."}`. The measured route needs a
+gain to start from, the gain of another route that applies, that of the
+level of the sky or `gain_lower_bound={"value": g_min, "reason": "..."}`,
+and the FWHM of the PSF, from the header or
+`psf_fwhm={"pixels": value, "reason": "..."}`.
 
 The `record` of each stage's result says what it measured and decided, and
 `product()` returns it for the product store; the `warnings` of every stage

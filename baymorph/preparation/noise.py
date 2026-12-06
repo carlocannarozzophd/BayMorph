@@ -1718,7 +1718,7 @@ class Noise:
         The largest calibration factor of the templates at that order, on
         the kernel that the fit uses.
     vecchia_replica_share : float
-        The share of the replica kernels on which that order passes.
+        The share of the accepted replica kernels on which that order passes.
     sky_scale : float
         The sky scale of the sky stage, the ``S`` of ``C = S R S`` on the
         sky.
