@@ -55,14 +55,34 @@ the same checks. The modules hold:
   (:class:`~baymorph.preparation.psf.builder.StarsBuildSettings`), its
   product and the state of its fit that the checks read
   (:class:`~baymorph.preparation.psf.builder.StarsBuild`,
-  :class:`~baymorph.preparation.psf.builder.StarsFit`).
+  :class:`~baymorph.preparation.psf.builder.StarsFit`);
+- :mod:`baymorph.preparation.psf.checks`, the checks of a PSF: the centring
+  of every phase, which the common end of both ways runs
+  (:func:`~baymorph.preparation.psf.checks.check_centring`), within 0.05 px
+  and, for a PSF made from the stars, against the standard deviation of each
+  offset; the comparison of a PSF with the stars of the image as modes of
+  size, shear and wings in three states, pass, fail or inconclusive
+  (:func:`~baymorph.preparation.psf.checks.check_psf_against_stars`, with its
+  settings, :class:`~baymorph.preparation.psf.checks.StarCheckSettings`, and
+  its product, :class:`~baymorph.preparation.psf.checks.PSFCheck`); the
+  uncertainty of the size of the PSF at the target
+  (:func:`~baymorph.preparation.psf.checks.psf_at_target`), with the variants
+  of a PSF and the jackknife of a result over them
+  (:func:`~baymorph.preparation.psf.checks.psf_variants`,
+  :func:`~baymorph.preparation.psf.checks.jackknife_sd`); and the definitions
+  that other comparisons of a PSF with stars share: the effective PSF as a
+  continuous function
+  (:func:`~baymorph.preparation.psf.checks.effective_evaluator`), the
+  templates of its modes
+  (:func:`~baymorph.preparation.psf.checks.mode_templates`) and the three
+  states of a mean (:func:`~baymorph.preparation.psf.checks.three_states`).
 
 The package exports the names that a user of the stage needs: the product,
 its checks and its use by the fit, the rendering domain, the way from a file
-and the values of its declarations, and the way from the stars with its
-selection and their settings. The common end of both ways, the rules that
-enter the identities and the numerical constants of the rules stay in their
-modules.
+and the values of its declarations, the way from the stars with its
+selection and their settings, and the checks against the stars and at the
+target. The common end of both ways, the rules that enter the identities and
+the numerical constants of the rules stay in their modules.
 
 A kernel that fails a check stops the stage with a
 :class:`~baymorph.preparation.psf.product.PSFStageError`, which carries the
@@ -81,6 +101,18 @@ from baymorph.preparation.psf.builder import (
     StarsFit,
     build_psf_from_stars,
     star_profile,
+)
+from baymorph.preparation.psf.checks import (
+    PSFCheck,
+    StarCheckSettings,
+    check_centring,
+    check_psf_against_stars,
+    effective_evaluator,
+    jackknife_sd,
+    mode_templates,
+    psf_at_target,
+    psf_variants,
+    three_states,
 )
 from baymorph.preparation.psf.domain import (
     DOMAIN_HIGH,
@@ -134,8 +166,10 @@ __all__ = [
     "SCREENS",
     "WINGS",
     "ImagePSF",
+    "PSFCheck",
     "PSFFile",
     "PSFStageError",
+    "StarCheckSettings",
     "StarProfile",
     "StarSelection",
     "StarSelectionSettings",
@@ -144,13 +178,21 @@ __all__ = [
     "StarsFit",
     "as_empirical_psf",
     "build_psf_from_stars",
+    "check_centring",
     "check_domain",
+    "check_psf_against_stars",
     "check_structure",
+    "effective_evaluator",
     "half_maximum_width",
     "image_resampling",
+    "jackknife_sd",
+    "mode_templates",
+    "psf_at_target",
     "psf_from_file",
     "psf_from_product",
+    "psf_variants",
     "select_psf_stars",
     "star_profile",
+    "three_states",
     "wings_from_stars",
 ]

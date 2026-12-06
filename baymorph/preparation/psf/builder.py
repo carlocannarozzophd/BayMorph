@@ -2146,6 +2146,9 @@ def build_psf_from_stars(
             record=record,
         ) from error
 
+    kernel_variance = _kernel_variance(
+        per_pixel, step.variances, images, cube, record
+    )
     diagnostics, profile_warnings = _profile_diagnostics(cube, images, profile, radii)
     warnings.extend(profile_warnings)
     record["profile"] = {
@@ -2217,7 +2220,8 @@ def build_psf_from_stars(
         gain=settings.gain,
     )
 
-    # 10. The checks common to both ways.
+    # 10. The checks common to both ways, the centring with the variance of
+    # the kernel and the noise correlation.
     psf = assemble_psf(
         cube[_CENTRE, _CENTRE],
         cube,
@@ -2226,9 +2230,59 @@ def build_psf_from_stars(
         record=record,
         warnings=tuple(warnings),
         accept_outside_domain=settings.accept_outside_domain,
+        kernel_variance=kernel_variance,
+        noise_correlation=settings.correlation,
     )
 
     return StarsBuild(psf=psf, fit=fit_state)
+
+
+def _kernel_variance(
+    per_pixel: FloatArray,
+    variances: FloatArray,
+    images: FloatArray,
+    cube: FloatArray,
+    record: Mapping[str, Any],
+) -> FloatArray:
+    """Return the variance of the kernel at every phase, on the footprint.
+
+    ``Var K_k(p) = sum_i a_ik(p)**2 V_ik``, ``a_ik(p) = sum_m x_m(p)
+    per_pixel[m, i, k]`` the weight of star ``i`` at pixel ``k`` (with the
+    coefficients of the clipped pixels), in the normalisation of the cube:
+    the core of a phase is the quadratic divided by its sum on the footprint
+    and by the sum of the blended kernel, one factor per phase, read at the
+    central pixel of the footprint, which lies within the blend radius of the
+    displaced centre at every phase. ``per_pixel`` is ``(6, N, P)``,
+    ``variances`` ``(N, P)`` and ``images`` ``(6, S, S)``; the result is
+    ``(11, 11, S, S)``.
+    """
+    count = per_pixel.shape[1]
+    side = images.shape[-1]
+    half = side // 2
+    middle = cube.shape[-1] // 2
+    flat = per_pixel.reshape(REGRESSION_TERMS, count * side * side)
+    result = np.empty((_FACTOR, _FACTOR, side, side))
+
+    for index, row in enumerate(_GRID_DESIGN):
+        j, i = divmod(index, _FACTOR)
+        weights = (row @ flat).reshape(count, side * side)
+        centre = float(row @ images[:, half, half])
+
+        if not centre > 0.0:
+            px, py = _GRID[index]
+            raise PSFStageError(
+                f"The core of the kernel at the phase ({px:+.3f}, {py:+.3f}) is "
+                f"{centre:.3e} at its central pixel, not positive: the stars do not "
+                "determine the core there. Use more stars, or the PSF from a file.",
+                record=record,
+            )
+
+        scale = float(cube[j, i, middle, middle]) / centre
+        result[j, i] = (scale**2 * np.sum(weights**2 * variances, axis=0)).reshape(
+            side, side
+        )
+
+    return result
 
 
 # --- Validation helpers ------------------------------------------------------------

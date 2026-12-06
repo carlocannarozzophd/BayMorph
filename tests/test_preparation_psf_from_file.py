@@ -15,7 +15,8 @@ cube with the exact effective PSF at every sub-pixel phase. They check:
   bound, and the stops on the negative values of the conversion;
 - the re-centring on the window centroid, an asymmetric PSF, the
   orientation, the refusals of files and declarations, and the warning on
-  the light beyond the support;
+  the light beyond the support; every product passes the centring of its
+  phases;
 - the wings from the profile of the stars, the identity, and the reading of
   the resampling of an image from its opening, whose reading ``"unknown"``
   the route refuses until the caller declares the resampling.
@@ -197,7 +198,13 @@ def _declare(path: Path, n: int, **changes) -> PSFFile:
 
 
 def _run(declarations: PSFFile, folder: Path, **changes):
-    """Run the route on ``declarations`` with the defaults of these tests."""
+    """Run the route on ``declarations`` with the defaults of these tests.
+
+    Every product the route makes passes the centring of its phases, which a
+    kernel from a file, without a variance, passes only within 0.05 px at
+    every phase: so every file of these tests, the exact cases included,
+    passes it.
+    """
     arguments = {
         "project_root": folder,
         "image_pixel_scale": SCALE,
@@ -205,8 +212,12 @@ def _run(declarations: PSFFile, folder: Path, **changes):
         "support": SUPPORT,
     }
     arguments.update(changes)
+    psf = psf_from_file(declarations, **arguments)
 
-    return psf_from_file(declarations, **arguments)
+    assert psf.record["centring"]["state"] == "pass"
+    assert psf.record["centring"]["largest_offset"] <= 0.05
+
+    return psf
 
 
 def _error(cube, exact) -> float:

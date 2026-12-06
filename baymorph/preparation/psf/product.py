@@ -17,8 +17,10 @@ making the PSF, from the stars of the image and from a file, share:
   and the zero phase equal to the normalised native kernel within 1e-12 of its
   peak;
 - :func:`assemble_psf`, the common end of both ways: the check of the
-  structure, then the half-maximum width and the check of the rendering
-  domain of :mod:`baymorph.preparation.psf.domain`;
+  structure, the check of the centring of every phase of
+  :mod:`baymorph.preparation.psf.checks`, then the half-maximum width and
+  the check of the rendering domain of
+  :mod:`baymorph.preparation.psf.domain`;
 - :func:`checks_rule`, the rules of those checks, which every way enters in
   the identity of its product;
 - :func:`as_empirical_psf`, the :class:`~baymorph.simulation.psf.EmpiricalPSF`
@@ -67,7 +69,7 @@ DEFAULT_SUPPORT = 129
 _ROUTES = ("stars", "file")
 """How a PSF is made: from the stars of the image, or from a file."""
 
-_SECTIONS = ("route", "warnings", "structure", "domain")
+_SECTIONS = ("route", "warnings", "structure", "centring", "domain")
 """Top-level keys of the record that :func:`assemble_psf` writes."""
 
 _IMAGES = ("kernel", "cube")
@@ -715,13 +717,16 @@ def checks_rule() -> dict[str, Any]:
     dict
         JSON-serializable: ``structure``, the tolerances of the check of the
         structure, ``sum_tolerance`` and ``zero_phase_tolerance``, with the
-        number of phases along each axis, ``subpixel_factor``; and
+        number of phases along each axis, ``subpixel_factor``; ``centring``,
+        the rule of the centring of every phase: its tolerance of 0.05 px,
+        its constant 3.704 and the Gaussian window of 1.2 px of the centroid,
+        :func:`baymorph.preparation.psf.checks.centring_rule`; and
         ``domain``, the rules of the width and of the check of the domain,
         :func:`baymorph.preparation.psf.domain.rule`.
     """
-    # The module of the domain imports this one, so it is imported when it is
-    # needed, as in assemble_psf.
-    from baymorph.preparation.psf import domain
+    # The modules of the checks import this one, so they are imported when
+    # they are needed, as in assemble_psf.
+    from baymorph.preparation.psf import checks, domain
 
     return {
         "structure": {
@@ -729,6 +734,7 @@ def checks_rule() -> dict[str, Any]:
             "zero_phase_tolerance": SUBPIXEL_ZERO_PHASE_TOLERANCE,
             "subpixel_factor": SUBPIXEL_FACTOR,
         },
+        "centring": checks.centring_rule(),
         "domain": domain.rule(),
     }
 
@@ -742,23 +748,33 @@ def assemble_psf(
     record: Mapping[str, Any],
     warnings: tuple[str, ...] = (),
     accept_outside_domain: bool = False,
+    kernel_variance: ArrayLike | None = None,
+    noise_correlation: ArrayLike | None = None,
 ) -> ImagePSF:
     """Check a PSF and return the product of the stage.
 
     The common end of both ways of making a PSF:
 
     1. the check of the structure (:func:`check_structure`);
-    2. the half-maximum width of the effective PSF
+    2. the check of the centring of every phase
+       (:func:`~baymorph.preparation.psf.checks.check_centring`): the window
+       centroid of the kernel at each phase within 0.05 px of where the
+       phase puts the centre, compared with its standard deviation when the
+       way gives the variance of the kernel; a kernel that fails stops, and
+       an inconclusive one warns;
+    3. the half-maximum width of the effective PSF
        (:func:`~baymorph.preparation.psf.domain.half_maximum_width`) and the
        check that it lies in the domain where the rendering was validated
        (:func:`~baymorph.preparation.psf.domain.check_domain`).
 
-    The record of the product is the record of the route with four sections
+    The record of the product is the record of the route with five sections
     added: ``route``; ``warnings``, the warnings of the route followed by the
-    warning of the domain when ``accept_outside_domain`` was needed;
-    ``structure``, the record of the check of the structure; and ``domain``,
-    the record of the check of the domain, which holds the ``width``. The
-    native kernel is stored normalised to unit sum.
+    warning of the centring when it is inconclusive and by the warning of the
+    domain when ``accept_outside_domain`` was needed; ``structure``, the
+    record of the check of the structure; ``centring``, the record of the
+    check of the centring; and ``domain``, the record of the check of the
+    domain, which holds the ``width``. The native kernel is stored normalised
+    to unit sum.
 
     Parameters
     ----------
@@ -772,12 +788,21 @@ def assemble_psf(
         Identity of the product, a SHA-256 digest computed by the route.
     record : Mapping
         What the route measured, JSON-compatible with finite numbers only,
-        without the four keys above.
+        without the five keys above.
     warnings : tuple of str, default=()
         The warnings of the route.
     accept_outside_domain : bool, default=False
         Accept a PSF whose width lies outside the validated domain; the record
         and a warning keep it as a limitation.
+    kernel_variance : array-like, optional
+        The variance of every pixel of the kernel at every phase, in the
+        normalisation of the cube, on a square footprint centred in the
+        support, shaped ``(11, 11, S, S)``, as the way from the stars gives
+        it; None for a deterministic kernel, such as a PSF from a file.
+    noise_correlation : array-like, optional
+        The stationary correlation of the noise of the image, on a square
+        grid of lags of odd side, 1 at its centre; None for white noise. Used
+        with ``kernel_variance``.
 
     Returns
     -------
@@ -788,18 +813,22 @@ def assemble_psf(
     ------
     TypeError
         If ``record`` is not a mapping or holds a value that JSON cannot hold,
-        ``warnings`` is not a tuple of strings, or ``accept_outside_domain``
-        is not a bool.
+        ``warnings`` is not a tuple of strings, ``accept_outside_domain`` is
+        not a bool, or ``kernel_variance`` or ``noise_correlation`` does not
+        hold real numbers.
     ValueError
-        If the route is unknown, the identity is not a digest, or the record
-        holds a number that is not finite or one of the four keys above.
+        If the route is unknown, the identity is not a digest, the record
+        holds a number that is not finite or one of the five keys above, or
+        ``kernel_variance`` or ``noise_correlation`` breaks its rules.
     PSFStageError
         If a check stops the stage; its record holds the record built so far:
-        the record of the route with ``route`` and ``warnings``, and the
-        section of the check that stopped.
+        the record of the route with ``route`` and ``warnings``, the sections
+        of the checks that passed, and the section of the check that stopped.
     """
-    # The checks of the domain stop with a PSFStageError, defined here, so the
-    # module of the domain imports this one and is imported when it is needed.
+    # The checks of the centring and of the domain stop with a PSFStageError,
+    # defined here, so their modules import this one and are imported when
+    # they are needed.
+    from baymorph.preparation.psf.checks import check_centring
     from baymorph.preparation.psf.domain import check_domain, half_maximum_width
 
     route = _route(route)
@@ -833,6 +862,20 @@ def assemble_psf(
         ) from error
 
     try:
+        centring, centring_warnings = check_centring(
+            cube,
+            kernel_variance=kernel_variance,
+            noise_correlation=noise_correlation,
+        )
+    except PSFStageError as error:
+        raise PSFStageError(
+            str(error), record={**built, "centring": dict(error.record)}
+        ) from error
+
+    built["warnings"] = [*warnings, *centring_warnings]
+    built["centring"] = centring
+
+    try:
         width = half_maximum_width(cube)
         domain, domain_warnings = check_domain(
             width, accept_outside_domain=accept
@@ -842,7 +885,7 @@ def assemble_psf(
             str(error), record={**built, "domain": dict(error.record)}
         ) from error
 
-    every_warning = (*warnings, *domain_warnings)
+    every_warning = (*warnings, *centring_warnings, *domain_warnings)
     built["warnings"] = list(every_warning)
     built["domain"] = domain
 
@@ -898,11 +941,13 @@ def psf_from_product(product: StageProduct) -> ImagePSF:
     reads it, must be of the stage ``psf`` at version 1 and hold the images
     ``kernel`` and ``cube`` and nothing else. The kernel passes
     :func:`check_structure` again. The record must hold the identity of the
-    product, ``identity``, which both routes write in it. The half-maximum
-    width of the kernel, computed again, must equal the width of the record
-    within 1e-12 px, and the ``domain`` section of the record must be the one
-    the check of the domain gives for that width. The route, the warnings and
-    the width are read from the record.
+    product, ``identity``, which both routes write in it, and the section of
+    the centring of the phases, ``centring``, in a state that a product can
+    have, ``"pass"`` or ``"inconclusive"``, since a kernel that fails it is
+    never stored. The half-maximum width of the kernel, computed again, must
+    equal the width of the record within 1e-12 px, and the ``domain`` section
+    of the record must be the one the check of the domain gives for that
+    width. The route, the warnings and the width are read from the record.
 
     Parameters
     ----------
@@ -980,6 +1025,7 @@ def psf_from_product(product: StageProduct) -> ImagePSF:
     route = record.get("route")
     warnings = record.get("warnings")
     domain = record.get("domain")
+    centring = record.get("centring")
     invalid = [
         key
         for key, valid in (
@@ -990,6 +1036,11 @@ def psf_from_product(product: StageProduct) -> ImagePSF:
                 and all(isinstance(item, str) for item in warnings),
             ),
             ("structure", isinstance(record.get("structure"), Mapping)),
+            (
+                "centring",
+                isinstance(centring, Mapping)
+                and centring.get("state") in ("pass", "inconclusive"),
+            ),
             (
                 "domain",
                 isinstance(domain, Mapping) and _is_width(domain.get("width")),

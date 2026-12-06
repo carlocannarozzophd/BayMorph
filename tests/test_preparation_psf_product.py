@@ -8,15 +8,17 @@ These tests check:
   negative value, a value that is not finite, a phase whose sum is off by
   1e-8, a zero phase that differs from the native kernel, arrays that are not
   float64, and a native kernel that is not finite, negative or without flux;
-- the assembly of the product: the four sections of its record, the
-  normalised native kernel, read-only arrays and record, the stops that carry
-  the record built so far, the warning of a width outside the domain when it
-  is declared, and the refusal of invalid arguments and fields; and the rules
-  of the checks, which enter the identities;
+- the assembly of the product: the five sections of its record, the
+  centring of the phases among them, the normalised native kernel, read-only
+  arrays and record, the stops that carry the record built so far, the
+  warning of a width outside the domain when it is declared, and the refusal
+  of invalid arguments and fields; and the rules of the checks, the centring
+  included, which enter the identities;
 - the round trip through the product store: bit-identical float64 arrays, the
   same identity and record, the refusal of a tampered width, of a record of
-  another identity or without one and of other altered products, and a
-  kernel at the default support through the whole chain;
+  another identity or without one, of a record without its centring or with a
+  failed one, and of other altered products, and a kernel at the default
+  support through the whole chain;
 - the empirical PSF that the fit reads, whose kernel at zero phase is the
   native kernel;
 - the azimuthal profile of the stars, checked, copied and recorded;
@@ -48,6 +50,7 @@ from baymorph.preparation.psf import (
     half_maximum_width,
     psf_from_product,
 )
+from baymorph.preparation.psf.checks import centring_rule, check_centring
 from baymorph.preparation.psf.domain import rule as domain_rule
 from baymorph.preparation.psf.product import assemble_psf, checks_rule
 from baymorph.preparation.store import ProductStore, StageProduct
@@ -246,7 +249,7 @@ def test_the_structure_check_refuses_each_fault_with_a_record(case) -> None:
 # --- The assembly ----------------------------------------------------------------
 
 
-def test_the_assembled_product_has_four_sections_and_is_frozen() -> None:
+def test_the_assembled_product_has_five_sections_and_is_frozen() -> None:
     native, cube = _gaussian_kernels()
     route_record = {"stars": {"count": 12, "kept": (1, 2, 3)}}
 
@@ -267,6 +270,7 @@ def test_the_assembled_product_has_four_sections_and_is_frozen() -> None:
         "route": "stars",
         "warnings": ["A warning of the route."],
         "structure": check_structure(3.0 * native, cube),
+        "centring": check_centring(cube)[0],
         "domain": {
             "width": psf.width,
             "low": 2.5,
@@ -312,6 +316,7 @@ def test_a_width_outside_the_domain_stops_with_the_record_unless_declared() -> N
     assert record["route"] == "file"
     assert record["warnings"] == ["A warning of the route."]
     assert record["structure"] == check_structure(native, cube)
+    assert record["centring"]["state"] == "pass"
     assert record["domain"]["state"] == "outside"
     assert record["domain"]["width"] == half_maximum_width(cube)
 
@@ -340,6 +345,7 @@ def test_a_stop_of_the_structure_carries_the_record_of_the_route() -> None:
     assert record["route"] == "stars"
     assert record["warnings"] == []
     assert record["structure"]["smallest_value"] == -1e-9
+    assert "centring" not in record
     assert "domain" not in record
 
 
@@ -352,6 +358,8 @@ def test_the_rules_of_the_checks_hold_their_tolerances_and_the_domain() -> None:
         "zero_phase_tolerance": 1e-12,
         "subpixel_factor": SUBPIXEL_FACTOR,
     }
+    assert rules["centring"] == centring_rule()
+    assert rules["centring"]["tolerance"] == 0.05
     assert rules["domain"] == domain_rule()
 
 
@@ -364,6 +372,8 @@ def test_the_rules_of_the_checks_hold_their_tolerances_and_the_domain() -> None:
         ({"warnings": ("text", 3)}, TypeError, "tuple of strings"),
         ({"accept_outside_domain": 1}, TypeError, "True or False"),
         ({"record": {"domain": {}}}, ValueError, "writes itself"),
+        ({"record": {"centring": {}}}, ValueError, "writes itself"),
+        ({"kernel_variance": np.ones((11, 11, 4, 4))}, ValueError, "kernel_variance"),
         ({"record": {"value": float("nan")}}, ValueError, "not finite"),
         ({"record": [("value", 1.0)]}, TypeError, "mapping"),
     ],
@@ -477,6 +487,20 @@ def _record_without_domain(product):
     return _altered(product, record=record)
 
 
+def _record_without_centring(product):
+    record = json.loads(json.dumps(dict(product.record)))
+    del record["centring"]
+
+    return _altered(product, record=record)
+
+
+def _record_with_a_failed_centring(product):
+    record = json.loads(json.dumps(dict(product.record)))
+    record["centring"]["state"] = "fail"
+
+    return _altered(product, record=record)
+
+
 def _record_with_route(product):
     record = json.loads(json.dumps(dict(product.record)))
     record["route"] = "drawn"
@@ -526,6 +550,11 @@ ALTERED = {
         "and no array",
     ),
     "a record without its domain": (_record_without_domain, "no valid domain"),
+    "a record without its centring": (_record_without_centring, "no valid centring"),
+    "a record with a failed centring": (
+        _record_with_a_failed_centring,
+        "no valid centring",
+    ),
     "an unknown route": (_record_with_route, "no valid route"),
     "an altered state of the domain": (
         _record_declaring_the_domain,
