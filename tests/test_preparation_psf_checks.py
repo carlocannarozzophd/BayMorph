@@ -39,6 +39,7 @@ from scipy import ndimage, stats
 from scipy.special import erf
 
 import baymorph.preparation.psf.checks as checks
+import baymorph.preparation.psf.domain as domain
 from baymorph.pipeline.empirical_psf_builder import BuilderSettings
 from baymorph.preparation.psf import (
     PSFStageError,
@@ -208,9 +209,10 @@ def _field(evaluator, peaks, rng, *, tau=0.0, shear=None, quiet=False):
 
     The stars lie on a square grid ``SPACING`` px apart at random sub-pixel
     positions, each the effective PSF of ``evaluator`` dilated by
-    ``exp(N(0, tau))``, of peak ``peaks[i]`` times the noise of the sky, 1,
-    with the noise of the sky and of the light through ``GAIN``; a quiet
-    field holds only a noise of 1e-6, without the noise of the light.
+    ``exp(N(0, tau))``, whose logarithm each star carries as ``ln_size``, of
+    peak ``peaks[i]`` times the noise of the sky, 1, with the noise of the sky
+    and of the light through ``GAIN``; a quiet field holds only a noise of
+    1e-6, without the noise of the light.
     """
     count = len(peaks)
     row_length = math.ceil(math.sqrt(count))
@@ -228,7 +230,15 @@ def _field(evaluator, peaks, rng, *, tau=0.0, shear=None, quiet=False):
         light[row - STAMP : row + STAMP + 1, column - STAMP : column + STAMP + 1] += (
             value / peak
         ) * stamp
-        stars.append({"x": x, "y": y, "peak_sigma": float(value), "half_size": 12})
+        stars.append(
+            {
+                "x": x,
+                "y": y,
+                "peak_sigma": float(value),
+                "half_size": 12,
+                "ln_size": math.log(scale),
+            }
+        )
 
     if quiet:
         deviation = np.full(light.shape, 1.0e-6)
@@ -898,7 +908,7 @@ def test_the_kernel_without_a_star_equals_the_regression_without_it(exact) -> No
     clipped = fit.clipped.reshape(count, pixels)
     windows = fit.windows.reshape(count, pixels)
     variances = fit.variances.reshape(count, pixels)
-    inputs, _ = checks._inputs_from_build(
+    inputs, _, _ = checks._inputs_from_build(
         build, None, stars, GAIN, None, RING, StarCheckSettings(), {}
     )
     labels_of_fit = list(fit.labels)
@@ -974,14 +984,17 @@ def test_the_modes_rarely_fail_with_the_right_psf(exact) -> None:
     made from the stars, 30 fields built without the bounds of the geometry.
     Independent answer: the right PSF, whose modes are zero. Tolerance: at
     most 3 fields with a failing mode in each way, the false refusals that the
-    three states allow over four modes. Measured with these seeds: no fail in
-    either way; inconclusive in 11 of the 50 fields from a file, each by the
-    wing mode, and in 9 of the 30 from the stars, 8 by the wing mode and 1 by
-    e1; the centring of the 30 builds passed 27 times and was inconclusive 3
-    times.
+    three states allow over four modes; and the size mode of the PSF made
+    from the stars, read with the templates of its smooth model, never fails.
+    Measured with these seeds: no fail in either way; inconclusive in 11 of
+    the 50 fields from a file, each by the wing mode, and in 9 of the 30 from
+    the stars, 8 by the wing mode and 1 by e1, whose size mode passes in all
+    30; the clip of the annulus took out 3 and 1 pixels; the centring of the
+    30 builds passed 24 times and was inconclusive 6 times.
     """
     failing = {"file": 0, "stars": 0}
     unclear = {"file": 0, "stars": 0}
+    sizes = []
 
     for number in range(50):
         field = _field(exact["evaluator"], TILE, np.random.default_rng(3100 + number))
@@ -1002,8 +1015,300 @@ def test_the_modes_rarely_fail_with_the_right_psf(exact) -> None:
         states = [record["modes"][mode]["state"] for mode in MODES]
         failing["stars"] += "fail" in states
         unclear["stars"] += "inconclusive" in states
+        sizes.append(record["modes"]["size"]["state"])
 
     assert failing["file"] <= 3 and failing["stars"] <= 3, (failing, unclear)
+    assert "fail" not in sizes, sizes
+
+
+def _scattered(evaluator, tau, *, model=None, exact=None, fields=40, seed=3000):
+    """Return fields of the tile whose stars scatter in size, compared.
+
+    Fields of :func:`_field` from ``seed`` on, until ``fields`` of them build
+    with the bounds of the geometry open; the seeds of the builds that stop
+    are returned with them. For each field: the true ``ln s`` of the stars of
+    the fit, the hat matrix of the fit, and the size modes ``(label, m,
+    sigma)`` of the comparison of the PSF made from the stars, against the
+    kernels without each star (``held``) and against their common reference
+    (``reference``); with ``exact``, the evaluator of the true PSF, the same
+    held-out comparison with its templates (``exact``); with ``model``, the
+    sizes against the true PSF as a model from a file (``model``).
+    """
+
+    def true_templates(evaluator, smooth, phase, half):
+        return mode_templates(exact, phase, half=half)
+
+    def sizes(stars):
+        return [
+            (int(star["label"]), star["size"], star["size_error"])
+            for star in stars
+            if star.get("size") is not None and star.get("size_error", 0.0) > 0.0
+        ]
+
+    result, stopped, number = [], [], seed
+
+    while len(result) < fields:
+        field = _field(evaluator, TILE, np.random.default_rng(number), tau=tau)
+        number += 1
+
+        try:
+            build = _build(field)
+        except PSFStageError:
+            stopped.append(number - 1)
+            continue
+
+        stars = field[3]
+        truth = {int(star["label"]): star["ln_size"] for star in stars}
+        record = _compare(field, build=build)
+        entry = {
+            "labels": [int(label) for label in build.fit.labels],
+            "truth": np.array([truth[int(label)] for label in build.fit.labels]),
+            "hat": np.array(build.fit.hat),
+            "held": sizes(record["stars"]),
+            "reference": sizes(record["reference"]["stars"]),
+            "size_state": record["modes"]["size"]["state"],
+            "smooth": dict(record["smooth"]),
+            "record": record,
+        }
+
+        if exact is not None:
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(checks, "_smooth_templates", true_templates)
+                patch.setattr(checks, "_reference_sizes", lambda *args: {"stars": []})
+                entry["exact"] = sizes(_compare(field, build=build)["stars"])
+
+        if model is not None:
+            entry["model"] = sizes(
+                _compare(field, psf=model, models=_models(model))["stars"]
+            )
+
+        result.append(entry)
+
+    return result, stopped
+
+
+def _own_response(fields, key):
+    """Return the pooled response of the held-out size modes to the stars.
+
+    The weighted least squares, weights ``1 / sigma_i**2``, of ``m_i = b_own
+    t_i + b_held sum_(j != i) c_ij t_j`` over the stars of every field,
+    ``t`` the true ``ln s`` and ``c_ij = H_ij / (1 - h_i)`` the weights of the
+    kernel without star ``i``: ``(b_own, b_held)`` and their standard errors.
+    """
+    rows = []
+
+    for field in fields:
+        hat = field["hat"]
+        held = hat / (1.0 - np.diag(hat))[:, None]
+        np.fill_diagonal(held, 0.0)
+        others = held @ field["truth"]
+        position = {label: index for index, label in enumerate(field["labels"])}
+
+        for label, size, error in field[key]:
+            index = position[label]
+            rows.append((size, field["truth"][index], others[index], error**-2))
+
+    values, own, held_out, weights = (np.array(column) for column in zip(*rows))
+    design = np.column_stack([own, held_out])
+    normal = design.T @ (weights[:, None] * design)
+    beta = np.linalg.solve(normal, design.T @ (weights * values))
+    residual = values - design @ beta
+    scale = float(weights @ residual**2) / (len(values) - 2)
+
+    return beta, np.sqrt(np.diag(np.linalg.inv(normal)) * scale)
+
+
+def _scatter_of(sizes, tau):
+    """Return the Paule-Mandel ``tau`` of size modes and whether its interval
+    holds the true ``tau``."""
+    values = np.array([size for _, size, _ in sizes])
+    variances = np.array([error for _, _, error in sizes]) ** 2
+    tau2, _ = checks._paule_mandel(values, variances)
+    low, high = checks._q_profile(values, variances, checks.SCATTER_LEVEL)
+
+    return math.sqrt(tau2), low <= tau**2 <= high
+
+
+@pytest.fixture(scope="module")
+def scattered_two(exact):
+    """Fields of the tile with a scatter of 2 per cent in the sizes, compared."""
+    return _scattered(
+        exact["evaluator"], 0.02, model=exact["model"], exact=exact["evaluator"]
+    )
+
+
+def test_the_size_mode_of_a_psf_from_the_stars_follows_the_size_of_each_star(
+    scattered_two,
+) -> None:
+    """The response of the held-out size modes to the true sizes of the stars.
+
+    40 fields of the tile's 16 stars whose sizes scatter by 2 per cent, the
+    exact effective Moffat profile of 2.8 px dilated by ``exp(N(0, 0.02))``,
+    built with the bounds of the geometry open (seeds from 3000; 5 builds of
+    the first 45 stop at their centring or their width, recorded). Independent
+    answer: the true ``ln s`` of every star. The pooled fit
+    ``m_i = b_own t_i + b_held sum_(j != i) c_ij t_j``, weights
+    ``1 / sigma_i**2``, ``c_ij = H_ij / (1 - h_i)``, must give ``b_own`` in
+    [0.95, 1.05] with the templates of the smooth model, and within 0.03 of
+    ``b_own`` with the templates of the true PSF. Here 0.983 and 0.979, both
+    +/- 0.015, where the differences of the kernel itself give 0.384 on the
+    same fields; the held-out part responds with ``b_held`` -0.74, not -1, as
+    the weights ``c_ij`` extrapolate. The smooth model fits the kernels to
+    0.0087 of the peak in root mean square at most. Without a scatter of the
+    sizes the size mode never fails (the test of the right PSF above).
+    """
+    fields, stopped = scattered_two
+    own, error = _own_response(fields, "held")
+    true_own, _ = _own_response(fields, "exact")
+    residuals = [field["smooth"]["residual_rms"] for field in fields]
+
+    assert len(fields) == 40 and len(stopped) <= 10, stopped
+    assert 0.95 <= own[0] <= 1.05, (own, error)
+    assert abs(own[0] - true_own[0]) <= 0.03, (own, true_own)
+    assert max(residuals) < 0.02
+
+
+@pytest.fixture(scope="module")
+def scattered_one(exact):
+    """Fields of the tile with a scatter of 1 per cent in the sizes, compared."""
+    return _scattered(exact["evaluator"], 0.01, model=exact["model"])
+
+
+def test_the_scatter_of_the_stars_is_measured_against_a_common_reference(
+    scattered_one, scattered_two
+) -> None:
+    """The intrinsic scatter of the sizes of the stars of a PSF made from them.
+
+    The fields of the test above, and 40 fields with a scatter of 1 per cent
+    (seeds from 3000; none stops). The scatter ``tau`` is the Paule-Mandel
+    estimate on the sizes of the stars against the smooth model of the PSF on
+    the 121 phases, one reference for every star, with the 90 per cent
+    Q-profile interval. Independent answer: the true ``tau``; and the same
+    estimator on the sizes against the true PSF as a model from a file, on
+    the same fields. Tolerances: the mean of ``tau_hat / tau`` over the fields
+    in [0.9, 1.1]; the interval holds ``tau`` in at least 80 per cent of the
+    fields, and in at most 3 fields fewer than with the true PSF. Here
+    ``tau_hat / tau`` is 1.017 and 0.996 at 1 and 2 per cent (1.009 and 0.989
+    against the true PSF), and the interval holds ``tau`` in 34 and 34 of 40
+    (36 and 34 against the true PSF). A comparison of a PSF made from the
+    stars gives :func:`psf_at_target` the same scatter.
+    """
+    for (fields, _), tau in ((scattered_one, 0.01), (scattered_two, 0.02)):
+        found = [_scatter_of(field["reference"], tau) for field in fields]
+        truth = [_scatter_of(field["model"], tau) for field in fields]
+        ratio = np.mean([value for value, _ in found]) / tau
+        covered = sum(hold for _, hold in found)
+        covered_true = sum(hold for _, hold in truth)
+
+        assert len(fields) == 40
+        assert 0.9 <= ratio <= 1.1, (tau, ratio)
+        assert covered >= 0.8 * len(fields), (tau, covered)
+        assert covered >= covered_true - 3, (tau, covered, covered_true)
+
+    record = next(
+        field["record"] for field in scattered_two[0] if "identity" in field["record"]
+    )
+    check = PSFCheck(identity=record["identity"], record=record, warnings=())
+    result = psf_at_target(check, target=(150.0, 150.0))
+    sizes = record["reference"]["stars"]
+    values = np.array([star["size"] for star in sizes])
+    variances = np.array([star["size_error"] for star in sizes]) ** 2
+
+    assert result["scatter"]["tau2"] == checks._paule_mandel(values, variances)[0]
+    assert "common smooth reference" in result["scatter"]["sizes"]
+
+
+def test_the_smooth_templates_hold_for_a_kolmogorov_psf(psf_reference) -> None:
+    """The response of the held-out size modes on a PSF that is not a Moffat.
+
+    40 fields of the tile's 16 stars of the exact effective PSF of long-exposure
+    Kolmogorov turbulence of 2.8 px before the pixel, whose wings fall as
+    ``r**(-11/3)``, dilated by ``exp(N(0, 0.02))``, built with the bounds of the
+    geometry open (seeds from 3000; 4 builds of the first 44 stop). Independent
+    answer: the true ``ln s`` of every star. Tolerance: the pooled ``b_own``
+    of the test above in [0.95, 1.05] with the templates of the smooth model:
+    0.991 +/- 0.015 here.
+    """
+    cube = psf_reference.effective_cube(psf_reference.kolmogorov(2.8), support=SUPPORT)
+    fields, stopped = _scattered(effective_evaluator(cube), 0.02)
+    own, error = _own_response(fields, "held")
+
+    assert len(fields) == 40 and len(stopped) <= 10, stopped
+    assert 0.95 <= own[0] <= 1.05, (own, error)
+
+
+def test_the_smooth_templates_recover_a_known_dilation_and_shear(
+    psf_reference,
+) -> None:
+    """The templates of the smooth model of exact profiles, without noise.
+
+    The smooth model fitted to the exact effective Moffat profile of 2.34 px
+    and Kolmogorov profile of 2.8 px; stars dilated by 1.01 and by its inverse
+    and stretched to the second-moment ellipticity 0.01 along x and along
+    x = y, sampled at two phases and fitted with the kernel and the templates
+    of the smooth model. Independent answer: ``ln 1.01`` for the first-order
+    response to the dilation, the odd part of the two fits, and 0.01 for the
+    shears. Tolerance: 1e-4, the residual of the fit of the smooth model
+    (2.7e-4 and 9.3e-4 of the peak); the fits err by 1.3e-5 and 1.7e-5 at
+    most. The even part of the dilations, the second-order term, lies within
+    -1.2 ``(ln 1.01)**2`` and 0, as with the differences of the exact model.
+    """
+    e = 0.01
+    stretch = ((1.0 + e) / (1.0 - e)) ** 0.25
+    root = math.sqrt(0.5)
+    step = math.log(1.01)
+
+    for transfer in (psf_reference.moffat(2.34), psf_reference.kolmogorov(2.8)):
+        effective = psf_reference.with_pixel(transfer)
+        cube = psf_reference.effective_cube(transfer, support=41)
+        evaluator = effective_evaluator(cube)
+        width = half_maximum_width(cube)
+        smooth = checks._smooth_model(evaluator, width, 12)
+        offsets = np.arange(25) - 12
+
+        def star_of(function, phase, effective=effective):
+            star = psf_reference.samples(
+                function, step=1.0, size=25, shifts=[phase], period=256
+            )[0]
+
+            return star / star.sum()
+
+        cases = {
+            "up": lambda u, v, f=effective: f(1.01 * u, 1.01 * v),
+            "down": lambda u, v, f=effective: f(u / 1.01, v / 1.01),
+            "x": lambda u, v, f=effective: f(stretch * u, v / stretch),
+            "diagonal": lambda u, v, f=effective: f(
+                root * (stretch * root * (u + v) - root * (v - u) / stretch),
+                root * (stretch * root * (u + v) + root * (v - u) / stretch),
+            ),
+        }
+
+        assert smooth.residual < 1.0e-3
+
+        for phase in ((0.0, 0.0), (-0.45, 0.41)):
+            templates = checks._smooth_templates(evaluator, smooth, phase, 12)
+            kernel = checks._ModelKernel(evaluator, phase, 12)
+            distance = np.hypot(
+                offsets[None, :] + phase[0], offsets[:, None] + phase[1]
+            )
+            theta = {
+                name: checks._fit_star(
+                    star_of(function, phase),
+                    np.full((25, 25), 1.0e-8),
+                    distance <= 3.0 * width,
+                    kernel,
+                    templates,
+                    None,
+                )["theta"]
+                for name, function in cases.items()
+            }
+            odd = 0.5 * (theta["up"][3] - theta["down"][3])
+            even = 0.5 * (theta["up"][3] + theta["down"][3])
+
+            assert odd == pytest.approx(step, abs=1.0e-4)
+            assert -1.2 * step**2 < even < 0.0
+            assert theta["x"][4:] == pytest.approx([e, 0.0], abs=1.0e-4)
+            assert theta["diagonal"][4:] == pytest.approx([0.0, e], abs=1.0e-4)
 
 
 def _states(evaluator, model, *, fields, seed, tau=0.0, shear=None):
@@ -1400,6 +1705,11 @@ def _synthetic_check(route, sizes, errors, x, y, **changes) -> PSFCheck:
         "build": {"n_effective": changes.pop("n_effective", 10.0)},
     }
 
+    if route == "stars":
+        # The sizes against the common reference, which the scatter and the
+        # plane of a PSF made from the stars read.
+        record["reference"] = {"stars": stars}
+
     return PSFCheck(identity=_digest(json.dumps(record)), record=record, warnings=())
 
 
@@ -1479,8 +1789,15 @@ def test_the_size_systematic_follows_each_way() -> None:
 
     stars = psf_at_target(_synthetic_check("stars", sizes, ERRORS, x, y), target=target)
     tau2 = stars["scatter"]["tau2"]
-    plane2 = stars["plane"]["variance"]
+    plane = stars["plane"]
+    # The value of the plane at the target enters beside its variance when it
+    # lies beyond twice its standard deviation, as it does here by chance,
+    # 2.4 of them, in a set drawn without a gradient.
+    carried = abs(plane["value"]) > 2.0 * plane["sigma"]
+    plane2 = plane["variance"] + (plane["value"] ** 2 if carried else 0.0)
 
+    assert stars["systematic"]["plane_value_carried"] is carried
+    assert stars["systematic"]["plane2"] == pytest.approx(plane2)
     assert stars["systematic"]["variance"] == pytest.approx(tau2 + plane2)
 
     shared = psf_at_target(
@@ -1506,12 +1823,15 @@ def test_the_size_systematic_follows_each_way() -> None:
         target=target,
     )
 
+    # A declared inconclusive size mode is recorded with its offset, and adds
+    # nothing for a PSF made from the stars: the scatter is in tau and the
+    # plane.
     assert declared["declared"]["size"]["carried"] == pytest.approx(
         math.hypot(0.02, 0.006)
     )
-    assert declared["systematic"]["variance"] == pytest.approx(
-        tau2 + plane2 + 0.02**2 + 0.006**2
-    )
+    assert declared["systematic"]["declared_size2"] == 0.0
+    assert "twice" in declared["systematic"]["declared_size_reason"]
+    assert declared["systematic"]["variance"] == pytest.approx(tau2 + plane2)
     assert any("above 0.01" in warning for warning in declared["warnings"])
 
     model = _synthetic_check(
@@ -1532,12 +1852,21 @@ def test_the_size_systematic_follows_each_way() -> None:
     assert with_stars["systematic"]["colour"] == colour
     json.dumps([stars, shared, declared, with_stars, without], allow_nan=False)
 
+    unreferenced = _synthetic_check("stars", sizes, ERRORS, x, y)
+    record = {
+        key: value for key, value in unreferenced.record.items() if key != "reference"
+    }
+    unreferenced = PSFCheck(
+        identity=_digest(json.dumps(record)), record=record, warnings=()
+    )
+
     for check, changes, error in (
         (
             _synthetic_check("stars", sizes, ERRORS, x, y),
             {"colour_term": colour},
             ValueError,
         ),
+        (unreferenced, {}, ValueError),
         (model, {"star_level_share": 0.5}, ValueError),
         (model, {"route_f_target_scatter": "all"}, ValueError),
         (model, {"colour_term": {"value": 0.003}}, TypeError),
@@ -1549,6 +1878,39 @@ def test_the_size_systematic_follows_each_way() -> None:
     ):
         with pytest.raises(error):
             psf_at_target(check, target=target, **changes)
+
+
+def test_a_gradient_at_the_target_enters_the_size_systematic() -> None:
+    """Size modes with a gradient of 1e-4 per pixel along x across the field.
+
+    16 stars at the standard errors of the tile's stars, uniform over 300 x 300
+    px. At the edge of the field, (300, 150), the plane's value, about 0.015,
+    lies beyond twice its standard deviation: the kernel, a mean over the
+    stars, does not follow the gradient there, so the value enters the size
+    systematic as a bias, ``value**2 + sigma_plane**2``, recorded with the
+    reason. At the centre the value lies within twice its standard deviation
+    and only the variance enters.
+    """
+    rng = np.random.default_rng(5250)
+    x, y = rng.uniform(0.0, 300.0, (2, len(ERRORS)))
+    sizes = 1.0e-4 * (x - 150.0) + rng.normal(0.0, ERRORS)
+    check = _synthetic_check("stars", sizes, ERRORS, x, y)
+
+    edge = psf_at_target(check, target=(300.0, 150.0))
+    centre = psf_at_target(check, target=(150.0, 150.0))
+
+    for result, carried in ((edge, True), (centre, False)):
+        plane = result["plane"]
+        terms = result["systematic"]
+        expected = plane["variance"] + (plane["value"] ** 2 if carried else 0.0)
+
+        assert terms["plane_value_carried"] is carried
+        assert (abs(plane["value"]) > 2.0 * plane["sigma"]) is carried
+        assert terms["plane2"] == pytest.approx(expected)
+        assert terms["variance"] == pytest.approx(terms["tau_field2"] + expected)
+
+    assert edge["plane"]["value"] == pytest.approx(0.015, abs=0.005)
+    assert "beyond" in edge["systematic"]["plane_reason"]
 
 
 def test_the_jackknife_scales_the_spread_of_the_variants() -> None:
@@ -1670,6 +2032,97 @@ def test_the_variants_of_each_way(exact) -> None:
     ):
         with pytest.raises(error):
             next(psf_variants(source, **changes))
+
+
+def test_a_variant_that_fails_a_check_of_the_stage_is_kept_with_its_state(
+    exact, monkeypatch
+) -> None:
+    """Variants whose width leaves the domain, or whose centring fails.
+
+    The kernels without one star of a PSF made from the stars of a field of
+    the tile, with the upper edge of the domain moved to 2.6 px, below their
+    widths of about 2.9 px; then with the tolerance of the centring at 1e-4 px
+    and its multiple of the standard deviation at 0, so that every variant
+    fails it. A variant is a perturbation of a PSF, not a PSF: it is yielded
+    with the state of the check in its record and a warning, as its leverage
+    and its inflation are recorded, where a PSF would stop. The dilations of
+    a model from a file whose width leaves the domain likewise.
+    """
+    field = _field(exact["evaluator"], TILE, np.random.default_rng(2001))
+    build = _build(field)
+    image, labels, excluded, stars = field
+    check = check_psf_against_stars(
+        image,
+        stars,
+        psf=exact["model"],
+        models=_models(exact["model"]),
+        labels=labels,
+        excluded=excluded,
+        sky=RING,
+        gain=GAIN,
+        noise_correlation=None,
+        settings=DECLARED,
+    )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(domain, "DOMAIN_HIGH", 2.6)
+        variant = next(psf_variants(build))
+        dilated = list(psf_variants(exact["model"], check=check))
+
+    for item in (variant, *dilated):
+        assert item.record["domain"]["state"] == "outside"
+        assert item.record["variant"]["recorded_stop"] == {"domain": "outside"}
+        assert any("domain of the variant is outside" in text for text in item.warnings)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checks, "CENTRING_TOLERANCE", 1.0e-4)
+        patch.setattr(checks, "CENTRING_Z", 0.0)
+        variant = next(psf_variants(build))
+
+    assert variant.record["centring"]["state"] == "fail"
+    assert variant.record["variant"]["recorded_stop"] == {"centring": "fail"}
+    assert variant.record["domain"]["state"] == "inside"
+    assert variant.width == variant.record["domain"]["width"]
+
+
+def test_an_outlier_in_the_annulus_leaves_the_wing_mode(exact) -> None:
+    """A cosmic ray of 100 times the noise of the sky 15 px from a star.
+
+    The brightest star of a field of the tile, of peak signal-to-noise ratio
+    1069, compared with the right PSF as a model from a file, with and
+    without the ray, which lies beyond the window of the star and of its
+    fit, in the annulus of the wings. Independent answer: the same field
+    without the ray. Tolerance: the pixel of the ray is left out of both
+    shares of the wing, recorded with its excess light over the fitted flux,
+    and the wing mode equals that of the field without the ray within five
+    noise deviations of that pixel over the fitted flux, the change that
+    leaving out one pixel of noise makes; with the ray in the annulus the
+    wing would move by its 100 over the fitted flux, 0.007, beyond the
+    tolerance of the mode.
+    """
+    field = _field(exact["evaluator"], TILE, np.random.default_rng(2005))
+    image, labels, excluded, stars = field
+    index = int(np.argmax(TILE))
+    star = stars[index]
+    ray = image.copy()
+    ray[round(star["y"]), round(star["x"]) + 15] += 100.0
+    route = {"psf": exact["model"], "models": _models(exact["model"])}
+
+    clean = _compare(field, **route)
+    struck = _compare((ray, labels, excluded, stars), **route)
+    before = next(item for item in clean["stars"] if item["index"] == index)
+    after = next(item for item in struck["stars"] if item["index"] == index)
+    norm = before["flux"] * before["amplitude"]
+    noise = math.sqrt(1.0 + 100.0 / GAIN)
+
+    assert before["wing_detail"]["pruned_pixels"] == 0
+    assert after["wing_detail"]["pruned_pixels"] == 1
+    assert after["wing_detail"]["pruned_flux_share"] == pytest.approx(
+        100.0 / norm, rel=0.1
+    )
+    assert after["amplitude"] == pytest.approx(before["amplitude"], rel=1.0e-12)
+    assert abs(after["wing"] - before["wing"]) <= 5.0 * noise / norm
+    assert 100.0 / norm > clean["settings"]["wing_tolerance"]
 
 
 def test_the_witnesses_of_a_coadd() -> None:

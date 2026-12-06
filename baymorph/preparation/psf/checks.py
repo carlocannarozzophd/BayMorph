@@ -16,14 +16,17 @@ structure and of the rendering domain, this module holds three checks:
   (:func:`check_psf_against_stars`): every star, held out of the kernel when
   the PSF was made from the stars, is fitted with the kernel at its phase
   together with three modes of departure, a change of size and two shears,
-  and the share of its light between 8 and 20 px, its wing; the mean of
-  each mode over the stars, with a standard error from the scatter between
-  the stars, is in one of three states, pass, fail or inconclusive, against
-  its tolerance (:class:`StarCheckSettings`, :class:`PSFCheck`);
+  read with the derivatives of a kernel without noise (for a PSF made from
+  the stars, of its smooth model, a sum of circular Gaussians), and the
+  share of its light between 8 and 20 px, its wing; the mean of each mode
+  over the stars, with a standard error from the scatter between the stars,
+  is in one of three states, pass, fail or inconclusive, against its
+  tolerance (:class:`StarCheckSettings`, :class:`PSFCheck`);
 - the uncertainty of the size of the PSF at the target
   (:func:`psf_at_target`): the intrinsic scatter of the sizes of the stars,
-  a plane in the position, and the size systematic of each way, with the
-  variants of the PSF for the spread of a result
+  measured against one common reference (for a PSF made from the stars, its
+  smooth model), a plane in the position, and the size systematic of each
+  way, with the variants of the PSF for the spread of a result
   (:func:`psf_variants`, :func:`jackknife_sd`).
 
 The definitions they share are public, so that other tools use the same
@@ -55,7 +58,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy import stats
 from scipy.linalg import solve_triangular
 from scipy.ndimage import correlate, map_coordinates, spline_filter
-from scipy.optimize import brentq
+from scipy.optimize import brentq, nnls
 
 from baymorph.pipeline.empirical_psf_builder import (
     WINDOW_SIGMA,
@@ -87,6 +90,7 @@ from baymorph.preparation.psf.builder import (
 from baymorph.preparation.psf.builder import (
     _kernel_variance as _builder_kernel_variance,
 )
+from baymorph.preparation.psf.domain import check_domain, half_maximum_width
 from baymorph.preparation.psf.product import (
     PSF_STAGE,
     PSF_VERSION,
@@ -129,6 +133,20 @@ SHEAR_STEP = 0.01
 """Ellipticity of the stretches of the shear templates, ``+0.01`` and
 ``-0.01``."""
 
+SMOOTH_WIDTHS = tuple(0.35 * 1.3**index for index in range(14))
+"""Widths, in pixels, of the 14 circular Gaussians of the smooth model of a
+PSF made from the stars, ``0.35 * 1.3**j`` for ``j = 0`` to ``13``: from a
+third of a pixel to 10.6 px."""
+
+SMOOTH_RADIUS = (3.0, 2.0)
+"""The radius of the fit of the smooth model, ``3 F_half + 2`` px from the
+window centroid of the zero phase: the window of the fit of the stars, with a
+margin of two pixels."""
+
+SMOOTH_STEP = 2.0 / SUBPIXEL_FACTOR
+"""Step, in pixels, of the samples of the effective PSF to which the smooth
+model is fitted: every second sample of the interleaved cube."""
+
 FAIL_QUANTILE = 0.99865
 """Quantile of Student's t beyond which a mean outside its tolerance fails:
 the one-sided tail of 0.00135, three standard deviations of a normal."""
@@ -155,6 +173,14 @@ position."""
 CHI2_LEVEL = 0.05
 """Family-wise level of the flag of the reduced chi-square of the stars."""
 
+WING_CLIP = 5.0
+"""Number of standard deviations of its noise beyond which a pixel of the
+annulus of the wing mode departs from the fitted kernel and is left out of
+both shares, recorded: a cosmic ray of 100 times the noise of the sky in the
+annulus of a star of peak signal-to-noise ratio 1000, whose flux is about
+14 000 times that noise for a Moffat profile of 2.8 px, would move its wing
+by about 0.7 per cent of its flux, beyond the tolerance of 0.5 per cent."""
+
 MODES = ("size", "e1", "e2", "wing")
 """The modes of the comparison with the stars."""
 
@@ -175,6 +201,12 @@ given."""
 SLOPE_WARNING = 2.0
 """Significance, in standard errors, of the slope of the sizes of the stars
 on their brightness above which a warning is given."""
+
+PLANE_SIGNIFICANCE = 2.0
+"""Multiple of its standard deviation beyond which the value of the plane of
+the sizes at the target enters the size systematic of a PSF made from the
+stars as a bias, ``value**2 + sigma_plane**2``: a gradient across the field
+that the kernel, a mean over the stars, does not follow at the target."""
 
 _FACTOR = SUBPIXEL_FACTOR
 _CENTRE = (SUBPIXEL_FACTOR - 1) // 2
@@ -384,9 +416,14 @@ def mode_templates(
 ) -> ModeTemplates:
     """Return the kernel at a phase and the templates of its modes.
 
-    One definition for every comparison of a PSF with stars. About the window
-    centroid ``c`` of the kernel evaluated at the phase on the window (the
-    Gaussian window of ``WINDOW_SIGMA`` px, iterated):
+    The templates are the derivatives of a kernel without noise: those of a
+    model of the PSF, such as a PSF from a file, by the differences below;
+    for a PSF made from the stars, whose kernel carries the noise of its
+    stars, which the differences would amplify, the same derivatives of its
+    smooth model, a sum of circular Gaussians fitted to it
+    (:func:`check_psf_against_stars`). About the window centroid ``c`` of the
+    kernel evaluated at the phase on the window (the Gaussian window of
+    ``WINDOW_SIGMA`` px, iterated):
 
     - size: ``T_s = (E_+ - E_-) / (2 ln 1.01)``, ``E_+`` and ``E_-`` the
       kernel dilated by ``1.01`` and by ``1 / 1.01``: at the pixel ``x`` the
@@ -433,16 +470,7 @@ def mode_templates(
 
     half = _integer("half", half, least=1)
     px, py = _pair("phase", phase)
-    kernel = evaluator.kernel((px, py), half)
-
-    try:
-        cx, cy = window_centroid(kernel, half - px, half - py, sigma=WINDOW_SIGMA)
-    except (ValueError, RuntimeError) as error:
-        raise ValueError(
-            f"The window centroid of the kernel at the phase ({px:+.3f}, "
-            f"{py:+.3f}) cannot be found: {error}"
-        ) from error
-
+    kernel, (cx, cy) = _kernel_and_centroid(evaluator, (px, py), half)
     offsets = np.arange(2 * half + 1, dtype=np.float64)
     xx = offsets[None, :] - cx
     yy = offsets[:, None] - cy
@@ -486,6 +514,189 @@ def mode_templates(
     return ModeTemplates(
         kernel=kernel, centroid=(float(cx), float(cy)), size=size, e1=e1, e2=e2
     )
+
+
+def _kernel_and_centroid(
+    evaluator: EffectiveEvaluator, phase: tuple[float, float], half: int
+) -> tuple[FloatArray, tuple[float, float]]:
+    """Return the kernel at a phase on a window and its window centroid."""
+    px, py = phase
+    kernel = evaluator.kernel((px, py), half)
+
+    try:
+        cx, cy = window_centroid(kernel, half - px, half - py, sigma=WINDOW_SIGMA)
+    except (ValueError, RuntimeError) as error:
+        raise ValueError(
+            f"The window centroid of the kernel at the phase ({px:+.3f}, "
+            f"{py:+.3f}) cannot be found: {error}"
+        ) from error
+
+    return kernel, (float(cx), float(cy))
+
+
+def _gaussians(squared: FloatArray) -> FloatArray:
+    """Return the unit Gaussians of :data:`SMOOTH_WIDTHS` at squared radii.
+
+    ``G_j(r) = exp(-r**2 / (2 s_j**2)) / (2 pi s_j**2)``, along a last axis
+    of 14.
+    """
+    widths = np.asarray(SMOOTH_WIDTHS)
+
+    return np.exp(-squared[..., None] / (2.0 * widths**2)) / (2.0 * np.pi * widths**2)
+
+
+@dataclass(frozen=True, eq=False)
+class _SmoothModel:
+    """The smooth model of a PSF made from the stars, without noise.
+
+    ``K(r) = sum_j c_j G_j(r)``, the circular Gaussians of
+    :data:`SMOOTH_WIDTHS` with coefficients ``c_j >= 0``, about the window
+    centroid of the zero phase, ``centre`` from the centre of the PSF.
+    ``residual`` is the largest ``|K - E| / max E`` over the samples of the
+    effective PSF ``E`` within ``radius`` px to which it was fitted, and
+    ``residual_rms`` its root mean square: for a PSF made from the stars, the
+    largest comes from the noise of the kernel at the extreme phases, whose
+    samples sit beside those of the opposite phase in the interleaved PSF.
+    """
+
+    coefficients: FloatArray
+    centre: tuple[float, float]
+    radius: float
+    residual: float
+    residual_rms: float
+    samples: int
+
+    def templates(
+        self, kernel: FloatArray, centroid: tuple[float, float], half: int
+    ) -> ModeTemplates:
+        """Return the templates of the model about a centroid on a window.
+
+        With ``dx``, ``dy`` the offsets of the pixels from the centroid, the
+        derivatives of the model normalised on the window, ``K_n``, with
+        respect to ``ln s`` and to the second-moment ellipticities:
+        ``T_s = sum_j c_j G_j (r**2 / s_j**2 - 2)``, ``T_e1 = sum_j c_j G_j
+        (dx**2 - dy**2) / (2 s_j**2)`` and ``T_e2 = sum_j c_j G_j dx dy /
+        s_j**2``, each over the sum of the model on the window and made of
+        zero sum by subtracting its sum times ``K_n``.
+        """
+        cx, cy = centroid
+        offsets = np.arange(2 * half + 1, dtype=np.float64)
+        dx = np.broadcast_to(offsets[None, :] - cx, (offsets.size, offsets.size))
+        dy = np.broadcast_to(offsets[:, None] - cy, (offsets.size, offsets.size))
+        squared = dx**2 + dy**2
+        widths = np.asarray(SMOOTH_WIDTHS) ** 2
+        terms = _gaussians(squared) * self.coefficients
+        model = terms.sum(axis=-1)
+        total = float(model.sum())
+        unit = model / total
+        size = (terms * (squared[..., None] / widths - 2.0)).sum(axis=-1) / total
+        e1 = (terms * ((dx**2 - dy**2)[..., None] / (2.0 * widths))).sum(axis=-1)
+        e2 = (terms * ((dx * dy)[..., None] / widths)).sum(axis=-1)
+        size, e1, e2 = (
+            template - template.sum() * unit
+            for template in (size, e1 / total, e2 / total)
+        )
+
+        for array in (size, e1, e2):
+            array.setflags(write=False)
+
+        return ModeTemplates(
+            kernel=kernel, centroid=(cx, cy), size=size, e1=e1, e2=e2
+        )
+
+    def cube(self, side: int) -> FloatArray:
+        """Return the model at the 121 phases on a support, each of unit sum.
+
+        Pixel ``[b, a]`` of the phase ``p`` is the model at the offset
+        ``(a - h + p_x, b - h + p_y)`` from the centre of the PSF, the
+        convention of the cube; the Gaussians are separable, so each phase is
+        a sum of 14 outer products.
+        """
+        half = side // 2
+        offsets = np.arange(side, dtype=np.float64) - half
+        widths = np.asarray(SMOOTH_WIDTHS)
+        scale = self.coefficients / (2.0 * np.pi * widths**2)
+        spread = 2.0 * widths[:, None] ** 2
+        cube = np.empty((_FACTOR, _FACTOR, side, side))
+
+        for index, (px, py) in enumerate(_GRID):
+            j, i = divmod(index, _FACTOR)
+            along_x = np.exp(-((offsets + px)[None, :] ** 2) / spread)
+            along_y = np.exp(-((offsets + py)[None, :] ** 2) / spread)
+            phase = np.einsum("j,jy,jx->yx", scale, along_y, along_x)
+            cube[j, i] = phase / phase.sum()
+
+        return cube
+
+    def as_record(self) -> dict[str, Any]:
+        """Return the model as JSON-compatible data."""
+        return {
+            "widths": list(SMOOTH_WIDTHS),
+            "coefficients": [float(value) for value in self.coefficients],
+            "centre": list(self.centre),
+            "radius": self.radius,
+            "residual": self.residual,
+            "residual_rms": self.residual_rms,
+            "samples": self.samples,
+        }
+
+
+def _smooth_model(
+    evaluator: EffectiveEvaluator, width: float, half: int
+) -> _SmoothModel:
+    """Fit the smooth model to the effective PSF of a cube.
+
+    The coefficients ``c_j >= 0`` by non-negative least squares on the
+    samples of the effective PSF ``SMOOTH_STEP`` px apart within ``3 F_half +
+    2`` px of the window centroid of the zero phase, ``F_half`` the
+    half-maximum width of the PSF.
+    """
+    _, (cx, cy) = _kernel_and_centroid(evaluator, (0.0, 0.0), half)
+    x0, y0 = cx - half, cy - half
+    radius = SMOOTH_RADIUS[0] * width + SMOOTH_RADIUS[1]
+
+    if radius + max(abs(x0), abs(y0)) > evaluator.half + 0.5:
+        raise ValueError(
+            f"The smooth model of the PSF is fitted within {radius:.2f} px of its "
+            f"centre, beyond the support of half-side {evaluator.half} px. Make the "
+            "PSF on a larger support."
+        )
+
+    steps = np.arange(-radius, radius + 1.0e-9, SMOOTH_STEP)
+    xs, ys = np.meshgrid(steps + x0, steps + y0)
+    squared = (xs - x0) ** 2 + (ys - y0) ** 2
+    inside = squared <= radius**2
+    values = evaluator(xs[inside], ys[inside])
+    basis = _gaussians(squared[inside])
+    coefficients, _ = nnls(basis, values)
+    misfit = (basis @ coefficients - values) / values.max()
+
+    return _SmoothModel(
+        coefficients=np.asarray(coefficients, dtype=np.float64),
+        centre=(float(x0), float(y0)),
+        radius=float(radius),
+        residual=float(np.max(np.abs(misfit))),
+        residual_rms=float(np.sqrt(np.mean(misfit**2))),
+        samples=int(values.size),
+    )
+
+
+def _smooth_templates(
+    evaluator: EffectiveEvaluator,
+    smooth: _SmoothModel,
+    phase: tuple[float, float],
+    half: int,
+) -> ModeTemplates:
+    """Return the kernel at a phase and the templates of the smooth model.
+
+    About the window centroid of the kernel at the phase, as
+    :func:`mode_templates` finds it, the derivatives of the smooth model
+    (:meth:`_SmoothModel.templates`).
+    """
+    kernel, centroid = _kernel_and_centroid(evaluator, phase, half)
+    kernel.setflags(write=False)
+
+    return smooth.templates(kernel, centroid, half)
 
 
 # --- The statistics of a mean -----------------------------------------------------
@@ -1461,12 +1672,21 @@ def check_psf_against_stars(
        continuous in the phase through the phase quadratic; for a PSF from a
        file, the model at the star (:func:`effective_evaluator`), evaluated
        at the fitted centre, not at the nearest of the 121 phases;
-    2. the fit, within ``fit_radius_fhalf`` half-maximum widths of the centre:
-       the normalised star ``p_i = f K(p_i + delta) + a_s T_s + a_1 T_e1 +
-       a_2 T_e2`` with the templates of :func:`mode_templates` at its phase,
-       by generalised least squares linearised about ``f = 1``, ``delta = 0``
-       and iterated, with the covariance of the pixels ``S R S``, ``S`` their
-       standard deviations and ``R`` the noise correlation. For a PSF made
+    2. the fit, within ``fit_radius_fhalf`` half-maximum widths of the
+       centre, by generalised least squares linearised about ``f = 1``,
+       ``delta = 0`` and iterated: the normalised star ``p_i = f K(p_i +
+       delta) + a_s T_s + a_1 T_e1 + a_2 T_e2``, with the covariance of the
+       pixels ``S R S``, ``S`` their standard deviations and ``R`` the noise
+       correlation. The templates at the phase of the star are the
+       derivatives of a kernel without noise: for a PSF from a file those of
+       :func:`mode_templates` of the model; for a PSF made from the stars
+       those of its smooth model, 14 circular Gaussians of widths ``0.35 *
+       1.3**j`` px with non-negative coefficients fitted to the effective PSF
+       within ``3 F_half + 2`` px of the window centroid of the zero phase,
+       taken about the window centroid of the kernel at the phase of the
+       star, the largest residual of that fit recorded: the differences of a
+       kernel made from the stars amplify its noise, and on 16 stars of a
+       tile they read about 0.4 of a true difference of size. For a PSF made
        from the stars the variance of a pixel is that of the deleted
        residual, ``V_ik + sum_(j != i) (H_ij / (1 - h_i))**2 V_jk`` with the
        hat matrix of that pixel; for a PSF from a file the star's own
@@ -1482,15 +1702,24 @@ def check_psf_against_stars(
        [EE_kernel(20) - EE_kernel(8)]``, the share of the fitted flux of the
        star between 8 and 20 px of its fitted centre less that of the kernel,
        on the same pixels: the other sources and the excluded pixels are left
-       out of both, and the share of the kernel's light they hold is recorded.
-       Its standard error is the noise of the annulus, the variances of its
-       pixels summed, times the correlation factor. The kernel's wings are,
-       for a PSF made from the stars, the profile of the other stars, and for
-       a PSF from a file the model's own (made from the other stars when the
-       caller built the models with ``wings: "stars"``);
+       out of both, and the share of the kernel's light they hold is recorded;
+       a pixel that departs from the fitted kernel ``f K`` by more than
+       ``WING_CLIP`` standard deviations of its noise, such as a cosmic ray,
+       leaves both too, its count and its excess light over the fitted flux
+       recorded. Its standard error is the noise of the annulus, the
+       variances of its pixels summed, times the correlation factor. The
+       kernel's wings are, for a PSF made from the stars, the profile of the
+       other stars, and for a PSF from a file the model's own (made from the
+       other stars when the caller built the models with ``wings:
+       "stars"``);
     4. the reduced chi-square of the fit of each star, with a flag at a
        family-wise level of 5 per cent over the stars (Sidak): an outlier
-       diagnostic, never a test.
+       diagnostic, never a test;
+    5. for a PSF made from the stars, the size of every star against one
+       common reference, the smooth model put on the 121 phases, compared as
+       a model of a PSF from a file: the sizes from which
+       :func:`psf_at_target` takes the scatter of the stars and the plane,
+       recorded in ``record["reference"]`` without a state.
 
     Over the stars, for each mode, the inverse-variance mean (weights
     ``1 / sigma_i**2``, ``sigma_i`` the standard error of the fit), its
@@ -1640,9 +1869,11 @@ def check_psf_against_stars(
             "of the stars carry the noise of the sky only."
         )
 
+    smooth = None
+
     if build is not None:
         route = "stars"
-        inputs, upstream = _inputs_from_build(
+        inputs, upstream, smooth = _inputs_from_build(
             build, psf, star_list, gain, correlation, sky, settings, record
         )
     else:
@@ -1690,6 +1921,10 @@ def check_psf_against_stars(
 
     if route == "file":
         record["size_pattern"] = _size_pattern(results)
+    elif build is not None and smooth is not None:
+        record["reference"] = _reference_sizes(
+            inputs, smooth, build.psf.cube.shape[-1], gain, correlation, settings
+        )
 
     stops = []
 
@@ -1772,8 +2007,13 @@ def _inputs_from_build(
     sky: BuilderSettings,
     settings: StarCheckSettings,
     record: dict[str, Any],
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Return the stars of a PSF made from the stars, each held out in turn."""
+) -> tuple[list[dict[str, Any]], dict[str, str], _SmoothModel]:
+    """Return the stars of a PSF made from the stars, each held out in turn.
+
+    The templates of every star are those of the smooth model of the PSF,
+    fitted once (:func:`_smooth_model`), recorded in ``record["smooth"]`` and
+    returned.
+    """
     if not isinstance(build, StarsBuild):
         raise TypeError(f"build must be a StarsBuild, not {type(build).__name__}.")
 
@@ -1823,6 +2063,7 @@ def _inputs_from_build(
     variances = fit.variances.reshape(count, pixels)
     images = np.einsum("mik,ik->mk", coefficients, windows)
     evaluator = effective_evaluator(build.psf.cube)
+    smooth = _smooth_model(evaluator, build.psf.width, fit.half)
     design = _design(fit.phases)
     flat = coefficients.reshape(REGRESSION_TERMS, count * pixels)
     entries: list[dict[str, Any]] = []
@@ -1896,7 +2137,7 @@ def _inputs_from_build(
                     support_half,
                     float(fit.ring_edges[-1]),
                 ),
-                "templates": mode_templates(evaluator, phase, half=fit.half),
+                "templates": _smooth_templates(evaluator, smooth, phase, fit.half),
                 "width": build.psf.width,
                 "selection": star,
                 "clipped": fit.clipped[i],
@@ -1921,9 +2162,22 @@ def _inputs_from_build(
         "width": build.psf.width,
         "floor": float(fit.floor),
     }
+    record["smooth"] = {
+        **smooth.as_record(),
+        "rule": (
+            "the circular Gaussians of the widths, coefficients c_j >= 0 by "
+            "non-negative least squares on the effective PSF of the cube sampled "
+            "every 2/11 px within radius px of the window centroid of the zero "
+            "phase, centre px from the centre of the PSF; residual, the largest "
+            "|K - E| / max E over those samples, which the noise of the kernel at "
+            "the extreme phases sets, and residual_rms, its root mean square; the "
+            "templates of every star are its derivatives about the window "
+            "centroid of the kernel at the phase of the star"
+        ),
+    }
     record["entries"] = sorted(entries, key=lambda item: item["index"])
 
-    return inputs, {"psf": build.psf.identity}
+    return inputs, {"psf": build.psf.identity}, smooth
 
 
 def _inputs_from_models(
@@ -2047,6 +2301,97 @@ def _inputs_from_models(
         item["predicted_size"] = widths - base
 
     return inputs, ({} if psf is None else {"psf": psf.identity})
+
+
+def _reference_sizes(
+    inputs: Sequence[Mapping[str, Any]],
+    smooth: _SmoothModel,
+    side: int,
+    gain: float | None,
+    correlation: FloatArray | None,
+    settings: StarCheckSettings,
+) -> dict[str, Any]:
+    """Return the size modes of the stars of a PSF made from them, against one
+    common reference.
+
+    The reference is the smooth model of the PSF put on the 121 phases of the
+    support, each phase of unit sum: a cube without noise, the same for every
+    star. Each star is compared with it as a star is compared with a model of
+    a PSF from a file: the kernel of the reference at the fitted centre, the
+    templates of :func:`mode_templates` of the reference, the star's own
+    variance ``s**2 / F**2 + max(K, 0) / (g F)`` without a floor, the fit
+    within ``fit_radius_fhalf`` half-maximum widths of the reference, the
+    pixels that the build clipped left out. The sizes of the stars then share
+    one reference, so their scatter is the scatter of the stars, which the
+    kernels without each star, made from the other stars, would mix with the
+    scatter of those stars. No state is given: the comparison with the kernels
+    without each star tests the PSF.
+    """
+    cube = smooth.cube(side)
+    evaluator = effective_evaluator(cube)
+    width = half_maximum_width(cube)
+    rows = []
+
+    for star in inputs:
+        window = star["window"]
+        half = window.shape[0] // 2
+        phase = star["phase"]
+        templates = mode_templates(evaluator, phase, half=half)
+        unit = templates.kernel / templates.kernel.sum()
+        flux = float(star["flux"])
+        variance = (float(star["noise"]) / flux) ** 2 + (
+            0.0 if gain is None else np.clip(unit, 0.0, None) / (gain * flux)
+        )
+        offsets = np.arange(2 * half + 1, dtype=np.float64) - half
+        distance = np.hypot(offsets[None, :] + phase[0], offsets[:, None] + phase[1])
+        mask = distance <= settings.fit_radius_fhalf * width
+
+        if star.get("clipped") is not None:
+            mask = mask & ~star["clipped"]
+
+        fit = _fit_star(
+            window,
+            np.broadcast_to(variance, unit.shape),
+            mask,
+            _ModelKernel(evaluator, phase, half),
+            templates,
+            correlation,
+        )
+        theta, errors = fit["theta"], fit["errors"]
+        selection = star["selection"]
+        rows.append(
+            {
+                "index": star["index"],
+                "label": star["label"],
+                "x": star["position"][0],
+                "y": star["position"][1],
+                "amplitude": float(theta[0]),
+                "shift": [float(theta[1]), float(theta[2])],
+                "size": float(theta[3]),
+                "size_error": float(errors[3]),
+                "e1": float(theta[4]),
+                "e1_error": float(errors[4]),
+                "e2": float(theta[5]),
+                "e2_error": float(errors[5]),
+                "fit_pixels": fit["pixels"],
+                "converged": fit["converged"],
+                "peak_sigma": _optional_number(selection.get("peak_sigma")),
+                "psf_size": _optional_number(selection.get("psf_size")),
+            }
+        )
+
+    return {
+        "stars": rows,
+        "width": width,
+        "rule": (
+            "the smooth model of the PSF on the 121 phases of the support, each of "
+            "unit sum, compared with every star as a model of a PSF from a file: "
+            "its kernel at the fitted centre and its templates, the star's own "
+            "variance without a floor, the pixels clipped by the build left out; "
+            "the sizes of the stars against this one reference give the scatter "
+            "and the plane of the PSF at the target"
+        ),
+    }
 
 
 def _check_reach(support_half: int, settings: StarCheckSettings, what: str) -> None:
@@ -2341,13 +2686,28 @@ def _wing_mode(
         }
 
     light = (data[rows, columns] - star["sky"])[free]
-    star_share = float(light.sum() / norm)
-    kernel_share = float(values[free].sum())
     model = norm * values[free]
-    variance = star["noise"] ** 2 + (
+    variance = np.full(light.shape, float(star["noise"]) ** 2) + (
         0.0 if gain is None else np.clip(model, 0.0, None) / gain
     )
-    se = float(math.sqrt(float(np.sum(variance))) * factor / norm)
+    # A pixel of the annulus beyond WING_CLIP deviations of its noise from
+    # the fitted kernel, such as a cosmic ray, leaves both shares.
+    kept = np.abs(light - model) <= WING_CLIP * np.sqrt(variance)
+    pruned = int(np.count_nonzero(~kept))
+    excess = float((light[~kept] - model[~kept]).sum() / norm)
+
+    if not kept.any():
+        return {
+            "value": None,
+            "se": None,
+            "reason": "every free pixel of the annulus departs from the kernel",
+            "pruned_pixels": pruned,
+            "pruned_flux_share": excess,
+        }
+
+    star_share = float(light[kept].sum() / norm)
+    kernel_share = float(values[free][kept].sum())
+    se = float(math.sqrt(float(np.sum(variance[kept]))) * factor / norm)
     whole = float(values[ring].sum())
 
     return {
@@ -2355,11 +2715,13 @@ def _wing_mode(
         "se": se,
         "star": star_share,
         "kernel": kernel_share,
-        "pixels": int(free.sum()),
+        "pixels": int(np.count_nonzero(kept)),
         "masked_pixels": int((ring & masked).sum()),
         "masked_share": (
             float(values[ring & masked].sum() / whole) if whole > 0.0 else None
         ),
+        "pruned_pixels": pruned,
+        "pruned_flux_share": excess,
         "centre": [float(xc), float(yc)],
     }
 
@@ -2530,6 +2892,11 @@ def psf_at_target(
 
     From the size modes ``m_i`` of the stars and their standard errors
     ``sigma_i`` in a comparison with the stars (:func:`check_psf_against_stars`):
+    for a PSF from a file, the sizes of the stars against the model at each
+    star; for a PSF made from the stars, the sizes of the stars against one
+    common reference, the smooth model of the PSF, not against the kernels
+    without each star, which are made from the other stars and so carry their
+    scatter:
 
     - the intrinsic scatter ``tau`` of the sizes of the stars, in ``ln s``,
       from ``m_i ~ N(mu, sigma_i**2 + tau**2)``: the Paule-Mandel estimator,
@@ -2545,21 +2912,27 @@ def psf_at_target(
       variance of that value, the uncertainty of the mean included; its
       slopes, their errors and their significance are recorded;
     - for a PSF made from the stars, the size systematic
-      ``sigma_sys**2 = tau_field**2 + tau_rest**2 / N_eff + sigma_plane**2``,
-      ``N_eff`` the effective number of stars of the build: the target is one
-      more star, so the scatter it shares with the field enters whole, and
-      the part that belongs to each star alone, ``tau_rest``, averages over
-      the stars of the kernel. ``tau_field = tau`` unless a star-level share
-      of ``tau**2`` is declared;
+      ``sigma_sys**2 = tau_field**2 + tau_rest**2 / N_eff + P``, ``N_eff``
+      the effective number of stars of the build: the target is one more
+      star, so the scatter it shares with the field enters whole, and the
+      part that belongs to each star alone, ``tau_rest``, averages over the
+      stars of the kernel. ``tau_field = tau`` unless a star-level share of
+      ``tau**2`` is declared. ``P = sigma_plane**2``, or ``value**2 +
+      sigma_plane**2`` when the value of the plane at the target lies beyond
+      twice ``sigma_plane``: a gradient that the kernel, a mean over the
+      stars, does not follow at the target, recorded with the reason;
     - for a PSF from a file, ``sigma_sys**2 = m**2 + SE**2 + tau**2 +
       colour**2``, ``m`` and ``SE`` the mean size mode and its standard
       error: how well the stars confirm the size of the model, the scatter
       of the stars about it when ``route_f_target_scatter`` is ``"stars"``,
       and the colour term when it is given;
-    - a size mode declared inconclusive carries ``sqrt(m**2 + SE**2)``, its
-      offset as a bias, not its standard error alone; the other declared
-      modes are recorded with the same number, for the uncertainties of the
-      results;
+    - a mode declared inconclusive is recorded with ``sqrt(m**2 + SE**2)``,
+      its offset as a bias, not its standard error alone, for the
+      uncertainties of the results; for a PSF from a file the size systematic
+      already holds it, ``m**2 + SE**2``, and for a PSF made from the stars a
+      declared size mode adds nothing to it, since the scatter of the sizes
+      reaches the target through ``tau`` and the plane, and its offset would
+      count it twice (recorded);
     - a warning when ``sigma_sys`` exceeds 0.01;
     - the witnesses of a coadd: the slope of the size modes on the logarithm
       of the peak signal-to-noise ratio of the stars with its 95 per cent
@@ -2606,7 +2979,9 @@ def psf_at_target(
     TypeError
         If an argument has the wrong type.
     ValueError
-        If an argument is outside its range, or belongs to the other way.
+        If an argument is outside its range, or belongs to the other way, or
+        the comparison of a PSF made from the stars lacks the sizes against
+        its reference.
     PSFStageError
         If fewer than three stars carry a size mode.
     """
@@ -2648,9 +3023,26 @@ def psf_at_target(
         if target_psf_size is None
         else _positive("target_psf_size", target_psf_size)
     )
+
+    if route == "stars":
+        reference = check.record.get("reference")
+
+        if not isinstance(reference, Mapping) or "stars" not in reference:
+            raise ValueError(
+                "The comparison of a PSF made from the stars must hold the sizes of "
+                "its stars against their common reference, record['reference'], as "
+                "check_psf_against_stars writes it."
+            )
+
+        sizes = reference["stars"]
+        source = "the sizes of the stars against the common smooth reference"
+    else:
+        sizes = check.stars
+        source = "the sizes of the stars against the model at each star"
+
     chosen = [
         star
-        for star in check.stars
+        for star in sizes
         if star.get("size") is not None and star.get("size_error", 0.0) > 0.0
     ]
 
@@ -2689,18 +3081,33 @@ def psf_at_target(
         n_effective = float(check.record["build"]["n_effective"])
         rest = (share or 0.0) * tau2
         field_part = tau2 - rest
+        detected = abs(plane["value"]) > PLANE_SIGNIFICANCE * plane["sigma"]
+        plane_term = plane["variance"] + (plane["value"] ** 2 if detected else 0.0)
         terms.update(
             tau_field2=field_part,
             tau_rest2=rest,
             n_effective=n_effective,
-            plane2=plane["variance"],
+            plane2=plane_term,
+            plane_value_carried=detected,
+            plane_reason=(
+                f"the value of the plane at the target lies beyond "
+                f"{PLANE_SIGNIFICANCE:g} of its standard deviations: a gradient that "
+                "the kernel does not follow, carried as value^2 + sigma_plane^2"
+                if detected
+                else f"the value of the plane at the target lies within "
+                f"{PLANE_SIGNIFICANCE:g} of its standard deviations: sigma_plane^2"
+            ),
             star_level_share=share,
         )
-        variance = field_part + rest / n_effective + plane["variance"]
+        variance = field_part + rest / n_effective + plane_term
 
         if "size" in declared:
-            terms["declared_size2"] = declared["size"]["carried"] ** 2
-            variance += terms["declared_size2"]
+            terms["declared_size2"] = 0.0
+            terms["declared_size_reason"] = (
+                "the scatter of the sizes of the stars reaches the target through "
+                "tau and the plane, measured against the common reference; the "
+                "offset of the declared size mode would count it twice"
+            )
     else:
         se = size.get("se") or 0.0
         scatter = tau2 if route_f_target_scatter == "stars" else 0.0
@@ -2737,6 +3144,7 @@ def psf_at_target(
             "level": SCATTER_LEVEL,
             "mean": mean,
             "n_stars": len(chosen),
+            "sizes": source,
         },
         "plane": plane,
         "systematic": {"sigma": sigma, "variance": variance, **terms},
@@ -2957,7 +3365,9 @@ def psf_variants(
       and ends in :func:`~baymorph.preparation.psf.product.assemble_psf`, the
       centring checked with its own variance. Variants are perturbations, not
       PSFs: they skip the bounds of the build on the leverage and on the
-      inflation of the variance, and record the inflation of their phases.
+      inflation of the variance, and record the inflation of their phases;
+      a centring that fails, or a width outside the domain, is recorded as
+      the state of that check, with a warning, instead of stopping.
     - A PSF from a file (``build`` an ImagePSF of that way, with ``check``
       its comparison with the stars): the model dilated by ``exp(+SE)`` and
       by ``exp(-SE)``, ``SE`` the standard error of the size mode, about the
@@ -2965,7 +3375,10 @@ def psf_variants(
       phase of unit sum.
 
     Every variant keeps the declaration of the domain of the PSF it comes
-    from; a variant that fails a check stops with its record.
+    from. A variant whose centring fails or whose width lies outside the
+    domain is yielded with that state in its record (``record["variant"]
+    ["recorded_stop"]``) and a warning; a variant whose structure fails, or
+    which cannot be made, stops with its record.
 
     Parameters
     ----------
@@ -2992,7 +3405,7 @@ def psf_variants(
     ValueError
         If an argument is missing or outside its range.
     PSFStageError
-        If a variant cannot be made or fails a check of the stage.
+        If a variant cannot be made, or its structure fails.
     """
     splits = _integer("splits", splits, least=HALF_SPLITS)
 
@@ -3163,16 +3576,86 @@ def _variant(
     )
     record["identity"] = identity
 
-    return assemble_psf(
-        cube[_CENTRE, _CENTRE],
+    return _variant_psf(
         cube,
         route="stars",
         identity=identity,
         record=record,
-        accept_outside_domain=bool(made["accept_outside_domain"]),
+        accept=bool(made["accept_outside_domain"]),
         kernel_variance=variance,
         noise_correlation=fit.noise_correlation,
     )
+
+
+def _variant_psf(
+    cube: FloatArray,
+    *,
+    route: str,
+    identity: str,
+    record: dict[str, Any],
+    accept: bool,
+    kernel_variance: FloatArray | None = None,
+    noise_correlation: FloatArray | None = None,
+) -> ImagePSF:
+    """Return a variant through the common end of the stage, its stops recorded.
+
+    A variant is a perturbation of a PSF, not a PSF: when its centring fails
+    or its width lies outside the domain, the state of that check is kept in
+    its record, with a warning, and the variant is returned, as the bounds on
+    the leverage and on the inflation of the variance are skipped. A variant
+    whose structure fails, or whose width cannot be measured, is not a
+    kernel, and stops.
+    """
+    native = cube[_CENTRE, _CENTRE]
+
+    try:
+        return assemble_psf(
+            native,
+            cube,
+            route=route,
+            identity=identity,
+            record=record,
+            accept_outside_domain=accept,
+            kernel_variance=kernel_variance,
+            noise_correlation=noise_correlation,
+        )
+    except PSFStageError as stop:
+        built = dict(stop.record)
+
+        if "centring" not in built:
+            raise
+
+        check = "domain" if "domain" in built else "centring"
+
+        if check == "centring":
+            try:
+                built["domain"], _ = check_domain(
+                    half_maximum_width(cube), accept_outside_domain=accept
+                )
+            except PSFStageError as outside:
+                if "width" not in outside.record:
+                    raise
+
+                built["domain"] = dict(outside.record)
+
+        state = built[check]["state"]
+        built["warnings"] = [
+            *built["warnings"],
+            f"The {check} of the variant is {state}, which would stop a PSF; the "
+            "variant is a perturbation of one, so its state is recorded and it is "
+            "kept.",
+        ]
+        built["variant"] = {**built["variant"], "recorded_stop": {check: state}}
+
+        return ImagePSF(
+            native=native / np.sum(native),
+            cube=cube,
+            route=route,
+            width=float(built["domain"]["width"]),
+            identity=identity,
+            warnings=tuple(built["warnings"]),
+            record=built,
+        )
 
 
 def _variants_from_model(psf: ImagePSF, check: PSFCheck) -> Iterator[ImagePSF]:
@@ -3210,8 +3693,7 @@ def _variants_from_model(psf: ImagePSF, check: PSFCheck) -> Iterator[ImagePSF]:
                 }
             },
         )
-        yield assemble_psf(
-            cube[_CENTRE, _CENTRE],
+        yield _variant_psf(
             cube,
             route="file",
             identity=identity,
@@ -3230,7 +3712,7 @@ def _variants_from_model(psf: ImagePSF, check: PSFCheck) -> Iterator[ImagePSF]:
                 },
                 "identity": identity,
             },
-            accept_outside_domain=accept,
+            accept=accept,
         )
 
 
@@ -3359,16 +3841,28 @@ def rule() -> dict[str, Any]:
             "size_step": SIZE_STEP,
             "shear_step": SHEAR_STEP,
             "window_sigma": WINDOW_SIGMA,
+            "smooth_widths": list(SMOOTH_WIDTHS),
+            "smooth_radius": list(SMOOTH_RADIUS),
+            "smooth_step": SMOOTH_STEP,
             "words": (
-                "about the window centroid c of the kernel evaluated at the phase "
-                "(the cube interleaved 1/11 px apart and its cubic spline): T_s = "
-                "(E_+ - E_-) / (2 ln size_step), E_+/- the kernel dilated by "
-                "size_step^(+/-1), values over s^2; T_e1, T_e2 = (E(+e) - E(-e)) / "
-                "(2 e), e = shear_step, E(e) the kernel stretched by ((1 + e) / (1 - "
-                "e))^(1/4) along x or along x = y and shrunk by the same factor "
-                "across, so that a round profile acquires the second-moment "
-                "ellipticity chi = (Mxx - Myy) / (Mxx + Myy) = e; each normalised "
-                "to unit sum on the window"
+                "the derivatives of a kernel without noise, about the window "
+                "centroid c of the kernel evaluated at the phase (the cube "
+                "interleaved 1/11 px apart and its cubic spline); of a model, as "
+                "from a file: T_s = (E_+ - E_-) / (2 ln size_step), E_+/- the kernel "
+                "dilated by size_step^(+/-1), values over s^2; T_e1, T_e2 = (E(+e) - "
+                "E(-e)) / (2 e), e = shear_step, E(e) the kernel stretched by ((1 + "
+                "e) / (1 - e))^(1/4) along x or along x = y and shrunk by the same "
+                "factor across, so that a round profile acquires the second-moment "
+                "ellipticity chi = (Mxx - Myy) / (Mxx + Myy) = e; each normalised to "
+                "unit sum on the window; of a PSF made from the stars, its smooth "
+                "model K = sum_j c_j G_j, G_j the unit circular Gaussians of the "
+                "smooth widths, c_j >= 0 by non-negative least squares on the "
+                "effective PSF sampled every smooth_step px within smooth_radius[0] "
+                "F_half + smooth_radius[1] px of the window centroid of the zero "
+                "phase: T_s = sum c_j G_j (r^2 / s_j^2 - 2), T_e1 = sum c_j G_j (dx^2 "
+                "- dy^2) / (2 s_j^2), T_e2 = sum c_j G_j dx dy / s_j^2, dx, dy from "
+                "c, over the sum of K on the window, each made of zero sum by "
+                "subtracting its sum times K normalised on the window"
             ),
         },
         "states": {
@@ -3387,6 +3881,7 @@ def rule() -> dict[str, Any]:
             "fit_tolerance": FIT_TOLERANCE,
             "derivative_step": DERIVATIVE_STEP,
             "chi2_level": CHI2_LEVEL,
+            "wing_clip": WING_CLIP,
             "words": (
                 "each star, held out of a kernel made from the stars or against the "
                 "model at its position, fitted within fit_radius_fhalf F_half as f "
@@ -3396,32 +3891,43 @@ def rule() -> dict[str, Any]:
                 "from s^2 / F^2 + max(K, 0) / (g F), the sky held at its far ring; "
                 "the wing mode [EE_star(outer) - EE_star(inner)] - "
                 "[EE_kernel(outer) - EE_kernel(inner)] at the wing radii, in units "
-                "of the fitted flux on the same free pixels, "
+                "of the fitted flux on the same free pixels, a pixel beyond "
+                "wing_clip standard deviations of its noise from the fitted kernel "
+                "f K left out of both, its count and excess recorded, "
                 "its error the noise of the annulus times the correlation factor; "
                 "per mode the inverse-variance mean, its jackknife standard error "
                 "over the stars and nu = Kish - 1, in the three states against the "
                 "interim tolerances; a fail stops, an inconclusive mode stops unless "
-                "declared"
+                "declared; for a PSF made from the stars, the size of every star "
+                "also against one common reference, its smooth model on the 121 "
+                "phases compared as a model from a file, without a state"
             ),
         },
         "target": {
             "scatter_level": SCATTER_LEVEL,
             "target_scatter_limit": TARGET_SCATTER_LIMIT,
             "slope_warning": SLOPE_WARNING,
+            "plane_significance": PLANE_SIGNIFICANCE,
             "leave_one_out_limit": LEAVE_ONE_OUT_LIMIT,
             "half_splits": HALF_SPLITS,
             "psfsize_size_slope": PSFSIZE_SIZE_SLOPE,
             "words": (
                 "tau^2 by Paule-Mandel on the size modes, Q(tau^2) = N - 1, with the "
-                "Q-profile interval at scatter_level; a plane in x, y centred on the "
-                "target, weights 1 / (sigma_i^2 + tau^2), its intercept variance "
-                "sigma_plane^2; from the stars sigma_sys^2 = tau_field^2 + "
-                "tau_rest^2 / N_eff + sigma_plane^2; from a file sigma_sys^2 = m^2 + "
-                "SE^2 + tau^2 + colour^2, tau^2 only with the scatter of the stars; "
-                "a declared inconclusive size mode carries m^2 + SE^2; a warning "
-                "above target_scatter_limit; variants: the kernels without one star "
-                "below leave_one_out_limit stars, else half_splits random halves, "
-                "and the model dilated by exp(+/-SE) for a file"
+                "Q-profile interval at scatter_level, the sizes against the model at "
+                "each star from a file and against the common smooth reference from "
+                "the stars; a plane in x, y centred on the target, weights 1 / "
+                "(sigma_i^2 + tau^2), its intercept variance sigma_plane^2; from the "
+                "stars sigma_sys^2 = tau_field^2 + tau_rest^2 / N_eff + P, P = "
+                "sigma_plane^2, or value^2 + sigma_plane^2 when the value of the "
+                "plane at the target exceeds plane_significance sigma_plane; from a "
+                "file sigma_sys^2 = m^2 + SE^2 + tau^2 + colour^2, tau^2 only with "
+                "the scatter of the stars; a declared inconclusive mode is recorded "
+                "with sqrt(m^2 + SE^2), and adds nothing from the stars, whose "
+                "scatter enters through tau and the plane; a warning above "
+                "target_scatter_limit; variants: the kernels without one star below "
+                "leave_one_out_limit stars, else half_splits random halves, and the "
+                "model dilated by exp(+/-SE) for a file, a centring that fails or a "
+                "width outside the domain recorded as the state of the variant"
             ),
         },
     }
@@ -3491,6 +3997,7 @@ __all__ = [
     "LEAVE_ONE_OUT_LIMIT",
     "MINIMUM_DEGREES",
     "MODES",
+    "PLANE_SIGNIFICANCE",
     "PSF_CHECK_STAGE",
     "PSF_CHECK_VERSION",
     "ROUTE_F_TARGET_SCATTERS",
@@ -3498,7 +4005,11 @@ __all__ = [
     "SHEAR_STEP",
     "SIZE_STEP",
     "SLOPE_WARNING",
+    "SMOOTH_RADIUS",
+    "SMOOTH_STEP",
+    "SMOOTH_WIDTHS",
     "TARGET_SCATTER_LIMIT",
+    "WING_CLIP",
     "EffectiveEvaluator",
     "ModeTemplates",
     "PSFCheck",

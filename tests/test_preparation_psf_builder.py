@@ -15,15 +15,19 @@ Gaussian noise of the sky and of the light through a gain. They check:
   deviation;
 - the stars of the 16 members of a drizzled tile, with a scatter of 2 per cent
   in their sizes, are not dropped by the clipping; a cosmic ray beside the star
-  of the highest leverage is flagged or the field refused, never left silently
-  in the kernel, and the floor is solved again after the clipping;
+  of the highest leverage, or at the edge of the core of any star, is clipped
+  or the field refused as it is without the ray, never left silently in the
+  kernel, and it barely moves the bounded score of the floor; after the
+  clipping the floor and the flux of a star with a ray, in its core or beyond
+  it, are those of the field without the rays;
 - the floor follows the scatter of the sizes; a dominant star is held to its
   floor; too few effective stars, a footprint smaller than the blend radius
   and a width outside the rendering domain stop the build, each with its
   record;
-- the identity, the bootstrap interval of the floor, the profile of the stars
-  with its azimuthal modes and the correlation of the noise, the settings,
-  the arguments, and a build at the default support.
+- the identity, the bootstrap interval of the floor with the correlation of
+  the noise it draws, the profile of the stars with its azimuthal modes and
+  the correlation of the noise, the settings, the arguments, and a build at
+  the default support.
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ import math
 
 import numpy as np
 import pytest
-from scipy import ndimage
+from scipy import integrate, ndimage, stats
 
 import baymorph.preparation.psf.builder as builder
 import baymorph.preparation.psf.domain as domain
@@ -247,6 +251,16 @@ def _ray_flagged(record, star, pixel, clip_sigma=5.0):
                     return True
 
     return False
+
+
+def _outcome(windows, phases, settings):
+    """Return the regression of windows, or its stop: ``(fit, record, stop)``."""
+    try:
+        fit, record = _core_fit(windows, phases, settings)
+    except PSFStageError as stop:
+        return None, stop.record, stop
+
+    return fit, record, None
 
 
 # --- Fields -----------------------------------------------------------------------
@@ -589,78 +603,146 @@ def test_the_tile_list_with_two_per_cent_scatter_drops_no_star(psf_reference) ->
 
 
 def test_a_cosmic_ray_is_flagged_or_the_field_refused(psf_reference) -> None:
-    """A cosmic ray of 100 times the noise of the sky, 6 px from the star of the
-    highest leverage of a field of ten stars.
+    """A cosmic ray of 100 times the noise of the sky, never silently in the kernel.
 
-    Twenty fields, ten of the peak signal-to-noise ratios of the ten stars about
-    a target of the tile and ten of ten stars of peak 300, at uniform random
-    phases. The star of the highest leverage is found without the ray, with
-    the bounds open. Independent answer: the residual of the ray is clipped,
-    or the leverage bound refuses the field, so that the ray never enters the
-    kernel unflagged. Tolerance: none; every field is one or the other, and a
-    field whose clipping then leaves fewer than six stars at the pixel of the
-    ray is refused with the ray flagged in its record.
+    Three sets of fields at uniform random phases:
+
+    - twenty fields of ten stars, ten of the peak signal-to-noise ratios of the
+      ten stars about a target of the tile and ten of ten stars of peak 300
+      (seed 11), the ray 6 px from the star of the highest leverage, with the
+      default bounds of the geometry;
+    - forty fields of the tile's 16 stars (seed 21), the ray 6 px from the
+      star of the highest leverage, with the default bounds;
+    - forty fields of the tile's 16 stars (seed 77), the ray at (6, 5) px from
+      the centre of a star drawn at random, 7.8 px, at the edge of the core,
+      with the bounds open.
+
+    The star of the highest leverage is found without the ray, with the bounds
+    open. Independent answer: the same field without the ray. Tolerance: none
+    on the outcomes: a field built with the ray has it clipped, and a field
+    refused with the ray is refused by a bound of the geometry without it
+    too, so that no stop is the ray's; at the edge of the core no field
+    stops and the floor is never capped. The floor before the clipping lies
+    within 0.02 of the floor of the same field without the ray, the floor
+    that a scatter of 2 per cent in the sizes of the stars gives (median
+    0.0202): the bounded score lets one ray raise it by 0.0100, 0.0074 and
+    0.0147 at most in the three sets here (largest floors 0.0228, 0.0121 and
+    0.0207), where the expectation of the squared residuals reached 0.135 and
+    its cap of 1 on the fields of the tile, and stopped 10 of the 40 at the
+    edge of the core. Here 18 of the 20 fields of ten stars and 17 of the 40
+    of the tile are refused by a bound of the geometry, with the ray and
+    without it, and the others clip the ray; all 40 at the edge of the core
+    clip it.
     """
-    rng = np.random.default_rng(11)
     side = 2 * HALF + 1
-    pixel = HALF * side + HALF + 6
-    outcomes = {"leverage": 0, "flagged": 0}
+    cases = (
+        ([TEN] * 10 + [[300.0] * 10] * 10, 11, (HALF, HALF + 6), DEFAULT),
+        ([TILE] * 40, 21, (HALF, HALF + 6), DEFAULT),
+        ([TILE] * 40, 77, (HALF + 5, HALF + 6), OPEN),
+    )
+    built = []
+    rises = []
 
-    for peaks in [TEN] * 10 + [[300.0] * 10] * 10:
-        phases = rng.uniform(-0.5, 0.5, (10, 2))
-        windows = _windows(psf_reference, peaks, phases, rng)
-        clean, _ = _core_fit(windows, phases, OPEN)
-        star = int(clean.active[np.argmax(np.diag(clean.step.regression.hat))])
-        windows[star, HALF, HALF + 6] += 100.0
+    for fields, seed, (row, column), settings in cases:
+        rng = np.random.default_rng(seed)
+        pixel = row * side + column
+        count = 0
 
-        try:
-            fit, record = _core_fit(windows, phases, DEFAULT)
-        except PSFStageError as stop:
-            if "leverage" in str(stop):
-                current = stop.record["runs"][-1]
-                leverages = current.get("leverages_final", current["leverages"])
+        for peaks in fields:
+            phases = rng.uniform(-0.5, 0.5, (len(peaks), 2))
+            windows = _windows(psf_reference, peaks, phases, rng)
+            clean, clean_record, clean_stop = _outcome(windows, phases, OPEN)
 
-                assert max(leverages) > DEFAULT.max_leverage
-                outcomes["leverage"] += 1
+            if settings is OPEN:
+                star = int(rng.integers(len(peaks)))
             else:
-                assert _ray_flagged(stop.record, star, pixel)
-                outcomes["flagged"] += 1
+                hat = np.diag(clean.step.regression.hat)
+                star = int(clean.active[np.argmax(hat)])
+                clean, clean_record, clean_stop = _outcome(windows, phases, settings)
 
-            continue
+            windows[star, row, column] += 100.0
+            fit, record, stop = _outcome(windows, phases, settings)
+            first = record["runs"][0]
+            clean_floor = clean_record["runs"][0]["floor"]["value"]
+            rises.append(first["floor"]["value"] - clean_floor)
 
-        assert star in fit.active
-        position = list(fit.active).index(star)
+            assert first["floor"]["capped_at_limit"] is False
 
-        assert fit.clip[position, pixel]
-        assert _ray_flagged(record, star, pixel)
-        outcomes["flagged"] += 1
+            if stop is not None:
+                assert settings is not OPEN, str(stop)
+                assert clean_stop is not None, str(stop)
+                continue
 
-    assert outcomes["leverage"] + outcomes["flagged"] == 20
-    assert outcomes["flagged"] > 0
+            assert star in fit.active
+            position = list(fit.active).index(star)
+
+            assert fit.clip[position, pixel]
+            assert _ray_flagged(record, star, pixel)
+            count += 1
+
+        built.append(count)
+
+    assert built[0] > 0 and built[1] > 0
+    assert built[2] == 40
+    assert max(rises) <= 0.02
 
 
-def test_the_floor_is_solved_again_after_a_cosmic_ray_is_clipped(
+def test_the_floor_and_the_fluxes_are_restored_after_the_rays_are_clipped(
     psf_reference,
 ) -> None:
+    """Two cosmic rays of 100 times the noise of the sky in a field of the tile.
+
+    The tile's 16 stars at uniform random phases (seed 31); one ray 6 px from
+    the centre of the star of median leverage, in its core, the other at
+    (10, 3) px from the centre of the star of the next leverage, in its window
+    beyond the core. Independent answer: the same field without the rays.
+    Tolerances: in the first pass the ray in the core is clipped and the one
+    beyond it flagged, and nothing else, so the windows of the other stars are
+    untouched; the floor after the clipping equals the floor without the rays
+    within 1e-3 (5e-5 here), and the floor before it, with both rays, within
+    0.02, the bound of the test above (4.7e-3 here); the flux of each star
+    with a ray, the sum of its other pixels over the share of the fitted
+    kernel they hold, equals the sum of its window without the ray within
+    five noise deviations of the pixel it restores (0.98 and 1.63 here, in
+    units of the image, where the ray added 100).
+    """
     rng = np.random.default_rng(31)
     phases = rng.uniform(-0.5, 0.5, (len(TILE), 2))
     windows = _windows(psf_reference, TILE, phases, rng)
     clean, _ = _core_fit(windows, phases, OPEN)
-    leverages = np.diag(clean.step.regression.hat)
-    star = int(np.argsort(leverages)[len(leverages) // 2])
+    order = np.argsort(np.diag(clean.step.regression.hat))
+    inside, beyond = int(order[len(order) // 2]), int(order[len(order) // 2 + 1])
     side = 2 * HALF + 1
-    windows[star, HALF, HALF + 6] += 100.0
+    pixels = {inside: HALF * side + HALF + 6, beyond: (HALF + 3) * side + HALF + 10}
+    sums = windows.sum(axis=(1, 2))
+    noises = {
+        star: math.sqrt(1.0 + max(windows[star].reshape(-1)[pixel], 0.0) / GAIN)
+        for star, pixel in pixels.items()
+    }
+    windows[inside, HALF, HALF + 6] += 100.0
+    windows[beyond, HALF + 3, HALF + 10] += 100.0
 
     fit, record = _core_fit(windows, phases, OPEN)
 
     current = record["runs"][-1]["clip"]
-    first = current["passes"][0]["clipped"]
+    first = current["passes"][0]
+    others = [star for star in range(len(TILE)) if star not in pixels]
 
-    assert [star, HALF * side + HALF + 6] in [entry[:2] for entry in first]
-    assert current["floor_before"] > 2.0 * current["floor_after"]
+    assert len(record["runs"]) == 1 and current["converged"] is True
+    assert [entry[:2] for entry in first["clipped"]] == [[inside, pixels[inside]]]
+    assert [entry[:2] for entry in first["flagged"]] == [[beyond, pixels[beyond]]]
+    assert current["flagged"][beyond] == 1 and current["flagged"][inside] == 0
+    assert sorted(entry[0] for entry in first["fluxes"]) == sorted(pixels)
+    assert np.allclose(fit.values[others], clean.values[others], rtol=1e-14, atol=0.0)
+    assert abs(fit.step.floor - clean.step.floor) <= 1.0e-3
+    assert abs(current["floor_before"] - clean.step.floor) <= 0.02
     assert fit.floor_before_clip == current["floor_before"]
     assert fit.step.floor == current["floor_after"]
-    assert current["converged"] is True
+
+    for star in pixels:
+        assert current["fluxes_before"][star] == pytest.approx(sums[star] + 100.0)
+        assert abs(current["fluxes_after"][star] - sums[star]) <= 5.0 * noises[star]
+        assert fit.fluxes[star] == current["fluxes_after"][star]
 
 
 # --- The floor and the weights --------------------------------------------------------
@@ -670,9 +752,12 @@ def test_the_floor_follows_the_scatter_of_the_sizes(psf_reference) -> None:
     """The floor of the tile's 16 stars with and without a scatter of sizes.
 
     Without a scatter of sizes the floor holds the error of the phase model
-    only and is truncated at zero in a part of the fields (a third of them in
-    longer runs); with a scatter of 2 per cent it is larger in the median and
-    almost never zero.
+    only and is truncated at zero in a part of the fields: here a median of
+    0.0046 and 9 zeros in 40 fields, and over 100 fields a median of 0.0052,
+    5 to 95 per cent from 0 to 0.0102, and zero in 19 of them. With a scatter
+    of 2 per cent it is larger in the median and almost never zero: here a
+    median of 0.0208 and no zero, and over 100 fields 0.0202, 5 to 95 per cent
+    from 0.0128 to 0.0295, about the scatter itself.
     """
     floors = {}
 
@@ -875,6 +960,8 @@ def test_the_record_holds_every_star_and_the_bootstrap_interval(noisy_field) -> 
 
     assert floor["bootstrap"]["replicates"] == 20
     assert floor["bootstrap"]["seed"] == 7
+    assert floor["bootstrap"]["correlation"] is None
+    assert "conditional on the stars" in floor["bootstrap"]["conditional"]
     assert floor["interval"] == again.psf.record["floor"]["interval"]
     assert 0.0 <= floor["interval"][0] <= floor["interval"][1] < 1.0
     assert floor["before_clip"] >= 0.0 and floor["after_clip"] == floor["value"]
@@ -882,7 +969,17 @@ def test_the_record_holds_every_star_and_the_bootstrap_interval(noisy_field) -> 
     assert sum(star["weight_share"] for star in kept) == pytest.approx(1.0)
 
     for star in kept:
-        for key in ("phase", "flux", "sky", "noise", "leverage", "z_rms", "z_max"):
+        for key in (
+            "phase",
+            "flux",
+            "flux_after_clipping",
+            "flagged_pixels",
+            "sky",
+            "noise",
+            "leverage",
+            "z_rms",
+            "z_max",
+        ):
             assert key in star
 
     assert len(record["regression"]["vif"]) == 121
@@ -896,6 +993,72 @@ def test_the_record_holds_every_star_and_the_bootstrap_interval(noisy_field) -> 
 
     with pytest.raises(ValueError, match="seed is required"):
         StarsBuildSettings(**{**_fields(DEFAULT), "floor_bootstrap": 5})
+
+
+def test_the_bootstrap_draws_the_declared_correlation(noisy_field) -> None:
+    """The noise of the bootstrap of the floor with a declared correlation.
+
+    The correlation of white noise convolved by ``c`` outer ``c``, ``c =
+    (0.293, 1, 0.293)``, normalised to unit variance: 0.50 and 0.073 at one
+    and two pixels along an axis, sum 4.61, a positive spectrum. The noise is
+    white noise convolved by the filter whose spectrum is the square root of
+    the spectrum of the correlation, cut to windows of 25 px. Independent
+    answer: the declared correlation. Tolerance: 0.02 on the variance and on
+    the correlation at five lags over 400 windows, six times the standard
+    error of the estimates, about 3e-3. A build that declares the correlation
+    records it in its bootstrap, and the interval differs from the white one.
+    """
+    row = np.array([0.293, 1.0, 0.293])
+    smoothing = np.outer(row, row)
+    smoothing /= math.sqrt((smoothing**2).sum())
+    correlation = ndimage.correlate(np.pad(smoothing, 1), smoothing, mode="constant")
+    correlation /= correlation[2, 2]
+    side = 2 * HALF + 1
+    colour, information = builder._noise_filter(correlation, side)
+    noise = builder._bootstrap_noise(
+        np.random.default_rng(41), 400, np.ones(side * side, dtype=bool), side, colour
+    ).reshape(400, side, side)
+
+    def lagged(dy, dx):
+        first = noise[:, : side - dy, : side - dx]
+        second = noise[:, dy:, dx:]
+
+        return float(np.mean(first * second))
+
+    assert information["negative_spectrum_share"] < 1.0e-12
+    assert information["grid"] >= side + 2
+    assert lagged(0, 0) == pytest.approx(1.0, abs=0.02)
+
+    for dy, dx in ((0, 1), (1, 0), (0, 2), (1, 1), (2, 2)):
+        assert lagged(dy, dx) == pytest.approx(correlation[2 + dy, 2 + dx], abs=0.02)
+
+    white = _build(noisy_field, floor_bootstrap=20, seed=7)
+    correlated = _build(
+        noisy_field, floor_bootstrap=20, seed=7, noise_correlation=correlation
+    )
+    section = correlated.psf.record["floor"]["bootstrap"]
+
+    assert section["correlation"]["grid"] >= side + 2
+    assert "with the declared correlation" in section["noise"]
+    assert section["replicates"] == 20 and section["failed"] == 0
+    assert section["interval"] != white.psf.record["floor"]["bootstrap"]["interval"]
+
+
+def test_the_score_of_the_floor_is_centred_for_gaussian_residuals() -> None:
+    """The offset ``beta(c) = E[min(Z**2, c**2)]`` of the bounded score.
+
+    Independent answer: the integral of ``min(z**2, c**2)`` against the
+    standard normal density, by quadrature. Tolerance: 1e-10, the precision of
+    the quadrature. At ``c = 5``, ``beta`` is 1 - 1.1e-6, so the bound leaves
+    the score of Gaussian residuals unbiased to that level.
+    """
+    for c in (3.0, 5.0):
+        inner, _ = integrate.quad(lambda z: z * z * stats.norm.pdf(z), -c, c)
+        expected = inner + 2.0 * c * c * stats.norm.sf(c)
+
+        assert builder._score_offset(c) == pytest.approx(expected, abs=1.0e-10)
+
+    assert 1.0 - builder._score_offset(5.0) == pytest.approx(1.108e-6, rel=1.0e-3)
 
 
 def test_the_profile_of_the_stars_and_the_correlation_of_the_noise(
@@ -1013,7 +1176,7 @@ def test_the_azimuthal_modes_see_an_elongated_psf(psf_reference) -> None:
         ({"max_leverage": 1.5}, ValueError, r"\(0, 1\]"),
         ({"max_vif": 0.5}, ValueError, "at least 1"),
         ({"max_clipped_share": 1.0}, ValueError, r"\[0, 1\)"),
-        ({"clip_iterations": -1}, ValueError, "at least 0"),
+        ({"clip_sigma": 0.0}, ValueError, "positive finite"),
         ({"floor_bootstrap": 10}, ValueError, "seed is required"),
         ({"sky_inner_radius": 10.0}, ValueError, "half-side of the support"),
         ({"noise_correlation": np.ones((2, 2))}, ValueError, "odd side"),
@@ -1052,8 +1215,12 @@ def test_the_settings_and_the_rules_are_records() -> None:
     assert settings.builder_settings().support_half_size == DEFAULT_SUPPORT // 2
     assert json.loads(json.dumps(words)) == words
     assert words["core_radius"] == 8.0
+    assert words["clip_passes"] == builder.CLIP_PASSES == 6
     assert words["selection"]["coverage_box"] == 5
-    assert "Var(r_ik) = sum_j ((I - H)_ij)^2 V_jk" in words["floor"]
+    assert "sum (B / Var) [min(z^2, c^2) - beta(c)] = 0" in words["floor"]
+    assert "Var(r_ik) = A + theta B = sum_j ((I - H)_ij)^2 V_jk" in words["floor"]
+    assert "conditional on the stars" in words["bootstrap"]
+    assert "clip_iterations" not in settings.as_record()
 
 
 # --- The default support --------------------------------------------------------------
