@@ -1005,6 +1005,22 @@ def test_the_check_of_the_noise_stops_on_smooth_light_and_strong_smoothing() -> 
     with pytest.raises(ValueError, match="holds no noise.*no scatter about"):
         cutout_module._check_noise(np.full(shape, 10.0), region, 3.8e-15, 150.0)
 
+    # The floor is the rounding of the values, relative to them: a scale of
+    # ten times it is noise and one of half of it is none, and a far sky in
+    # units of 1e-30 keeps its ratio.
+    floor = np.finfo(float).eps * white.size * float(np.max(np.abs(white)))
+
+    assert cutout_module._check_noise(white, region, 10.0 * floor, 150.0)["ratio"] > 1
+
+    with pytest.raises(ValueError, match="holds no noise.*no scatter about"):
+        cutout_module._check_noise(white, region, 0.5 * floor, 150.0)
+
+    tiny = cutout_module._check_noise(
+        1e-30 * white, region, 1e-30 * float(np.std(white)), 150.0
+    )
+
+    assert tiny["ratio"] == pytest.approx(check["ratio"], rel=1e-9)
+
     # A far sky of isolated pixels has no neighbours to compare.
     checkerboard = np.indices(shape).sum(axis=0) % 2 == 0
 
