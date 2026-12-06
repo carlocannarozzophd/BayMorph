@@ -12,7 +12,8 @@ stage never guesses what the file holds. :func:`psf_from_file` is the route:
 2. its pixel scale must be the scale of the image divided by its
    oversampling;
 3. its pixel response must agree with the resampling of the image, which
-   :func:`image_resampling` reads from the opening;
+   :func:`image_resampling` reads from the opening when its header records a
+   resampling kernel, and which the caller declares otherwise;
 4. it is flipped and turned into the frame of the image, exactly, and its
    declared centre moved to the nearest sample;
 5. it is converted to every phase by an exact shift. A file sampled two or
@@ -28,13 +29,13 @@ stage never guesses what the file holds. :func:`psf_from_file` is the route:
    interpolated after the conversion;
 7. the conversion is gated by the spectrum of the file: beyond 0.9 of its
    Nyquist frequency for a file sampled two or more times per pixel, on the
-   Nyquist frequency of the image for a file sampled once, with a warning
-   when the amplitude there lies below the range on which the error bound
-   was calibrated;
+   Nyquist frequency of the image for a file sampled once;
 8. negative values the conversion leaves are refused when they exceed its
    error bound, and set to zero otherwise;
 9. the light of the file beyond the support and beyond its own footprint is
-   recorded, and a file smaller than the support needs wings;
+   recorded, and a file smaller than the support needs wings; with the wings
+   of the file, the stage warns when that light exceeds half a per cent of
+   the flux;
 10. optionally, the wings are rescaled to the azimuthal profile of the stars
     of the image, and replaced by it beyond the footprint of the file
     (:func:`wings_from_stars`).
@@ -132,10 +133,12 @@ rotation of 90 degrees takes a feature at the offset ``(+1, 0)`` of the file
 to ``(0, +1)``, with ``x`` along the columns and ``y`` along the rows."""
 
 RESAMPLINGS = ("native", "drizzled", "interpolated")
-"""Resamplings of an image: ``native``, the detector pixels;
-``drizzled``, resampled by drizzling; ``interpolated``, resampled by an
-interpolation kernel, as the coadds of SWarp and of most ground-based
-surveys."""
+"""Resamplings of an image that :func:`psf_from_file` accepts: ``native``,
+the detector pixels; ``drizzled``, resampled by drizzling; ``interpolated``,
+resampled by an interpolation kernel, as the coadds of SWarp and of most
+ground-based surveys. :func:`image_resampling` reads ``"unknown"`` from a
+header that records no resampling kernel, which does not tell which of them
+applies; the route refuses it until the caller declares one."""
 
 DRIZZLE_KERNEL_CONVENTION = "hst"
 """Name of the header convention whose resampling kernel is a drizzle kernel:
@@ -228,45 +231,49 @@ a file sampled once per pixel is evaluated."""
 
 NYQUIST_BOUND_FACTOR = 2.5
 """Factor that turns the amplitude ``Q`` of a file sampled once per pixel on
-the Nyquist boundary into the bound ``B = 2.5 Q`` of the error of its
-conversion, as a share of the peak. An empirical bound, calibrated on 36
-synthetic cases (Moffat, Gaussian, Kolmogorov, double Gaussian, elliptical,
-spiked and asymmetric shapes, file peaks off the sample grid): after the
-clipping of the negative values the conversion erred by at most 1.67 Q. The
-calibration reaches down to :data:`NYQUIST_CALIBRATED_MINIMUM`: below it the
-bound is outside its calibration, and the blend of the core into the
-cubic-spline wings may set an error that it does not include."""
+the Nyquist boundary into the term ``2.5 Q`` of the bound ``B`` of the error
+of its conversion, as a share of the peak; ``B`` adds to it
+:data:`NYQUIST_SPLINE_FLOOR`. An empirical term, calibrated on 36 synthetic
+cases (Moffat, Gaussian, Kolmogorov, double Gaussian, elliptical, spiked and
+asymmetric shapes, file peaks off the sample grid) whose ``Q`` was at least
+:data:`NYQUIST_CALIBRATED_MINIMUM`: after the clipping of the negative values
+the conversion erred by at most 1.67 Q."""
 
 NYQUIST_CALIBRATED_MINIMUM = 1.55e-5
 """The smallest amplitude ``Q`` on the Nyquist boundary, as a share of the sum
-of the file, of the 36 synthetic cases on which the bound ``B = 2.5 Q`` was
-calibrated. Below it the bound is outside its calibration. The band-limited
-and the cubic-spline shifts each conserve the flux of a phase, but their blend
-does not, by an amount that does not fall with ``Q``: on smooth profiles whose
-``Q`` lies below this minimum (circular Gaussians of 3.5 to 12 px, an
-elliptical Gaussian of 5.5 px and axis ratio 0.8, Moffat profiles of index 3
-to 10 and 5 to 6 px, Kolmogorov profiles of 5 and 6 px and Gaussian cores
-with halos) the conversion erred by up to 3.25e-5 of the peak, which ``B``
-does not include. The stage then warns, and the record keeps it as
-a limitation."""
+of the file, of the 36 synthetic cases on which the term ``2.5 Q`` of the
+bound ``B`` was calibrated: the end of that calibration, which the record of
+the gate keeps. It is not where the error of the blend of the core into the
+cubic-spline wings begins: that error does not fall with ``Q``, and
+:data:`NYQUIST_SPLINE_FLOOR` bounds it at every ``Q``."""
 
-_NYQUIST_SPLINE_FLOOR = 3.3e-5
-"""The largest error, as a share of the peak, that the blend of the core into
-the cubic-spline wings gave the conversion of files sampled once per pixel on
-smooth profiles whose ``Q`` lies below :data:`NYQUIST_CALIBRATED_MINIMUM`:
-3.25e-5, for a Gaussian of 5.4 px with its peak a quarter of a sample off
-both axes, rounded up. The bound ``B`` does not include it; the warning below
-:data:`NYQUIST_CALIBRATED_MINIMUM` names it."""
+NYQUIST_SPLINE_FLOOR = 6.0e-5
+"""Term of the bound ``B`` of the conversion of a file sampled once per pixel
+that does not fall with ``Q``, as a share of the peak. The band-limited and
+the cubic-spline shifts each conserve the flux of a phase, but their blend
+does not: it changes the flux by the error of the spline summed over the
+wings, and the normalisation of the phase carries that change to the peak.
+Over circular Gaussians of 3 to 12 px the change reaches 3.30e-5 of the peak
+and the error of the spline inside the blend 2.1e-5; their sum, rounded up,
+bounds every mixture of such profiles, such as Moffat profiles of any index,
+Kolmogorov profiles and Gaussian cores with halos, because the conversion is
+linear in the file. On the smooth profiles whose ``Q`` lies below
+:data:`NYQUIST_CALIBRATED_MINIMUM` on which the conversion was measured
+(circular Gaussians of 3.5 to 12 px, an elliptical Gaussian of 5.5 px and
+axis ratio 0.8, Moffat profiles of index 3 to 10 and 5 to 6 px, Kolmogorov
+profiles of 5 and 6 px and Gaussian cores with halos), it erred by at most
+3.25e-5 of the peak, for a Gaussian of 5.4 px with its peak a quarter of a
+sample off both axes."""
 
 _NYQUIST_CALIBRATION = (
     "the bound is empirical: the conversion erred by at most 1.67 Q on 36 "
-    "synthetic cases whose Q was at least 1.55e-5 of the flux, and by up to "
+    "synthetic cases whose Q was at least 1.55e-5 of the flux, and by at most "
     "3.25e-5 of the peak on smooth profiles whose Q lies below that (circular "
     "Gaussians of 3.5 to 12 px, an elliptical Gaussian of 5.5 px and axis ratio "
     "0.8, Moffat profiles of index 3 to 10 and 5 to 6 px, Kolmogorov profiles of "
-    "5 and 6 px and Gaussian cores with halos), where the "
-    "blend of the core into the cubic-spline wings sets an error that does not "
-    "fall with Q and that the bound does not include"
+    "5 and 6 px and Gaussian cores with halos), where the blend of the core into "
+    "the cubic-spline wings sets an error that does not fall with Q and that "
+    "nyquist_spline_floor bounds"
 )
 """The calibration of the bound of a file sampled once per pixel, in words,
 as the record of its gate and the rules hold it."""
@@ -301,7 +308,9 @@ flux: the rounding of a model normalised to its own footprint."""
 MISSING_LIGHT_LIMIT = 0.005
 """Largest share of the flux that a file smaller than the support may miss
 with ``wings: "file"``: half a per cent, the tolerance of the wing fraction
-in the checks of a PSF against the stars."""
+in the checks of a PSF against the stars. With ``wings: "file"`` the stage
+also warns when the light missing from the file plus the file's flux outside
+the support exceeds it, and the record keeps it as a limitation."""
 
 RATIO_INNER_RADIUS = WING_START + WING_BLEND
 """Radius, in pixels, from which the rings of the stars enter the ratio of
@@ -603,9 +612,13 @@ def image_resampling(opened: OpenedObservation) -> tuple[str, str | None]:
         under the convention of :data:`DRIZZLE_KERNEL_CONVENTION`, the drizzle
         kernel ``D001KERN``; ``("interpolated", kernel)`` when another
         convention gives it, such as the interpolation kernel ``RESAMPT1`` of
-        SWarp; ``("native", None)`` otherwise. A coadd resampled by
-        interpolation whose header records no kernel, as those of the Legacy
-        Surveys, DES or HSC, is declared ``"interpolated"`` by the caller.
+        SWarp; ``("unknown", None)`` when no convention of the reading gives
+        one, as for a level-3 mosaic of the James Webb Space Telescope or the
+        coadds of the Legacy Surveys, DES or HSC. Such a header does not tell
+        whether the image was resampled: :func:`psf_from_file` refuses
+        ``"unknown"`` until the caller declares ``"native"``, ``"drizzled"``
+        or ``"interpolated"``, the last for a coadd resampled by
+        interpolation whose header records no kernel.
 
     Raises
     ------
@@ -621,7 +634,7 @@ def image_resampling(opened: OpenedObservation) -> tuple[str, str | None]:
     kernel = opened.reading.value("resampling_kernel")
 
     if kernel is None:
-        return "native", None
+        return "unknown", None
 
     if opened.reading["resampling_kernel"].convention == DRIZZLE_KERNEL_CONVENTION:
         return "drizzled", str(kernel)
@@ -707,6 +720,7 @@ def rule() -> dict[str, Any]:
         "nyquist_samples": NYQUIST_SAMPLES,
         "nyquist_bound_factor": NYQUIST_BOUND_FACTOR,
         "nyquist_calibrated_minimum": NYQUIST_CALIBRATED_MINIMUM,
+        "nyquist_spline_floor": NYQUIST_SPLINE_FLOOR,
         "nyquist_limit": NYQUIST_LIMIT,
         "nyquist_centre_limit": NYQUIST_CENTRE_LIMIT,
         "negative_floor": NEGATIVE_FLOOR,
@@ -750,26 +764,30 @@ def rule() -> dict[str, Any]:
         "nyquist_gate": (
             "Q = the largest |DTFT| of the file over the Nyquist boundary, "
             "|nu_x| = 1/2 or |nu_y| = 1/2, at nyquist_samples frequencies, "
-            "divided by its sum; B = nyquist_bound_factor Q; above nyquist_limit, "
-            "or with the centre of the PSF more than nyquist_centre_limit from a "
-            "sample of the file on either axis, the stage stops unless "
-            "accept_conversion_limit is declared; with Q below "
-            "nyquist_calibrated_minimum, a warning and a limitation say that B is "
-            "outside its calibration"
+            "divided by its sum; B = nyquist_bound_factor Q + "
+            "nyquist_spline_floor; above nyquist_limit, or with the centre of the "
+            "PSF more than nyquist_centre_limit from a sample of the file on "
+            "either axis, the stage stops unless accept_conversion_limit is "
+            "declared"
         ),
         "nyquist_calibration": _NYQUIST_CALIBRATION,
         "negatives": (
             "refused below -max(negative_floor, bound) times the peak of the "
-            "phase, bound = B or e_F; otherwise set to zero and each phase "
-            "normalised to unit sum; a clipped share of the flux above "
-            "clipped_limit needs accept_conversion_limit"
+            "phase, bound = B at one sample per pixel, so that the threshold is "
+            "then at least nyquist_spline_floor, and e_F at two or more; "
+            "otherwise set to zero and each phase normalised to unit sum; a "
+            "clipped share of the flux above clipped_limit needs "
+            "accept_conversion_limit"
         ),
         "support": (
             "r_in = the distance from the declared centre to the nearest edge of "
             "the footprint of the file, in image pixels; a file with r_in below "
             "the half-side of the support needs wings: stars, or wings: file with "
             "a missing light of at most missing_light_limit, measured for a total "
-            "file and declared for a unit file"
+            "file and declared for a unit file; with wings: file, a warning and a "
+            "limitation when the missing light, zero for a unit file without a "
+            "declared one, plus the file's flux outside the support exceeds "
+            "missing_light_limit"
         ),
         **wings_rule(),
     }
@@ -810,9 +828,11 @@ def psf_from_file(
     image_pixel_scale : float
         The pixel scale of the image, arcsec per pixel.
     resampling : {"native", "drizzled", "interpolated"}
-        The resampling of the image, as :func:`image_resampling` reads it, or
-        declared for a coadd resampled by interpolation without a kernel in
-        its header.
+        The resampling of the image, as :func:`image_resampling` reads it
+        from a header that records a resampling kernel, or as the caller
+        declares it. ``"unknown"``, the reading of a header that records
+        none, is refused: such a header does not tell whether the image was
+        resampled.
     resampling_kernel : str, optional
         The kernel of the resampling. A drizzle kernel is checked against the
         declared pixel response; an interpolation kernel is recorded. Refused
@@ -835,7 +855,8 @@ def psf_from_file(
         the centre, the re-centring, the conversion and its gate, the
         self-check, the negative values, the support and the missing light,
         the wings, the distance to the target, and, as limitations, every
-        declaration that was needed and a bound outside its calibration.
+        declaration that was needed and the light beyond the support above
+        :data:`MISSING_LIGHT_LIMIT`.
 
     Raises
     ------
@@ -968,34 +989,6 @@ def psf_from_file(
                 limit=NYQUIST_LIMIT,
             )
 
-        if gate["amplitude"] < NYQUIST_CALIBRATED_MINIMUM:
-            floor = (
-                "the blend of the core into the cubic-spline wings may set an "
-                "error of up to about "
-                f"{_NYQUIST_SPLINE_FLOOR:.1e} of the peak, which the bound does not "
-                "include"
-            )
-            limitations.append(
-                {
-                    "declaration": None,
-                    "reason": (
-                        "error bound of a file sampled once per pixel outside its "
-                        "calibration"
-                    ),
-                    "amplitude": gate["amplitude"],
-                    "bound": bound,
-                    "calibrated_minimum": NYQUIST_CALIBRATED_MINIMUM,
-                    "note": floor,
-                }
-            )
-            warnings.append(
-                "The file, sampled once per pixel, has an amplitude Q = "
-                f"{gate['amplitude']:.2e} of its sum on the Nyquist boundary, below "
-                f"{NYQUIST_CALIBRATED_MINIMUM:g}, the smallest of the cases on which "
-                f"its error bound was calibrated: the bound B = {bound:.2e} of the "
-                f"peak is outside its calibration, and {floor}."
-            )
-
         folded = [_folded(value) for value in delta]
         gate["centre_from_sample"] = folded
 
@@ -1069,6 +1062,9 @@ def psf_from_file(
     record["missing_light"] = _missing_light(
         declarations, oriented, footprint, half, record, warnings, limitations
     )
+
+    if declarations.wings == "file":
+        _light_beyond_support(record, warnings, limitations)
 
     # 10. The wings.
     if declarations.wings == "stars":
@@ -1169,6 +1165,15 @@ def _arguments(
         location = root / location
 
     scale = _positive("image_pixel_scale", image_pixel_scale)
+
+    if isinstance(resampling, str) and resampling == "unknown":
+        raise ValueError(
+            "resampling is 'unknown': the header of the image does not tell "
+            "whether the image was resampled. Declare resampling 'native', "
+            "'drizzled' or 'interpolated'; the stage assumes none, since a model "
+            "without the drop of a resampling would otherwise be accepted on a "
+            "drizzled image."
+        )
 
     if not isinstance(resampling, str) or resampling not in RESAMPLINGS:
         raise ValueError(
@@ -1864,8 +1869,10 @@ def _nyquist_gate(values: FloatArray) -> dict[str, Any]:
     ``Q`` is the largest modulus of the transform of the file on the
     boundary ``|nu_x| = 1/2`` or ``|nu_y| = 1/2``, over its sum, from the
     alternating sums along one axis at :data:`NYQUIST_SAMPLES` frequencies of
-    the other. The record carries the calibration of the bound in words and
-    the smallest amplitude of that calibration.
+    the other. The record carries the bound
+    ``B = NYQUIST_BOUND_FACTOR Q + NYQUIST_SPLINE_FLOOR`` and its two terms,
+    the calibration of the bound in words and the smallest amplitude of the
+    calibration of its term in ``Q``.
     """
     rows, columns = values.shape
     nu = np.arange(NYQUIST_SAMPLES) / NYQUIST_SAMPLES - 0.5
@@ -1876,17 +1883,23 @@ def _nyquist_gate(values: FloatArray) -> dict[str, Any]:
     edge_x = np.abs(along_y @ (values @ alternate_x))
     edge_y = np.abs(along_x @ (alternate_y @ values))
     amplitude = float(max(edge_x.max(), edge_y.max()) / values.sum())
+    spectrum = NYQUIST_BOUND_FACTOR * amplitude
 
     return {
         "kind": "Nyquist amplitude",
         "amplitude": amplitude,
-        "bound": NYQUIST_BOUND_FACTOR * amplitude,
+        "bound": spectrum + NYQUIST_SPLINE_FLOOR,
+        "bound_spectrum": spectrum,
+        "bound_floor": NYQUIST_SPLINE_FLOOR,
         "limit": NYQUIST_LIMIT,
         "frequencies": NYQUIST_SAMPLES,
         "centre_limit": NYQUIST_CENTRE_LIMIT,
         "calibrated_minimum": NYQUIST_CALIBRATED_MINIMUM,
         "calibration": _NYQUIST_CALIBRATION,
-        "unit": "share of the sum of the file; bound as a share of the peak",
+        "unit": (
+            "share of the sum of the file; the bound and its terms as shares of "
+            "the peak"
+        ),
     }
 
 
@@ -2083,6 +2096,46 @@ def _missing_light(
     )
 
     return section
+
+
+def _light_beyond_support(
+    record: dict[str, Any],
+    warnings: list[str],
+    limitations: list[dict[str, Any]],
+) -> None:
+    """Warn when the light beyond the support of a kernel with the wings of
+    the file exceeds :data:`MISSING_LIGHT_LIMIT`.
+
+    That light is the missing light of the file, zero for a file normalised
+    to its footprint without a declared one, plus the file's flux outside
+    the support; the record keeps it as a limitation that needs no
+    declaration.
+    """
+    missing = record["missing_light"]["value"]
+    missing = 0.0 if missing is None else float(missing)
+    outside = float(record["support"]["file_flux_outside_support"])
+    beyond = missing + outside
+
+    if beyond <= MISSING_LIGHT_LIMIT:
+        return
+
+    limitations.append(
+        {
+            "declaration": None,
+            "reason": "light beyond the support",
+            "missing_light": missing,
+            "file_flux_outside_support": outside,
+            "light_beyond_support": beyond,
+            "limit": MISSING_LIGHT_LIMIT,
+        }
+    )
+    warnings.append(
+        f"The light beyond the support of {record['support']['side']} px, "
+        f"{missing:.2e} of the flux missing from the file plus {outside:.2e} of "
+        f"its sum outside the support, is {beyond:.2e}, more than "
+        f"{MISSING_LIGHT_LIMIT:g}; the normalisation of each phase to unit sum "
+        "over the support spreads it over the kernel."
+    )
 
 
 # --- Step 10: the wings from the stars ---------------------------------------------
@@ -2427,6 +2480,7 @@ __all__ = [
     "NYQUIST_CENTRE_LIMIT",
     "NYQUIST_LIMIT",
     "NYQUIST_SAMPLES",
+    "NYQUIST_SPLINE_FLOOR",
     "PIXEL_RESPONSES",
     "PSFFile",
     "RATIO_INNER_RADIUS",

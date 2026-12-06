@@ -8,14 +8,17 @@ cube with the exact effective PSF at every sub-pixel phase. They check:
 - optical and effective files sampled two to eleven times per pixel, of
   point samples and of integrals, against the exact cube, and the band-limit
   guard, which refuses the files whose conversion would miss it;
-- files sampled once per pixel: the error within the bound of their
-  amplitude on the Nyquist boundary, the stops and declarations beyond the
-  calibration of that bound, the warning below its smallest calibrated
-  amplitude, and the stops on the negative values of the conversion;
+- files sampled once per pixel: the error within the bound set by their
+  amplitude on the Nyquist boundary and by the blend of the core into the
+  cubic-spline wings, without a warning below the smallest amplitude of its
+  calibration, the stops and declarations beyond the calibration of that
+  bound, and the stops on the negative values of the conversion;
 - the re-centring on the window centroid, an asymmetric PSF, the
-  orientation, and the refusals of files and declarations;
+  orientation, the refusals of files and declarations, and the warning on
+  the light beyond the support;
 - the wings from the profile of the stars, the identity, and the reading of
-  the resampling of an image from its opening.
+  the resampling of an image from its opening, whose reading ``"unknown"``
+  the route refuses until the caller declares the resampling.
 
 The files sample the same periodic PSF as the exact cubes, whose period is
 256 pixels for the supports used here: a shorter period folds a different
@@ -44,10 +47,12 @@ from baymorph.preparation.opening import open_image
 from baymorph.preparation.psf.from_file import (
     CLIPPED_LIMIT,
     GUARD_LIMIT,
+    MISSING_LIGHT_LIMIT,
     NYQUIST_BOUND_FACTOR,
     NYQUIST_CALIBRATED_MINIMUM,
     NYQUIST_CENTRE_LIMIT,
     NYQUIST_LIMIT,
+    NYQUIST_SPLINE_FLOOR,
     RECENTRING_LIMIT,
     RECENTRING_TOLERANCE,
     PSFFile,
@@ -553,15 +558,15 @@ def test_native_files_stay_within_the_bound_of_their_spectrum(
     double Gaussian 0.9 x 2.3 px + 0.1 x 5.5 px, each with its peak on a
     sample, at (0.25, 0.25) and at (-0.20, 0.12) px, and the centre declared
     at the peak. Independent answer: the exact effective cube of each shape.
-    Tolerance: the bound B = 2.5 Q that the record carries, Q the amplitude
-    of the file on the Nyquist boundary over its sum. Every case whose bound
-    exceeds 2e-3 declares the limit, which the record keeps, and every
-    amplitude lies within the calibration of the bound, so that no case warns
-    of a bound outside it. Before the clipping, no value beyond 8 px is
-    negative for the profiles with smooth wings; next to the narrow Gaussian
-    cores the cubic spline rings by about 1e-6 of the peak, which the
-    clipping removes and the record keeps, and which must stay above -1e-5
-    of the peak.
+    Tolerance: the bound B = 2.5 Q + 6e-5 of the peak that the record
+    carries, its two terms recorded, Q the amplitude of the file on the
+    Nyquist boundary over its sum and 6e-5 the term of the blend of the core
+    into the cubic-spline wings, which does not fall with Q. Every case whose
+    bound exceeds 2e-3 declares the limit, which the record keeps. Before the
+    clipping, no value beyond 8 px is negative for the profiles with smooth
+    wings; next to the narrow Gaussian cores the cubic spline rings by about
+    1e-6 of the peak, which the clipping removes and the record keeps, and
+    which must stay above -1e-5 of the peak.
     """
     for name, make in NATIVE_SHAPES:
         transfer = make(psf_reference)
@@ -587,11 +592,12 @@ def test_native_files_stay_within_the_bound_of_their_spectrum(
 
             gate = psf.record["gate"]
             error = _error(psf.cube, exact)
+            spectrum = 2.5 * gate["amplitude"]
 
-            assert gate["bound"] == pytest.approx(
-                NYQUIST_BOUND_FACTOR * gate["amplitude"]
-            )
-            assert error <= gate["bound"], (name, peak, error / gate["amplitude"])
+            assert gate["bound_spectrum"] == pytest.approx(spectrum)
+            assert gate["bound_floor"] == 6e-5
+            assert gate["bound"] == pytest.approx(spectrum + 6e-5)
+            assert error <= spectrum + 6e-5, (name, peak, error / gate["amplitude"])
 
             lowest = psf.record["negatives"]["lowest_beyond_wing_blend"]
             # Beyond 8 px, before the clipping: none for smooth wings; next to the
@@ -602,8 +608,6 @@ def test_native_files_stay_within_the_bound_of_their_spectrum(
             assert lowest >= (0.0 if name in SMOOTH_WINGS else -1e-5), (name, peak)
 
             reasons = [item["reason"] for item in psf.record["limitations"]]
-
-            assert not any("outside its calibration" in text for text in psf.warnings)
 
             if gate["bound"] > NYQUIST_LIMIT:
                 assert "error bound of a file sampled once per pixel" in reasons
@@ -684,55 +688,115 @@ def test_a_native_file_centred_between_samples_stops_unless_declared(
     assert len(accepted.warnings) == 1
 
 
-def test_a_native_file_below_the_calibration_of_its_bound_warns(
+def test_native_files_below_the_calibration_stay_within_the_bound_without_a_warning(
     tmp_path, psf_reference, truths
 ) -> None:
-    """A Gaussian of 4.0 px sampled once per pixel, beyond the calibration.
+    """Gaussians of 4.0 and 3.545 px sampled once per pixel, whose amplitude
+    on the Nyquist boundary lies below the calibration of the term 2.5 Q.
 
-    The file has 65 x 65 samples with the peak on its middle sample, the
-    support is 65 px, and the width of the PSF, 4.06 px, lies outside the
-    domain, declared. Its amplitude on the Nyquist boundary, about 8e-7 of
-    its sum, lies below 1.55e-5, the smallest of the cases on which the bound
-    B = 2.5 Q was calibrated: the stage warns that the bound is outside its
-    calibration, and the record keeps it as a limitation, without a stop.
-    Independent answer: the exact effective cube. Tolerance: 5e-5 of the
-    peak, above the error of up to 3.25e-5 of the peak that the blend of the
-    core into the cubic-spline wings gave smooth profiles below the
-    calibration (largest for a Gaussian of 5.4 px), which the bound does not
-    include.
+    The Gaussian of 4.0 px has its peak on the middle sample of a file of
+    65 x 65 samples, with a support of 65 px, and its width, 4.06 px, lies
+    outside the domain, declared. The Gaussian of 3.545 px has its peak at
+    (0.25, 0.25) px from the middle sample of a file of 41 x 41 samples, with
+    a support of 41 px, and its width, 3.61 px, lies inside the domain. The
+    centre is declared at the peak. Their amplitudes, about 8e-7 and 1.3e-5
+    of their sums, lie below 1.55e-5, the smallest of the cases on which the
+    term 2.5 Q was calibrated, and the bound B = 2.5 Q + 6e-5 holds there:
+    neither file gains a warning or a limitation from its bound, and the only
+    warning is the declared domain of the first. Independent answer: the
+    exact effective cube of each. Tolerance: the bound B = 2.5 Q + 6e-5 of
+    the peak that the record carries; the errors are about 9.3e-6 and 5.5e-6
+    of the peak.
     """
-    transfer = psf_reference.gaussian(4.0)
-    values = _native_file(psf_reference, transfer, (0.0, 0.0), side=65)
-    path = _write(tmp_path, values)
-
-    psf = _run(
-        _declare(path, 1, pixel_response="box", accept_outside_domain=True),
-        tmp_path,
-        support=65,
+    cases = (
+        ("Gaussian 4.0", 4.0, (0.0, 0.0), 65, True),
+        ("Gaussian 3.545", 3.545, (0.25, 0.25), 41, False),
     )
+
+    for name, width, peak, side, outside in cases:
+        transfer = psf_reference.gaussian(width)
+        values = _native_file(psf_reference, transfer, peak, side=side)
+        path = _write(tmp_path, values, f"{name}.fits")
+        middle = side // 2
+        declarations = _declare(
+            path,
+            1,
+            pixel_response="box",
+            centre=(middle + peak[0], middle + peak[1]),
+            accept_outside_domain=outside,
+        )
+
+        psf = _run(declarations, tmp_path, support=side)
+
+        gate = psf.record["gate"]
+        error = _error(psf.cube, truths(name, transfer, support=side))
+        bound = 2.5 * gate["amplitude"] + 6e-5
+
+        assert gate["amplitude"] < NYQUIST_CALIBRATED_MINIMUM == 1.55e-5, name
+        assert gate["calibrated_minimum"] == NYQUIST_CALIBRATED_MINIMUM
+        assert "at least 1.55e-5" in gate["calibration"]
+        assert gate["bound"] == pytest.approx(bound)
+        assert error <= bound, (name, error)
+        assert psf.record["limitations"] == []
+
+        if outside:
+            (warning,) = psf.warnings
+
+            assert psf.record["domain"]["state"] == "outside_declared"
+            assert "outside the domain" in warning
+        else:
+            assert psf.record["domain"]["state"] == "inside"
+            assert psf.warnings == ()
+
+
+def test_the_floor_of_the_native_bound_holds_the_error_of_the_blend(
+    tmp_path, psf_reference, truths
+) -> None:
+    """A Gaussian of 5.4 px sampled once per pixel, its peak a quarter of a
+    sample off the middle sample of the file on both axes.
+
+    The file has 65 x 65 samples, the centre is declared at the peak, the
+    support is 65 px, and the width of the PSF, 5.44 px, lies outside the
+    domain, declared. Its amplitude on the Nyquist boundary, about 5e-12 of
+    its sum, makes the term 2.5 Q about 1e-11 of the peak, while the blend of
+    the core into the cubic-spline wings changes the flux of each phase,
+    which its normalisation carries to the peak. Independent answer: the
+    exact effective cube of the profile at every phase. Tolerance: the bound
+    B = 2.5 Q + 6e-5 of the peak that the record carries, its two terms
+    recorded; the error, about 3.25e-5 of the peak, must also exceed 2.5 Q,
+    so that the floor is what holds it. The threshold of the negative values
+    is then the bound.
+    """
+    transfer = psf_reference.gaussian(5.4)
+    values = _native_file(psf_reference, transfer, (0.25, 0.25), side=65)
+    path = _write(tmp_path, values)
+    declarations = _declare(
+        path,
+        1,
+        pixel_response="box",
+        centre=(32.25, 32.25),
+        accept_outside_domain=True,
+    )
+
+    psf = _run(declarations, tmp_path, support=65)
 
     gate = psf.record["gate"]
-    error = _error(psf.cube, truths("Gaussian 4.0", transfer, support=65))
-    (limitation,) = psf.record["limitations"]
+    error = _error(psf.cube, truths("Gaussian 5.4", transfer, support=65))
+    spectrum = 2.5 * gate["amplitude"]
 
-    assert gate["amplitude"] < NYQUIST_CALIBRATED_MINIMUM == 1.55e-5
-    assert gate["calibrated_minimum"] == NYQUIST_CALIBRATED_MINIMUM
-    assert "at least 1.55e-5" in gate["calibration"]
-    assert limitation["reason"] == (
-        "error bound of a file sampled once per pixel outside its calibration"
-    )
-    assert limitation["declaration"] is None
-    assert limitation["amplitude"] == gate["amplitude"]
-    assert limitation["bound"] == gate["bound"]
-    assert any("outside its calibration" in text for text in psf.warnings)
+    assert gate["bound_spectrum"] == pytest.approx(spectrum)
+    assert gate["bound_floor"] == 6e-5
+    assert gate["bound"] == pytest.approx(spectrum + 6e-5)
+    assert spectrum < error <= spectrum + 6e-5
+    assert psf.record["negatives"]["threshold"] == gate["bound"]
+    assert psf.record["limitations"] == []
     assert psf.record["domain"]["state"] == "outside_declared"
-    assert error < 5e-5
 
 
 def _gaussian_native_file(psf_reference, folder: Path) -> Path:
     """Write a Gaussian of 3.0 px sampled once per pixel, 41 x 41 samples.
 
-    It converts without a declaration: its bound is B = 1.06e-3, its most
+    It converts without a declaration: its bound is B = 1.12e-3, its most
     negative value -1.16e-5 of the peak, and the clipping removes 9.3e-6 of
     the flux of a phase.
     """
@@ -744,11 +808,12 @@ def _gaussian_native_file(psf_reference, folder: Path) -> Path:
 def test_negative_values_deeper_than_the_error_bound_stop(
     tmp_path, psf_reference, monkeypatch
 ) -> None:
-    # With the factor of the bound lowered to 1e-6, the bound falls to 4e-10
-    # of the peak and the threshold to the floor of 1e-6, which the negative
-    # values of the conversion cross.
+    # With the factor of the bound lowered to 1e-6 and its term of the blend
+    # set to zero, the bound falls to 4e-10 of the peak and the threshold to
+    # the floor of 1e-6, which the negative values of the conversion cross.
     path = _gaussian_native_file(psf_reference, tmp_path)
     monkeypatch.setattr(from_file, "NYQUIST_BOUND_FACTOR", 1e-6)
+    monkeypatch.setattr(from_file, "NYQUIST_SPLINE_FLOOR", 0.0)
 
     with pytest.raises(PSFStageError, match="not errors of the conversion") as stop:
         _run(_declare(path, 1, pixel_response="box"), tmp_path)
@@ -1159,6 +1224,83 @@ def test_a_total_file_smaller_than_the_support_missing_light_is_refused(
     assert stop.value.record["missing_light"]["value"] == pytest.approx(0.01)
 
 
+def _moffat_file_beyond_the_support(psf_reference, folder: Path):
+    """Write an effective Moffat file of 2.8 px, three samples per pixel, out
+    to 36 px and normalised to the whole flux; return its samples and path."""
+    effective = psf_reference.with_pixel(psf_reference.moffat(2.8))
+    values = _file(psf_reference, effective, 3, 36.0)
+
+    return values, _write(folder, values, "moffat_2.8.fits")
+
+
+def _light_beyond(values, n: int, support: int) -> tuple[float, float]:
+    """Return the light missing from a file normalised to the whole flux and
+    centred on its middle sample, one minus its sum, and the share of its sum
+    in the samples farther than half a pixel beyond a support along an
+    axis."""
+    offsets = (np.arange(values.shape[0]) - values.shape[0] // 2) / n
+    far = np.abs(offsets) > support // 2 + 0.5
+    outside = far[None, :] | far[:, None]
+
+    return 1.0 - float(values.sum()), float(values[outside].sum() / values.sum())
+
+
+def test_light_beyond_the_support_above_its_limit_warns(
+    tmp_path, psf_reference
+) -> None:
+    """An effective Moffat file of 2.8 px at n = 3 out to 36 px, normalised to
+    the whole flux, on a support of 21 px.
+
+    Independent answers, from the samples of the file: the light it misses,
+    one minus its sum, about 2.4e-4 of the flux, and its flux outside the
+    support, about 9.0e-3 of its sum, which the record carries within 1e-12.
+    Together they exceed 0.005: the stage warns, naming both shares and their
+    sum, and the record keeps a limitation that needs no declaration, without
+    a stop.
+    """
+    values, path = _moffat_file_beyond_the_support(psf_reference, tmp_path)
+    missing, outside = _light_beyond(values, 3, 21)
+
+    psf = _run(_declare(path, 3, pixel_response="box"), tmp_path, support=21)
+
+    (limitation,) = psf.record["limitations"]
+    (warning,) = psf.warnings
+    beyond = missing + outside
+
+    assert beyond > MISSING_LIGHT_LIMIT == 0.005
+    assert limitation["declaration"] is None
+    assert limitation["reason"] == "light beyond the support"
+    assert limitation["missing_light"] == pytest.approx(missing, abs=1e-12)
+    assert limitation["file_flux_outside_support"] == pytest.approx(
+        outside, abs=1e-12
+    )
+    assert limitation["light_beyond_support"] == pytest.approx(beyond, abs=1e-12)
+    assert limitation["limit"] == MISSING_LIGHT_LIMIT
+
+    for share in (missing, outside, beyond):
+        assert f"{share:.2e}" in warning
+
+
+def test_light_beyond_the_support_below_its_limit_does_not_warn(
+    tmp_path, psf_reference
+) -> None:
+    # The same file on a support of 41 px misses about 2.4e-4 of the flux and
+    # holds 1.1e-3 of its sum outside the support, together below 0.005: the
+    # stage neither warns nor records a limitation.
+    values, path = _moffat_file_beyond_the_support(psf_reference, tmp_path)
+    missing, outside = _light_beyond(values, 3, SUPPORT)
+
+    psf = _run(_declare(path, 3, pixel_response="box"), tmp_path)
+
+    assert 0.0 < missing + outside < MISSING_LIGHT_LIMIT
+    assert psf.record["missing_light"]["value"] == pytest.approx(missing, abs=1e-12)
+    assert psf.record["support"]["file_flux_outside_support"] == pytest.approx(
+        outside, abs=1e-12
+    )
+    assert psf.record["limitations"] == []
+    assert psf.warnings == ()
+
+
 # --- The declarations -----------------------------------------------------------------
 
 
@@ -1481,14 +1623,42 @@ def _opened(tmp_path, name, **cards):
 def test_the_resampling_is_read_from_the_opening(tmp_path) -> None:
     drizzled = _opened(tmp_path, "acs.fits", TELESCOP="HST", D001KERN="square")
     swarped = _opened(tmp_path, "coadd.fits", SOFTNAME="SWarp", RESAMPT1="LANCZOS3")
-    native = _opened(tmp_path, "raw.fits", TELESCOP="HST")
+    silent = _opened(tmp_path, "raw.fits", TELESCOP="HST")
 
     assert image_resampling(drizzled) == ("drizzled", "square")
     assert image_resampling(swarped) == ("interpolated", "LANCZOS3")
-    assert image_resampling(native) == ("native", None)
+    # A header without any resampling keyword does not tell whether the image
+    # was resampled.
+    assert image_resampling(silent) == ("unknown", None)
 
     with pytest.raises(TypeError, match="OpenedObservation"):
         image_resampling(tmp_path)
+
+
+def test_an_unknown_resampling_is_refused_until_declared(
+    tmp_path, psf_reference
+) -> None:
+    # The route refuses the reading of a header without a resampling kernel:
+    # a model without the drop of a resampling would otherwise be accepted on
+    # a drizzled image. It takes the resampling that the caller declares.
+    path = _write(tmp_path, _small_gaussian(psf_reference))
+    resampling, kernel = image_resampling(
+        _opened(tmp_path, "raw.fits", TELESCOP="HST")
+    )
+
+    with pytest.raises(ValueError, match="does not tell whether") as refusal:
+        _run(
+            _declare(path, 2),
+            tmp_path,
+            resampling=resampling,
+            resampling_kernel=kernel,
+        )
+
+    assert "'native', 'drizzled' or 'interpolated'" in str(refusal.value)
+
+    declared = _run(_declare(path, 2), tmp_path, resampling="native")
+
+    assert declared.record["resampling"]["image"] == "native"
 
 
 RULE_ENTRIES = (
@@ -1516,6 +1686,7 @@ RULE_ENTRIES = (
     "nyquist_gate",
     "nyquist_limit",
     "nyquist_samples",
+    "nyquist_spline_floor",
     "ratio_inner_radius",
     "ratio_minimum_rings",
     "recentring",
@@ -1556,7 +1727,18 @@ def test_the_rule_is_json_and_names_its_limits() -> None:
     ]
     assert words["guard_limit"] == GUARD_LIMIT == 1e-5
     assert words["nyquist_limit"] == NYQUIST_LIMIT == 2e-3
+    assert words["nyquist_bound_factor"] == NYQUIST_BOUND_FACTOR == 2.5
+    assert words["nyquist_spline_floor"] == NYQUIST_SPLINE_FLOOR == 6e-5
     assert words["nyquist_calibrated_minimum"] == NYQUIST_CALIBRATED_MINIMUM
-    assert "up to 3.25e-5 of the peak" in words["nyquist_calibration"]
+    gate_words = words["nyquist_gate"]
+    assert "B = nyquist_bound_factor Q + nyquist_spline_floor" in gate_words
+    assert "outside its calibration" not in gate_words
+    assert "at least 1.55e-5 of the flux" in words["nyquist_calibration"]
+    assert "by at most 3.25e-5 of the peak" in words["nyquist_calibration"]
+    assert words["nyquist_calibration"].endswith(
+        "does not fall with Q and that nyquist_spline_floor bounds"
+    )
+    assert "then at least nyquist_spline_floor" in words["negatives"]
+    assert "plus the file's flux outside the support exceeds" in words["support"]
     assert words["clipped_limit"] == CLIPPED_LIMIT
     assert words["wing_start"] == 6.0 and words["wing_blend"] == 2.0
