@@ -160,6 +160,9 @@ region about the target, and `sky_field_uncertainty` finds the
 maximum-likelihood estimate from the posterior median and returns its widths
 with the field and without it (see
 [Noise Models](../models/NOISE.md#widths-with-a-large-scale-sky-field)).
+These widths are validated only for one simulated galaxy. In a test on real
+and simulated skies those of the radius were too narrow, and on the real skies
+those of the flux too (see the limits and the validation of that section).
 
 ## The stages of the new preparation
 

@@ -218,6 +218,10 @@ of $V$; without the field it is the width that the likelihood gives alone.
   at its value at the estimate: its dependence on the model, through the
   Poisson variance of the source, enters neither $J$ nor $F$.
 - One observation only.
+- Validated only for one simulated galaxy. In a test on real and simulated
+  skies the widths of the radius were too narrow, and on the real skies those
+  of the flux too (see Validation). They are reported as computed, without a
+  correction factor.
 
 **Validation.** On simulated images with a Gaussian field of exponential
 covariance and one galaxy ($R_e$ = 30 px, $n$ = 5.6, $q$ = 0.85), the field
@@ -226,8 +230,20 @@ measured on the whole image, about 6.7 field lengths across with a reach of
 of 0.90 to 1.05 and a 68 % coverage of 0.63 to 0.70 for the flux, the
 radius, the index and the axis ratio, on 54 and 47 realizations. Measured on
 the cutout of the fit alone, the field gave widths 1.36 to 1.44 times too
-narrow for the flux, the radius and the index. The widths have not yet been
-validated on real skies.
+narrow for the flux, the radius and the index.
+
+A later test, whose criteria were fixed before it ran, checked the widths on
+galaxies injected into two real skies, a drizzled HST ACS image (F814W, 0.03
+arcsec per pixel) and a ground-based DECam coadd (i band, 0.262 arcsec per
+pixel), and into simulated skies with a known field. In both, the field was
+measured on a square of 1024 pixels about the galaxy. On the real skies, for
+galaxies of $R_e$ = 2.8 to 37 px far from other sources, the standardized
+errors of the flux and the radius had standard deviations of 1.33 and 1.35,
+and the flux a 68 % coverage of 0.45 (19 of 42). On the simulated skies only
+the widths of the radius were too narrow, with standard deviations of 1.31 and
+1.29 for fields of 1 and 10 percent of the sky variance. The widths are
+therefore validated only for the simulated galaxy above, and no correction
+factor is applied to them.
 
 ## Other likelihoods
 

@@ -42,6 +42,10 @@ and the project follows Semantic Versioning in spirit.
   beside the posterior standard deviations. An estimate on a bound of its
   prior gets no width, and a fit whose sky correlation was estimated by
   `autocovariance` is refused, because its noise already holds the field.
+  The widths are validated only for one simulated galaxy. In a test on
+  galaxies injected into real HST ACS and DECam skies and into simulated skies
+  with a known field, those of the radius were too narrow, and on the real
+  skies those of the flux too. No correction factor is applied.
 * A configuration whose Gaussian PSF has a FWHM outside 2 to 6 px, the range
   in which its rendering is tested, raises a `UserWarning` when it is made
   or validated for a fit, of one image or joint, and stays valid. Below 2 px
