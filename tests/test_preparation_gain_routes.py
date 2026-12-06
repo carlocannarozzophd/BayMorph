@@ -64,6 +64,7 @@ from baymorph.preparation.gain_routes import (
     SKY_KERNEL_MINIMUM_PIXELS,
     VETO_RULES,
     VOTING_SIGMA,
+    WEIGHT_STRUCTURE_NOTE,
     GainRoute,
     coadd_gain,
     drizzle_gain,
@@ -840,8 +841,8 @@ def test_the_sky_witness_needs_a_large_enough_sky() -> None:
     assert witnesses["bracket"]["lower"] is None
     assert witnesses["bracket"]["upper"] is None
     assert any("sky kernel witness is not computed" in n for n in route.notes)
-    assert any("fewer than the 10000 on which" in n for n in route.notes)
-    assert any("from above (the sky region is too small" in n for n in route.notes)
+    assert any("fewer than the 10000 that the sky kernel" in n for n in route.notes)
+    assert any("from above (the sky kernel witness is not" in n for n in route.notes)
     assert route.voting and route.veto == "two_sided"
     _assert_json(route)
 
@@ -1048,10 +1049,11 @@ def test_a_weight_map_of_exposure_time_is_no_witness() -> None:
 
 
 def test_the_exposure_spread_reads_the_block_median_of_the_weights() -> None:
-    # Every seventh column at half the weight: thin lines of low weight that
-    # change the raw weights but not their median over a block.
+    # Every fourth column at half the weight: thin lines of low weight that
+    # change the raw weights, by more than the limit of their note, but not
+    # their median over a block.
     weight = _tile()["weight"]
-    weight[:, ::7] *= 0.5
+    weight[:, ::4] *= 0.5
     keywords = _keywords(weight=weight)
     route = drizzle_gain(_drizzle_header(), single_pointing=True, **keywords)
     fit, image = keywords["fit_region"], keywords["image"]
@@ -1071,7 +1073,7 @@ def test_the_exposure_spread_reads_the_block_median_of_the_weights() -> None:
         spread(weight[fit]), rel=1e-12
     )
     assert witnesses["exposure_time_spread"] < EXPOSURE_SPREAD_NOTE
-    assert witnesses["weight_structure"] > EXPOSURE_SPREAD_NOTE
+    assert witnesses["weight_structure"] > WEIGHT_STRUCTURE_NOTE
     assert "median-filtered" in witnesses["exposure_time_spread_from"]
     assert not any("one gain cannot represent" in note for note in route.notes)
     assert any(

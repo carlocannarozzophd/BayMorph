@@ -349,18 +349,18 @@ off by 1.5 per cent changes the resampling factor by 2.4 to 2.9 per cent, and
 weights unequal by a factor of two between exposures change it by up to 1.3
 per cent.
 
-It does not cover the range of the pixel area of the ACS/WFC, «The pixel area
-ranges from 0.88 to 1.06 times the central value» (ACS Instrument Handbook,
-section 10.4,
+It does not cover the variation of the pixel area across a distorted camera,
+«The pixel area ranges from 0.88 to 1.06 times the central value» for the
+ACS/WFC (ACS Instrument Handbook, section 10.4,
 https://hst-docs.stsci.edu/acsihb/chapter-10-imaging-reference-material/10-4-geometric-distortion-in-acs).
-With the nominal input scale of 0.05 arcsec instead of the local one, the
-factor moves across the field from about 16 per cent below to 6 per cent
-above its value at the nominal scale (computed with
-:func:`drizzle_resampling_factor` for the Gaussian kernel, a pixfrac of 0.8,
-four exposures and output pixels of 0.03 arcsec, at the scales of the chip
-centres that the same section gives and the extremes of that area range).
-The caller gives the local scale, ``input_pixel_scale`` of
-:func:`drizzle_gain`."""
+For the square kernel the factor follows the local scale, from 8 to 9 per
+cent below to 4 per cent above its nominal value over that range (pixfrac
+0.8 and 1.0, area relative to 0.05 x 0.05 arcsec; computed with
+:func:`drizzle_resampling_factor`), and the caller gives the local scale; for
+the Gaussian kernel the caller gives the nominal scale, and the local spacing
+moves the factor by 1.1 per cent below to 0.6 per cent above, which the 3 per
+cent covers (computed for a pixfrac of 0.8, four exposures and output pixels
+of 0.03 arcsec)."""
 
 EXPOSURE_DEFICIT_REFUSAL = 0.5
 """Without a context map, the drizzle route does not apply when the weight at
@@ -382,8 +382,15 @@ Without a context map the spread is read on the weight map median-filtered
 over blocks of :data:`WEIGHT_BLOCK_PIXELS`, so that the pattern of the weights
 from pixel to pixel and thin lines of low weight, which change the sky scale
 and the gain of their pixels alike, do not count as exposure time. The
-spread of the raw weights is recorded apart, with a note above the same
-limit."""
+spread of the raw weights is recorded apart, with a note above
+:data:`WEIGHT_STRUCTURE_NOTE`."""
+
+WEIGHT_STRUCTURE_NOTE = 0.20
+"""Flux-weighted relative standard deviation of the raw weight map over the fit
+region above which the drizzle route adds a note on the structure of the
+weights: a choice. Four random dithers at a pixfrac of 0.8 alone give a
+coefficient of variation of 10 to 12 per cent (computed with drizzlepac's
+``tdriz``)."""
 
 WEIGHT_BLOCK_PIXELS = 21
 """Side, in pixels, of the block about the target in which the median of the
@@ -441,11 +448,12 @@ BRACKET_WIDTH_NOTE = 0.10
 SKY_KERNEL_MINIMUM_PIXELS = 10_000
 """Fewest pixels of the sky region on which the drizzle route computes its sky
 kernel witness, the upper side of its bracket: a choice. The bracket judges
-the witness with the sigma of the route alone, so the scatter of the witness
-must stay well below it: on skies of noise resampled by a 3 x 3 filter the
-witness scatters by 9.5, 4.7 and 2.4 per cent at 2 500, 10 000 and 40 000
-pixels (computed on 60 simulated skies of each size), against a sigma of the
-route of about 3.8 per cent."""
+the witness with the sigma of the route alone, so that a correct gain fails
+the upper side in under about 1 per cent of skies: on skies of noise
+resampled by a 3 x 3 filter the witness scatters by 9.5, 4.7 and 2.4 per
+cent at 2 500, 10 000 and 40 000 pixels (computed on 60 simulated skies of
+each size), and 3 sigma of the route, about 11.5 per cent, is 2.4 times the
+scatter at 10 000 pixels."""
 
 WEIGHT_MODE_BIN = 0.01
 """Width of the bins of the histogram of the weights, as a fraction of the
@@ -1357,15 +1365,22 @@ def drizzle_gain(
     :func:`read_drizzle_header`; the image is in electrons per second, and
     ``g`` in electrons per unit of the image.
 
-    ``input_pixel_scale`` is the local projected scale of the inputs at the
-    target, the square root of the area of an input pixel there, from the
-    distortion solution or the pixel-area map of the calibrated exposures;
-    ``input_pixel_scale_source`` says where it comes from, and both are
-    recorded. The nominal scale of a camera is not the local one: the pixel
-    area of the ACS/WFC ranges from 0.88 to 1.06 times its central value
-    (ACS Instrument Handbook, section 10.4), which moves the resampling factor
-    by up to about 16 per cent, and :data:`DRIZZLE_SYSTEMATIC` does not cover
-    it.
+    ``input_pixel_scale`` is the input scale behind the geometry of the
+    drizzle at the target; ``input_pixel_scale_source`` says where it comes
+    from, and both are recorded. For the square kernel, whose drop corners
+    the drizzle maps through the distortion solution, it is the local
+    projected scale, the square root of the local pixel area from the
+    distortion solution or the pixel-area map of the calibrated exposures.
+    For the Gaussian kernel, which the drizzle centres through the distortion
+    but sizes from one scale ratio for the whole image (``drutil.f`` of
+    drizzle 2.2 and ``src/cdrizzlebox.c`` of
+    https://github.com/spacetelescope/drizzle), it is the scale behind that
+    ratio, the nominal scale of the camera; across the pixel-area range of
+    the ACS/WFC, 0.88 to 1.06 times its central value (ACS Instrument
+    Handbook, section 10.4), the local spacing then moves the factor by 1.1
+    per cent below to 0.6 per cent above its nominal value (pixfrac 0.8, four
+    exposures, output pixels of 0.03 arcsec; computed), within
+    :data:`DRIZZLE_SYSTEMATIC`.
 
     The exposures that cover the target:
 
@@ -1418,8 +1433,10 @@ def drizzle_gain(
       the unit of the image, and ``T F_w``. When ``F_w / K_res`` lies within
       :data:`INVERSE_VARIANCE_RANGE`, the weight map is an inverse variance
       and ``F_w`` bounds ``K_res`` from below, since such a map leaves out
-      terms of the noise of the sky and the box of the kernel holds at most
-      its whole mass; a note then says that ``g = T x K_res`` assumes equal
+      terms of the noise of the sky, and with weights that hold every term
+      ``F_w`` lies about 1 per cent below ``K_res`` where the weights vary
+      with the dither pattern (computed with drizzlepac's ``tdriz``); a note
+      then says that ``g = T x K_res`` assumes equal
       weights of the exposures at the target, a coefficient of variation
       ``c`` of which makes ``g`` high by the factor ``1 + c**2``. Outside that
       range the weight map is read as a map of exposure time: ``F_w`` is no
@@ -1441,9 +1458,11 @@ def drizzle_gain(
       side of the bracket is missing or lies farther from ``g`` than
       :data:`BRACKET_WIDTH_NOTE`;
     - ``(D###DEXP**2 / D###WTSC)**(1/4)`` against the declared scale ratio,
-      when ``D###WTSC`` is written; drizzled HST products have been seen to
-      write ``D###WTSC = D###DEXP**2 / s**4``, which no public document read
-      states, so it is reported, never used;
+      when ``D###WTSC`` is written: AstroDrizzle writes ``D###WTSC =
+      D###DEXP**2 / s**4``, ``s`` the ratio of the output to the input pixel
+      scale of the drizzle (``buildIVMmask`` in ``imageObject.py`` of
+      drizzlepac), so it holds the drizzle's nominal ratio; it is reported,
+      never used;
     - ``exposure_time_spread``, the flux-weighted relative standard deviation
       of ``T`` over the fit region, with the weights ``max(image, 0)``: ``T``
       per pixel from the context map or, without it, proportional to the
@@ -1453,7 +1472,7 @@ def drizzle_gain(
       raw weight map is recorded as ``weight_structure``: the pattern of the
       drizzle and thin lines of low weight change the sky scale and the gain
       of their pixels alike, which an external weight map is to represent; a
-      note says so above the same limit.
+      note says so above :data:`WEIGHT_STRUCTURE_NOTE`.
 
     Parameters
     ----------
@@ -1474,14 +1493,16 @@ def drizzle_gain(
     image : ndarray
         The drizzled image, finite in both regions.
     input_pixel_scale : float
-        The local projected pixel scale of the inputs at the target, in
-        arcseconds per pixel: the square root of the local pixel area, from
-        the distortion solution or the pixel-area map of the calibrated
-        exposures.
+        The input pixel scale behind the geometry of the drizzle at the
+        target, in arcseconds per pixel: for the square kernel the local
+        projected scale, the square root of the local pixel area from the
+        distortion solution or the pixel-area map of the calibrated
+        exposures; for the Gaussian kernel the nominal scale of the camera,
+        from which the drizzle sizes its kernel.
     input_pixel_scale_source : str
         Where ``input_pixel_scale`` comes from, non-empty: for example
-        ``"pixel-area map of the flt"`` or ``"nominal 0.05 arcsec, not
-        local"``.
+        ``"nominal 0.05 arcsec, the scale of the drizzle's Gaussian kernel"``
+        or ``"pixel-area map of the flt, square kernel"``.
     output_pixel_scale : float
         The pixel scale of the drizzled image, in arcseconds per pixel. When
         the header has a celestial WCS, its scale along each axis must agree
@@ -1537,7 +1558,8 @@ def drizzle_gain(
     scale_source = _source_text(
         input_pixel_scale_source,
         "input_pixel_scale_source",
-        "'pixel-area map of the flt' or 'nominal 0.05 arcsec, not local'",
+        "'nominal 0.05 arcsec, the scale of the drizzle's Gaussian kernel' or "
+        "'pixel-area map of the flt, square kernel'",
     )
     output_scale = _positive_number(output_pixel_scale, "output_pixel_scale")
 
@@ -1793,12 +1815,16 @@ def jwst_resample_gain(
     :func:`drizzle_resampling_factor` or declared.
 
     ``effective_time`` is the slope time of the ramps summed over the
-    exposures that cover the target, not ``EXPTIME``. ``k_res`` must also
-    hold the inter-pixel capacitance of the detector, the factor ``1 / sum
-    k**2``: a coupling ``alpha`` of each pixel to its four nearest neighbours
-    multiplies the variance of a pixel at a fixed number of photons by ``sum
-    k**2``, about ``1 - 8 alpha``, ``k`` the kernel of the coupling, with
-    ``alpha`` taken from the JWST documentation of the detector.
+    exposures that cover the target, not ``EXPTIME``. ``k_res`` is the
+    correlation sum of the whole chain, the inter-pixel capacitance of the
+    detector followed by the resampling: a coupling ``alpha`` of each pixel
+    to its four nearest neighbours multiplies the variance of a native pixel
+    at a fixed number of photons by ``sum k**2``, about ``1 - 8 alpha``, ``k``
+    the kernel of the coupling, with ``alpha`` taken from the JWST
+    documentation of the detector; it leaves the large scales unchanged, so
+    the sum of the chain lies between that of the resampling and that sum
+    divided by ``sum k**2``, the second for output pixels as small as the
+    native ones.
 
     ``sigma`` adds in quadrature :data:`JWST_RESAMPLE_SYSTEMATIC` and
     ``k_res_sigma``. The systematic sits at the voting limit, so any
@@ -2797,7 +2823,7 @@ def _exposure_spread(
             "and the chip edges there."
         )
 
-    if structure is not None and structure > EXPOSURE_SPREAD_NOTE:
+    if structure is not None and structure > WEIGHT_STRUCTURE_NOTE:
         notes.append(
             f"The raw weights vary by {structure:.0%} (flux-weighted standard "
             "deviation) over the fit region: structure of the weight map, such as "
@@ -2894,7 +2920,7 @@ def _witness_bracket(
         lower, no_lower = None, "the weight factor is not computed"
 
     if witnesses["sky_kernel_sum"] is None:
-        upper, no_upper = None, "the sky region is too small for the sky kernel"
+        upper, no_upper = None, "the sky kernel witness is not computed"
     else:
         upper, no_upper = exposure_time * witnesses["sky_kernel_sum"], None
 
@@ -3076,9 +3102,9 @@ def _sky_kernel_witness(
     if pixels < SKY_KERNEL_MINIMUM_PIXELS:
         lacking = (
             f"The sky region holds {pixels} pixels, fewer than the "
-            f"{SKY_KERNEL_MINIMUM_PIXELS} on which the scatter of the sky kernel "
-            "witness stays well below the sigma of the route: the sky kernel "
-            "witness is not computed."
+            f"{SKY_KERNEL_MINIMUM_PIXELS} that the sky kernel witness needs so "
+            "that its own scatter rarely makes a correct gain fail the bracket: "
+            "the sky kernel witness is not computed."
         )
     else:
         _, pairs = masked_sky_correlation(image, sky, max_lag=largest)
@@ -3136,7 +3162,15 @@ def _weight_scale_witness(
 
     worst = max(abs(ratio / scale_ratio - 1.0) for ratio in ratios.values())
 
-    if worst > WCS_SCALE_TOLERANCE:
+    if worst > WCS_SCALE_TOLERANCE and reading.kernel == "square":
+        nominal = float(np.median(list(ratios.values())))
+        notes.append(
+            f"D###WTSC holds the nominal scale ratio of the drizzle, {nominal:.6g}; "
+            "with the local scale that the square kernel takes, a difference from "
+            f"the declared ratio {scale_ratio:.6g}, here up to {worst:.1%}, is "
+            "expected."
+        )
+    elif worst > WCS_SCALE_TOLERANCE:
         notes.append(
             f"(D###DEXP**2 / D###WTSC)**(1/4) differs from the declared scale ratio "
             f"{scale_ratio:.6g} by up to {worst:.1%}: check the declared pixel scales."
@@ -3215,6 +3249,7 @@ __all__ = [
     "WEIGHT_MODE_BIN",
     "WEIGHT_MODE_RANGE",
     "WEIGHT_MODE_SMOOTHING",
+    "WEIGHT_STRUCTURE_NOTE",
     "DrizzleExposure",
     "DrizzleHeader",
     "DrizzleInput",
