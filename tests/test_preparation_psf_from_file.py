@@ -1,0 +1,1333 @@
+"""The PSF of an image from a model of its PSF in a FITS file.
+
+The tests write synthetic PSF files made of exact Fourier samples of known
+transfer functions (the ``psf_reference`` fixture of ``tests/conftest.py``),
+run :func:`~baymorph.preparation.psf.from_file.psf_from_file` and compare the
+cube with the exact effective PSF at every sub-pixel phase. They check:
+
+- optical and effective files sampled two to eleven times per pixel, of
+  point samples and of integrals, against the exact cube, and the band-limit
+  guard, which refuses the files whose conversion would miss it;
+- files sampled once per pixel: the error within the bound of their
+  amplitude on the Nyquist boundary, and the stops and declarations beyond
+  the calibration of that bound;
+- the re-centring on the window centroid, an asymmetric PSF, the
+  orientation, and the refusals of files and declarations;
+- the wings from the profile of the stars, the identity, and the reading of
+  the resampling of an image from its opening.
+
+The files sample the same periodic PSF as the exact cubes, whose period is
+256 pixels for the supports used here: a shorter period folds a different
+share of the far wings into the file, which the normalisation over the
+support turns into errors of up to 3e-5 of the peak. The round-off negative
+values of the references, about 1e-17 of the peak where a profile vanishes,
+are set to zero, as the stage asks of any file.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+from astropy.io import fits
+
+import baymorph.preparation.opening as opening
+from baymorph.pipeline.empirical_psf_builder import window_centroid
+from baymorph.preparation.opening import open_image
+from baymorph.preparation.psf.from_file import (
+    CLIPPED_LIMIT,
+    GUARD_LIMIT,
+    NYQUIST_BOUND_FACTOR,
+    NYQUIST_CENTRE_LIMIT,
+    NYQUIST_LIMIT,
+    RECENTRING_LIMIT,
+    RECENTRING_TOLERANCE,
+    PSFFile,
+    image_resampling,
+    psf_from_file,
+    rule,
+    star_wings,
+)
+from baymorph.preparation.psf.product import (
+    PSF_STAGE,
+    PSFStageError,
+    StarProfile,
+    effective_psf,
+)
+from baymorph.rendering.effective_psf import SUBPIXEL_FACTOR
+
+SUPPORT = 41
+"""Side of the kernels of most tests, in pixels."""
+
+SCALE = 0.1
+"""Pixel scale of the images of these tests, arcsec per pixel."""
+
+FILE_PERIOD = 256
+"""Period, in image pixels, of the Fourier samples of the files with wings:
+the period of the exact effective cubes of the supports used here."""
+
+PHASES = (np.arange(SUBPIXEL_FACTOR) - SUBPIXEL_FACTOR // 2) / SUBPIXEL_FACTOR
+"""The sub-pixel phases of the cube along each axis."""
+
+
+@pytest.fixture(autouse=True)
+def _fresh_headers():
+    """Start and end every test without headers kept for reuse."""
+    opening.forget_kept_headers()
+    yield
+    opening.forget_kept_headers()
+
+
+@pytest.fixture(scope="module")
+def truths(psf_reference):
+    """Return the exact effective cubes, each computed once per module.
+
+    ``truths(key, transfer, support)`` is
+    ``psf_reference.effective_cube(transfer, support=support)``, kept under
+    ``key``.
+    """
+    kept: dict = {}
+
+    def truth(key, transfer, support=SUPPORT):
+        if (key, support) not in kept:
+            kept[(key, support)] = psf_reference.effective_cube(
+                transfer, support=support
+            )
+
+        return kept[(key, support)]
+
+    return truth
+
+
+# --- Helpers ---------------------------------------------------------------------
+
+
+def _fine_pixel(transfer, n):
+    """Return ``transfer`` times the transfer function of a fine pixel."""
+
+    def product(u, v):
+        return transfer(u, v) * np.sinc(u / n) * np.sinc(v / n)
+
+    return product
+
+
+def _mixture(parts):
+    """Return the transfer function of a weighted sum of profiles."""
+
+    def total(u, v):
+        return sum(weight * transfer(u, v) for weight, transfer in parts)
+
+    return total
+
+
+def _file(psf_reference, transfer, n, radius, *, integral=False, period=FILE_PERIOD):
+    """Return the samples of a file, ``n`` per pixel, out to ``radius`` pixels.
+
+    The PSF is centred on the middle sample of an odd side. The samples of
+    ``fourier_samples`` are the function times the area of a sample, so they
+    sum to the flux inside the footprint, the normalisation ``"total"``.
+    """
+    side = 2 * math.ceil(radius * n) + 1
+
+    if integral:
+        transfer = _fine_pixel(transfer, n)
+
+    values = psf_reference.samples(
+        transfer,
+        step=1.0 / n,
+        size=side,
+        shifts=[(0.0, 0.0)],
+        aliases=1 if n <= 2 else 0,
+        period=period * n,
+    )[0]
+
+    return np.clip(values, 0.0, None)
+
+
+def _write(folder: Path, values, name: str = "psf.fits", **cards) -> Path:
+    """Write ``values`` as the primary image of a FITS file."""
+    header = fits.Header()
+
+    for keyword, value in cards.items():
+        header[keyword] = value
+
+    path = folder / name
+    fits.PrimaryHDU(np.asarray(values, dtype=np.float64), header=header).writeto(path)
+
+    return path
+
+
+def _declare(path: Path, n: int, **changes) -> PSFFile:
+    """Return the declarations of an optical file of point samples."""
+    declarations = {
+        "path": path,
+        "hdu": 0,
+        "pixel_response": "none",
+        "sampling": "point",
+        "oversampling": n,
+        "normalisation": "total",
+        "centre": None,
+        "rotation": 0,
+        "flip": False,
+        "provenance": {"model": "synthetic", "maker": "the tests"},
+        "position": (100.0, 100.0),
+        "wings": "file",
+        "pixel_scale": SCALE / max(n, 1),
+        "pixel_scale_source": "synthetic file",
+    }
+    declarations.update(changes)
+
+    return PSFFile(**declarations)
+
+
+def _run(declarations: PSFFile, folder: Path, **changes):
+    """Run the route on ``declarations`` with the defaults of these tests."""
+    arguments = {
+        "project_root": folder,
+        "image_pixel_scale": SCALE,
+        "resampling": "native",
+        "support": SUPPORT,
+    }
+    arguments.update(changes)
+
+    return psf_from_file(declarations, **arguments)
+
+
+def _error(cube, exact) -> float:
+    """Return the largest difference of two cubes, over the exact peak."""
+    return float(np.abs(cube - exact).max() / exact[5, 5].max())
+
+
+def _exact_samples(psf_reference, transfer, support, shifts):
+    """Return the exact effective PSF at given phases, normalised."""
+    period = max(FILE_PERIOD, 2 ** math.ceil(math.log2(2 * support)))
+    samples = psf_reference.samples(
+        psf_reference.with_pixel(transfer),
+        step=1.0,
+        size=support,
+        shifts=shifts,
+        period=period,
+    )
+
+    return samples / samples.sum(axis=(-2, -1), keepdims=True)
+
+
+# --- Files sampled two or more times per pixel -------------------------------------
+
+
+OPTICAL_CASES = (
+    ("Gaussian 2.5", lambda r: r.gaussian(2.5), 6.5, (2, 3, 4, 5, 10), 64),
+    ("Moffat 2.34", lambda r: r.moffat(2.34), 33.0, (3, 4, 5), FILE_PERIOD),
+    ("Kolmogorov 2.5", lambda r: r.kolmogorov(2.5), 42.0, (2, 3), FILE_PERIOD),
+    ("Airy 1.0", lambda r: r.airy(1.0), 60.0, (3,), FILE_PERIOD),
+    ("Airy 1.2", lambda r: r.airy(1.2), 80.0, (4,), FILE_PERIOD),
+)
+"""Optical files: name, transfer function, radius of the file in pixels, the
+oversamplings, and the period of the samples in pixels. Each file reaches
+where its PSF is below about 1e-6 of the peak, so its cut stays below the
+band-limit guard; a Gaussian has no wings, so a short period serves."""
+
+
+def test_optical_files_convert_to_the_exact_cube(
+    tmp_path, psf_reference, truths
+) -> None:
+    """Optical files of point samples and of integrals, n from 2 to 10.
+
+    Independent answer: the exact effective PSF of the same transfer function
+    at every phase, by Poisson summation of the transfer function times the
+    transfer function of the pixel. Tolerance: 1e-5 of the peak, the target
+    of the band-limit guard, which every file here passes.
+    """
+    largest_guard = 0.0
+
+    for name, make, radius, oversamplings, period in OPTICAL_CASES:
+        transfer = make(psf_reference)
+        exact = truths(name, transfer)
+
+        for n in oversamplings:
+            for sampling in ("point", "integral"):
+                values = _file(
+                    psf_reference,
+                    transfer,
+                    n,
+                    radius,
+                    integral=sampling == "integral",
+                    period=period,
+                )
+                path = _write(tmp_path, values, f"{name}_{n}_{sampling}.fits")
+                psf = _run(
+                    _declare(path, n, sampling=sampling, accept_outside_domain=True),
+                    tmp_path,
+                )
+                gate = psf.record["gate"]
+                error = _error(psf.cube, exact)
+
+                assert gate["error_bound"] <= GUARD_LIMIT, (name, n, sampling)
+                assert error <= GUARD_LIMIT, (name, n, sampling, error)
+                largest_guard = max(largest_guard, gate["guard"])
+
+    assert 0.0 < largest_guard <= GUARD_LIMIT / 1.2
+
+
+def _independent_zero_phase(values, n, support):
+    """Return the zero phase of an optical file of point samples, converted
+    independently: one discrete Fourier transform of the file zero-padded to
+    four times its side, times the transfer function of the pixel, sampled at
+    the integer offsets and normalised."""
+    side = values.shape[0]
+    period = 4 * side + 1
+    padded = np.zeros((period, period))
+    centre, half = period // 2, side // 2
+    inner = slice(centre - half, centre + half + 1)
+    padded[inner, inner] = values
+    nu = n * np.fft.fftfreq(period)
+    spectrum = np.fft.fft2(np.fft.ifftshift(padded))
+    spectrum *= np.sinc(nu)[None, :] * np.sinc(nu)[:, None]
+    image = np.real(np.fft.fftshift(np.fft.ifft2(spectrum)))
+    index = centre + n * (np.arange(support) - support // 2)
+    kernel = image[np.ix_(index, index)]
+
+    return kernel / kernel.sum()
+
+
+@pytest.mark.parametrize(
+    ("width", "n"), [(2.34, 2), (1.5, 2)], ids=["Moffat 2.34", "Moffat 1.5"]
+)
+def test_the_guard_refuses_files_too_coarse_for_their_psf(
+    tmp_path, psf_reference, truths, width, n
+) -> None:
+    """Optical Moffat profiles of 2.34 and 1.5 px sampled twice per pixel.
+
+    They hold light beyond 0.9 of the Nyquist frequency of the file, and the
+    guard refuses them. Independent answer: their conversion by one discrete
+    Fourier transform on a grid four times their side misses the exact zero
+    phase by more than the 1e-5 of the peak that the guard protects (by
+    about 1.0e-5 and 1.0e-3 of the peak).
+    """
+    transfer = psf_reference.moffat(width)
+    values = _file(psf_reference, transfer, n, 30.0)
+    path = _write(tmp_path, values)
+    exact = truths(f"Moffat {width}", transfer)
+
+    with pytest.raises(PSFStageError, match="above the guard") as stop:
+        _run(_declare(path, n, accept_outside_domain=True), tmp_path)
+
+    gate = stop.value.record["gate"]
+    zero = _independent_zero_phase(values, n, SUPPORT)
+
+    assert gate["error_bound"] > GUARD_LIMIT
+    assert gate["error_bound"] == pytest.approx(1.2 * gate["guard"])
+    assert "recentring" in stop.value.record
+    assert np.abs(zero - exact[5, 5]).max() > GUARD_LIMIT * exact[5, 5].max()
+
+
+def test_a_finer_file_of_the_same_psf_passes_the_guard(
+    tmp_path, psf_reference, truths
+) -> None:
+    """The optical Moffat profile of 1.5 px sampled four times per pixel.
+
+    Independent answer: the exact effective cube of the same profile.
+    Tolerance: 1e-5 of the peak. The same profile sampled twice per pixel is
+    refused by the guard.
+    """
+    transfer = psf_reference.moffat(1.5)
+    values = _file(psf_reference, transfer, 4, 34.0)
+    path = _write(tmp_path, values)
+
+    psf = _run(_declare(path, 4, accept_outside_domain=True), tmp_path)
+
+    assert psf.record["gate"]["error_bound"] <= GUARD_LIMIT
+    assert _error(psf.cube, truths("Moffat 1.5", transfer)) <= GUARD_LIMIT
+
+
+EFFECTIVE_CASES = (
+    ("Gaussian 2.5", lambda r: r.gaussian(2.5), 7.6, (2, 3, 4, 5, 11), 32),
+    ("Moffat 2.8", lambda r: r.moffat(2.8), 36.0, (2, 3), FILE_PERIOD),
+)
+"""Effective files: name, transfer function before the pixel, radius of the
+file in pixels, the oversamplings, and the period of the samples in pixels.
+The Gaussian file reaches where its PSF is below 1e-10 of the peak, so that
+it is band-limited and its cut negligible."""
+
+
+def test_effective_files_convert_to_the_exact_cube(
+    tmp_path, psf_reference, truths
+) -> None:
+    """Effective files of point samples and of integrals, n from 2 to 11.
+
+    Independent answer: the exact effective PSF at every phase. Tolerance:
+    1e-9 of the peak from four samples per pixel on, where the Gaussian file
+    is band-limited to the rounding, so the shift is exact; 1e-5, the target
+    of the guard, at two and three samples per pixel. The self-check of the
+    files of point samples, the conversion without a shift against their
+    samples at the integer offsets, agrees within 1e-10 of the peak.
+    """
+    for name, make, radius, oversamplings, period in EFFECTIVE_CASES:
+        transfer = make(psf_reference)
+        exact = truths(name, transfer)
+        effective = psf_reference.with_pixel(transfer)
+
+        for n in oversamplings:
+            for sampling in ("point", "integral"):
+                values = _file(
+                    psf_reference,
+                    effective,
+                    n,
+                    radius,
+                    integral=sampling == "integral",
+                    period=period,
+                )
+                path = _write(tmp_path, values, f"{name}_{n}_{sampling}.fits")
+                psf = _run(
+                    _declare(path, n, pixel_response="box", sampling=sampling),
+                    tmp_path,
+                )
+                tolerance = 1e-9 if n >= 4 and name.startswith("Gaussian") else 1e-5
+
+                assert _error(psf.cube, exact) <= tolerance, (name, n, sampling)
+
+                if sampling == "point":
+                    check = psf.record["self_check"]
+
+                    assert check["largest_difference"] <= check["tolerance"] == 1e-10
+                else:
+                    assert psf.record["self_check"] is None
+
+
+def test_an_effective_moffat_file_too_coarse_is_refused(
+    tmp_path, psf_reference
+) -> None:
+    # The effective Moffat profile of 2.34 px sampled twice per pixel has
+    # G = 1.06e-5, so e_F = 1.3e-5 lies above the target.
+    effective = psf_reference.with_pixel(psf_reference.moffat(2.34))
+    values = _file(psf_reference, effective, 2, 36.0)
+    path = _write(tmp_path, values)
+
+    with pytest.raises(PSFStageError, match="above the guard"):
+        _run(_declare(path, 2, pixel_response="box"), tmp_path)
+
+
+@pytest.mark.parametrize("n", [2, 3])
+def test_an_integral_file_declared_point_misses_by_a_fine_pixel(
+    tmp_path, psf_reference, truths, n
+) -> None:
+    """An effective file of integrals over fine pixels, declared point samples.
+
+    Read as point samples, the file of integrals gives the effective PSF
+    convolved once more with a fine pixel. Independent answer: the exact
+    cube of that convolved PSF, which the cube matches within 1e-5 of the
+    peak, and its distance from the exact cube of the PSF, about 2.0e-2 of
+    the peak at two samples per pixel and 9.1e-3 at three for the Moffat
+    profile of 2.34 px, whose half-maximum width is 2.50 px; the cube misses
+    the exact one by that distance within 1e-5. Declared rightly, the file at
+    three samples per pixel matches the exact cube within 1e-5.
+    """
+    transfer = psf_reference.moffat(2.34)
+    effective = psf_reference.with_pixel(transfer)
+    values = _file(psf_reference, effective, n, 36.0, integral=True)
+    path = _write(tmp_path, values)
+    exact = truths("Moffat 2.34", transfer)
+    blurred = truths(f"Moffat 2.34 and a fine pixel of 1/{n}", _fine_pixel(transfer, n))
+    distance = _error(blurred, exact)
+
+    misread = _run(
+        _declare(path, n, pixel_response="box", accept_outside_domain=True), tmp_path
+    )
+
+    assert distance == pytest.approx({2: 2.0e-2, 3: 9.1e-3}[n], rel=0.02)
+    assert _error(misread.cube, blurred) <= 1e-5
+    assert _error(misread.cube, exact) == pytest.approx(distance, abs=1e-5)
+
+    if n == 3:
+        right = _run(
+            _declare(path, n, pixel_response="box", sampling="integral"), tmp_path
+        )
+
+        assert _error(right.cube, exact) <= 1e-5
+
+
+def test_a_file_cut_where_it_holds_light_fails_the_guard(
+    tmp_path, psf_reference
+) -> None:
+    # A Moffat file of 2.34 px truncated at +-5 px, four samples per pixel:
+    # its edge holds 6e-3 of its peak, the cut rings and the guard refuses
+    # it, naming the edge.
+    values = _file(psf_reference, psf_reference.moffat(2.34), 4, 5.0)
+    path = _write(tmp_path, values)
+
+    with pytest.raises(PSFStageError, match="Its edge holds") as stop:
+        _run(_declare(path, 4), tmp_path)
+
+    gate = stop.value.record["gate"]
+    edge = np.concatenate([values[0], values[-1], values[:, 0], values[:, -1]])
+
+    assert gate["edge_level"] == pytest.approx(edge.max() / values.max())
+    assert gate["edge_level"] > 1e-3
+    assert gate["error_bound"] > 100 * GUARD_LIMIT
+    assert "extend it where its values are not yet negligible" in str(stop.value)
+
+
+def test_a_full_size_conversion(tmp_path, psf_reference) -> None:
+    """The default support of 129 px from an optical Moffat file at n = 4.
+
+    Independent answer: the exact effective PSF of the profile at three
+    phases, the zero phase and two corners, by Poisson summation. Tolerance:
+    1e-5 of the peak.
+    """
+    transfer = psf_reference.moffat(2.34)
+    values = _file(psf_reference, transfer, 4, 70.0, period=512)
+    path = _write(tmp_path, values)
+
+    psf = _run(_declare(path, 4), tmp_path, support=129)
+
+    phases = [(5, 5), (0, 10), (8, 1)]
+    exact = _exact_samples(
+        psf_reference,
+        transfer,
+        129,
+        [(PHASES[i], PHASES[j]) for j, i in phases],
+    )
+
+    assert psf.cube.shape == (11, 11, 129, 129)
+
+    for (j, i), reference in zip(phases, exact):
+        assert np.abs(psf.cube[j, i] - reference).max() <= 1e-5 * exact[0].max()
+
+
+# --- Files sampled once per pixel ----------------------------------------------------
+
+
+NATIVE_SHAPES = (
+    ("Moffat 2.34", lambda r: r.moffat(2.34)),
+    ("Moffat 2.8", lambda r: r.moffat(2.8)),
+    ("Gaussian 2.2", lambda r: r.gaussian(2.2)),
+    ("Gaussian 3.5", lambda r: r.gaussian(3.5)),
+    ("Kolmogorov 2.5", lambda r: r.kolmogorov(2.5)),
+    (
+        "double Gaussian",
+        lambda r: _mixture([(0.9, r.gaussian(2.3)), (0.1, r.gaussian(5.5))]),
+    ),
+)
+"""The shapes of the files sampled once per pixel: name and transfer
+function before the pixel."""
+
+NATIVE_PEAKS = ((0.0, 0.0), (0.25, 0.25), (-0.20, 0.12))
+"""Offsets, in pixels, of the peak of each file from its middle sample."""
+
+SMOOTH_WINGS = ("Moffat 2.34", "Moffat 2.8", "Kolmogorov 2.5")
+"""The shapes whose wings stay above the ringing of a cubic spline beyond
+8 px. Next to the narrow cores of the Gaussian shapes the cubic spline rings
+along the axes where the profile vanishes, by up to 1.1e-6 of the peak for
+the Gaussian of 2.2 px, 6e-10 for that of 3.5 px and 2e-10 for the double
+Gaussian; the record keeps those values and the clipping removes them."""
+
+
+def _native_file(psf_reference, transfer, peak, side=SUPPORT):
+    """Return an effective file sampled once per pixel, its PSF at ``peak``."""
+    moved = psf_reference.moved(psf_reference.with_pixel(transfer), *peak)
+    values = psf_reference.samples(
+        moved, step=1.0, size=side, shifts=[(0.0, 0.0)], aliases=1, period=FILE_PERIOD
+    )[0]
+
+    return np.clip(values, 0.0, None)
+
+
+def test_native_files_stay_within_the_bound_of_their_spectrum(
+    tmp_path, psf_reference, truths
+) -> None:
+    """Files sampled once per pixel: six shapes, each with three peak offsets.
+
+    The shapes are the Moffat profiles of index 2.5 of 2.34 and 2.8 px, the
+    Gaussians of 2.2 and 3.5 px, the Kolmogorov profile of 2.5 px and the
+    double Gaussian 0.9 x 2.3 px + 0.1 x 5.5 px, each with its peak on a
+    sample, at (0.25, 0.25) and at (-0.20, 0.12) px, and the centre declared
+    at the peak. Independent answer: the exact effective cube of each shape.
+    Tolerance: the bound B = 2.5 Q that the record carries, Q the amplitude
+    of the file on the Nyquist boundary over its sum. Every case whose bound
+    exceeds 2e-3 declares the limit, which the record keeps. Before the
+    clipping, no value beyond 8 px is negative for the shapes whose wings
+    stay above the ringing of the cubic spline.
+    """
+    for name, make in NATIVE_SHAPES:
+        transfer = make(psf_reference)
+        exact = truths(name, transfer)
+
+        for peak in NATIVE_PEAKS:
+            values = _native_file(psf_reference, transfer, peak)
+            path = _write(tmp_path, values, f"{name}_{peak}.fits")
+            declarations = _declare(
+                path,
+                1,
+                pixel_response="box",
+                centre=(20.0 + peak[0], 20.0 + peak[1]),
+                accept_conversion_limit=name != "Gaussian 3.5",
+                accept_outside_domain=True,
+            )
+
+            psf = _run(declarations, tmp_path)
+
+            gate = psf.record["gate"]
+            error = _error(psf.cube, exact)
+
+            assert gate["bound"] == pytest.approx(
+                NYQUIST_BOUND_FACTOR * gate["amplitude"]
+            )
+            assert error <= gate["bound"], (name, peak, error / gate["amplitude"])
+
+            if name in SMOOTH_WINGS:
+                assert psf.record["negatives"]["lowest_beyond_wing_blend"] >= 0.0
+
+            reasons = [item["reason"] for item in psf.record["limitations"]]
+
+            if gate["bound"] > NYQUIST_LIMIT:
+                assert "error bound of a file sampled once per pixel" in reasons
+            else:
+                assert reasons == []
+                assert psf.warnings == ()
+
+
+def test_a_native_file_beyond_its_bound_stops_unless_declared(
+    tmp_path, psf_reference
+) -> None:
+    # The Moffat profile of 2.34 px sampled once per pixel has Q = 1.4e-2, so
+    # its bound B = 3.6e-2 exceeds 2e-3: the stage stops with the gate in its
+    # record, and the declaration accepts the bound as a limitation.
+    values = _native_file(psf_reference, psf_reference.moffat(2.34), (0.0, 0.0))
+    path = _write(tmp_path, values)
+    declarations = _declare(path, 1, pixel_response="box", accept_outside_domain=True)
+
+    with pytest.raises(PSFStageError, match="accept_conversion_limit") as stop:
+        _run(declarations, tmp_path)
+
+    gate = stop.value.record["gate"]
+
+    assert gate["bound"] > NYQUIST_LIMIT
+    assert gate["amplitude"] == pytest.approx(1.44e-2, rel=0.02)
+
+    accepted = _run(
+        _declare(
+            path,
+            1,
+            pixel_response="box",
+            accept_conversion_limit=True,
+            accept_outside_domain=True,
+        ),
+        tmp_path,
+    )
+    limitation = accepted.record["limitations"][0]
+
+    assert limitation["declaration"] == "accept_conversion_limit"
+    assert limitation["bound"] == pytest.approx(gate["bound"])
+    assert any(
+        "accept_conversion_limit was declared" in text for text in accepted.warnings
+    )
+
+
+def test_a_native_file_centred_between_samples_stops_unless_declared(
+    tmp_path, psf_reference
+) -> None:
+    # The Gaussian of 3.5 px sampled once per pixel with its centre 0.4 px
+    # from a sample: its bound is small, but the bound was calibrated only
+    # within 0.25 px of a sample on each axis.
+    transfer = psf_reference.gaussian(3.5)
+    values = _native_file(psf_reference, transfer, (0.4, 0.0))
+    path = _write(tmp_path, values)
+
+    with pytest.raises(PSFStageError, match="from the nearest sample") as stop:
+        _run(_declare(path, 1, pixel_response="box", centre=(20.4, 20.0)), tmp_path)
+
+    gate = stop.value.record["gate"]
+
+    assert gate["bound"] < NYQUIST_LIMIT
+    assert gate["centre_from_sample"][0] == pytest.approx(0.4, abs=1e-3)
+
+    accepted = _run(
+        _declare(
+            path,
+            1,
+            pixel_response="box",
+            centre=(20.4, 20.0),
+            accept_conversion_limit=True,
+        ),
+        tmp_path,
+    )
+    (limitation,) = accepted.record["limitations"]
+
+    assert limitation["limit"] == NYQUIST_CENTRE_LIMIT
+    assert limitation["note"] == "the bound B does not hold there"
+    assert len(accepted.warnings) == 1
+
+
+# --- The centre ---------------------------------------------------------------------
+
+
+def _window_offsets(cube):
+    """Return the offsets of the window centroid of every phase from h - p."""
+    half = cube.shape[-1] // 2
+    offsets = np.empty((SUBPIXEL_FACTOR, SUBPIXEL_FACTOR, 2))
+
+    for j in range(SUBPIXEL_FACTOR):
+        for i in range(SUBPIXEL_FACTOR):
+            x, y = window_centroid(cube[j, i], half, half)
+            offsets[j, i] = (x - (half - PHASES[i]), y - (half - PHASES[j]))
+
+    return offsets
+
+
+def test_a_centre_declared_off_the_window_centroid_is_recentred(
+    tmp_path, psf_reference, truths
+) -> None:
+    """A Moffat file of 2.34 px at n = 4 declared 0.2 px off its centre.
+
+    Independent answers: the exact effective cube, which the cube matches
+    within 1e-5 of the peak once re-centred; the re-centring converges below
+    1e-4 px and moves the shift by 0.2 px; and the window centroid of every
+    phase lies at h - p as in the exact cube, within 1e-4 px of the exact
+    cube's own centroid, whose bias is at most 0.005 px for widths of 2.3 px
+    and more.
+    """
+    transfer = psf_reference.moffat(2.34)
+    values = _file(psf_reference, transfer, 4, 33.0)
+    middle = values.shape[0] // 2
+    path = _write(tmp_path, values)
+
+    psf = _run(_declare(path, 4, centre=(middle + 0.8, float(middle))), tmp_path)
+
+    exact = truths("Moffat 2.34", transfer)
+    section = psf.record["recentring"]
+    measured = _window_offsets(psf.cube)
+    reference = _window_offsets(exact)
+
+    assert section["delta_declared"] == pytest.approx([-0.05, 0.0])
+    assert section["delta"] == pytest.approx([-0.25, 0.0], abs=1e-4)
+    assert section["moved"] == pytest.approx(0.2, abs=1e-4)
+    assert math.hypot(*section["final_offset"]) < RECENTRING_TOLERANCE
+    assert _error(psf.cube, exact) <= 1e-5
+    assert np.abs(reference).max() <= 0.005
+    assert np.abs(measured - reference).max() <= 1e-4
+
+
+def test_a_centre_declared_too_far_from_the_window_centroid_is_refused(
+    tmp_path, psf_reference
+) -> None:
+    values = _file(psf_reference, psf_reference.moffat(2.34), 4, 33.0)
+    middle = values.shape[0] // 2
+    path = _write(tmp_path, values)
+
+    with pytest.raises(PSFStageError, match="declared wrongly") as stop:
+        _run(_declare(path, 4, centre=(middle + 1.2, float(middle))), tmp_path)
+
+    assert stop.value.record["recentring"]["moved"] == pytest.approx(0.3, abs=1e-4)
+    assert stop.value.record["recentring"]["moved"] > RECENTRING_LIMIT
+
+
+def test_an_even_file_needs_its_half_sample_centre(
+    tmp_path, psf_reference, truths
+) -> None:
+    """A Gaussian file of 2.5 px at n = 2 with an even side.
+
+    Without a declared centre the stage refuses the file. Independent answer
+    with the half-sample centre declared: the exact effective cube, within
+    1e-5 of the peak.
+    """
+    transfer = psf_reference.gaussian(2.5)
+    odd = psf_reference.samples(
+        transfer, step=0.5, size=27, shifts=[(0.25, 0.25)], aliases=1, period=128
+    )[0]
+    even = np.clip(odd[:-1, :-1], 0.0, None)
+    path = _write(tmp_path, even)
+
+    with pytest.raises(PSFStageError, match="even side"):
+        _run(_declare(path, 2), tmp_path)
+
+    psf = _run(_declare(path, 2, centre=(12.5, 12.5)), tmp_path)
+
+    assert psf.record["recentring"]["delta_declared"] == pytest.approx([-0.25, -0.25])
+    assert _error(psf.cube, truths("Gaussian 2.5", transfer)) <= 1e-5
+
+
+def test_an_asymmetric_file_is_recentred_on_its_window_centroid(
+    tmp_path, psf_reference
+) -> None:
+    """A coma-like file: 0.9 of a Moffat of 2.6 px and 0.1 of one of 3.5 px
+    moved by (0.6, 0.3) px, optical, three samples per pixel.
+
+    Independent answer: the exact effective cube of the same PSF moved by
+    minus the recorded shift, so that its window centroid lies on the centre
+    of the kernel, within 1e-5 of the peak; the recorded flux centroid, the
+    PSF's own asymmetry, equals that of the exact zero phase within 1e-7 px,
+    the agreement of the cube, a few 1e-8 of the peak, carried to the
+    centroid.
+    The product builds the empirical PSF of the fit, which checks its phases.
+    """
+    transfer = _mixture(
+        [
+            (0.9, psf_reference.moffat(2.6)),
+            (0.1, psf_reference.moved(psf_reference.moffat(3.5), 0.6, 0.3)),
+        ]
+    )
+    values = _file(psf_reference, transfer, 3, 40.0)
+    path = _write(tmp_path, values)
+
+    psf = _run(_declare(path, 3), tmp_path)
+
+    section = psf.record["recentring"]
+    delta = section["delta"]
+    exact = psf_reference.effective_cube(
+        psf_reference.moved(transfer, -delta[0], -delta[1]), support=SUPPORT
+    )
+    zero = exact[5, 5]
+    offsets = np.arange(SUPPORT) - SUPPORT // 2
+    flux_centroid = [
+        float((zero.sum(axis=0) * offsets).sum() / zero.sum()),
+        float((zero.sum(axis=1) * offsets).sum() / zero.sum()),
+    ]
+
+    assert math.hypot(*section["final_offset"]) < RECENTRING_TOLERANCE
+    assert delta[0] > 0.0 and delta[1] > 0.0
+    assert _error(psf.cube, exact) <= 1e-5
+    assert section["flux_centroid"] == pytest.approx(flux_centroid, abs=1e-7)
+    assert section["flux_centroid"][0] > 1e-3
+    assert effective_psf(psf).has_subpixel_kernels
+
+
+# --- The orientation ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_the_orientation_takes_a_feature_where_the_declarations_say(
+    tmp_path, psf_reference, rotation, flip
+) -> None:
+    """A Gaussian core with a faint Gaussian feature at the offset (+4, +2) px.
+
+    The file has 65 rows and 61 columns, two samples per pixel, and the core
+    on the sample (31, 33), off the middle, declared as the centre.
+    Independent answer: the mapping of the declarations, under which the flip
+    reverses x first and each quarter turn then takes (+1, 0) to (0, +1); the
+    feature must land on the pixel the mapping gives, exactly, and the core on
+    the centre of the kernel, which shows that the declared centre follows
+    the same mapping (the re-centring moves it by less than 0.01 px).
+    """
+    core = psf_reference.gaussian(2.4)
+    transfer = _mixture([(1.0, core), (0.05, psf_reference.moved(core, 4.0, 2.0))])
+    square = psf_reference.samples(
+        transfer, step=0.5, size=81, shifts=[(0.0, 0.0)], aliases=1, period=256
+    )[0]
+    values = np.clip(square[7:72, 9:70], 0.0, None)
+    path = _write(tmp_path, values / values.sum())
+    dx, dy = (-4, 2) if flip else (4, 2)
+
+    for _ in range(rotation // 90):
+        dx, dy = -dy, dx
+
+    declarations = _declare(
+        path,
+        2,
+        rotation=rotation,
+        flip=flip,
+        centre=(31.0, 33.0),
+        accept_outside_domain=True,
+    )
+
+    psf = _run(declarations, tmp_path)
+
+    zero = psf.native
+    half = SUPPORT // 2
+    far = np.hypot(*np.meshgrid(np.arange(SUPPORT) - half, np.arange(SUPPORT) - half))
+    feature = np.unravel_index(np.argmax(np.where(far >= 3.0, zero, 0.0)), zero.shape)
+
+    assert np.unravel_index(np.argmax(zero), zero.shape) == (half, half)
+    assert feature == (half + dy, half + dx)
+    assert psf.record["recentring"]["moved"] < 0.01
+
+
+# --- Refusals -------------------------------------------------------------------------
+
+
+def _small_gaussian(psf_reference, n=2):
+    """Return a small Gaussian file of 2.5 px, ``n`` samples per pixel."""
+    return _file(psf_reference, psf_reference.gaussian(2.5), n, 6.5, period=64)
+
+
+def test_values_that_are_not_finite_or_negative_are_refused(
+    tmp_path, psf_reference
+) -> None:
+    values = _small_gaussian(psf_reference)
+    broken = values.copy()
+    broken[3, 4] = np.nan
+    negative = values.copy()
+    negative[2, 2] = -1e-9
+
+    with pytest.raises(PSFStageError, match="not finite") as stop:
+        _run(_declare(_write(tmp_path, broken, "nan.fits"), 2), tmp_path)
+
+    assert stop.value.record["values"]["non_finite"] == 1
+
+    with pytest.raises(PSFStageError, match="clip them upstream") as stop:
+        _run(_declare(_write(tmp_path, negative, "negative.fits"), 2), tmp_path)
+
+    assert stop.value.record["values"]["negative"] == 1
+
+    with pytest.raises(PSFStageError, match="holds no light"):
+        _run(_declare(_write(tmp_path, 0.0 * values, "zero.fits"), 2), tmp_path)
+
+
+def test_a_scale_two_per_cent_off_is_refused(tmp_path, psf_reference) -> None:
+    path = _write(tmp_path, _small_gaussian(psf_reference))
+
+    with pytest.raises(PSFStageError, match="divided by an integer") as stop:
+        _run(_declare(path, 2, pixel_scale=1.02 * SCALE / 2), tmp_path)
+
+    assert stop.value.record["pixel_scale"]["relative_difference"] == pytest.approx(
+        0.02
+    )
+
+
+def test_the_scale_is_read_from_a_declared_keyword(tmp_path, psf_reference) -> None:
+    path = _write(tmp_path, _small_gaussian(psf_reference), PIXELSCL=SCALE / 2)
+    declarations = _declare(
+        path,
+        2,
+        pixel_scale=None,
+        pixel_scale_source=None,
+        pixel_scale_keyword="PIXELSCL",
+    )
+
+    psf = _run(declarations, tmp_path)
+
+    assert psf.record["header_keywords"] == {"PIXELSCL": SCALE / 2}
+
+    missing = _declare(
+        path,
+        2,
+        pixel_scale=None,
+        pixel_scale_source=None,
+        pixel_scale_keyword="PIXSCALE",
+    )
+
+    with pytest.raises(PSFStageError, match="no keyword 'PIXSCALE'"):
+        _run(missing, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("changes", "image", "match"),
+    [
+        ({"oversampling": 1}, {}, "optical PSF sampled once"),
+        (
+            {"oversampling": 1, "pixel_response": "box", "sampling": "integral"},
+            {},
+            "already an integral",
+        ),
+        ({"pixel_response": "none"}, {"resampling": "drizzled"}, "drizzled"),
+        ({"pixel_response": "box"}, {"resampling": "drizzled"}, "drizzled"),
+        ({"pixel_response": "drop"}, {"resampling": "native"}, "image is native"),
+        ({"pixel_response": "drop_box"}, {"resampling": "native"}, "image is native"),
+        (
+            {"pixel_response": "drop_box"},
+            {"resampling": "drizzled", "resampling_kernel": "gaussian"},
+            "gives a model the pixel response",
+        ),
+        ({"pixel_response": "none"}, {"resampling": "interpolated"}, "interpolation"),
+    ],
+)
+def test_kinds_that_disagree_with_the_image_are_refused(
+    tmp_path, psf_reference, changes, image, match
+) -> None:
+    n = changes.get("oversampling", 2)
+    values = _small_gaussian(psf_reference, n=max(n, 1))
+    path = _write(tmp_path, values)
+
+    with pytest.raises(PSFStageError, match=match) as stop:
+        _run(
+            _declare(path, n, **{**changes, "pixel_scale": SCALE / n}),
+            tmp_path,
+            **image,
+        )
+
+    assert stop.value.record["resampling"]["pixel_response"] == changes.get(
+        "pixel_response", "none"
+    )
+
+
+def test_kinds_that_agree_with_the_image_are_recorded(tmp_path, psf_reference) -> None:
+    path = _write(tmp_path, _small_gaussian(psf_reference))
+
+    drizzled = _run(
+        _declare(path, 2, pixel_response="drop_box"),
+        tmp_path,
+        resampling="drizzled",
+        resampling_kernel="Square",
+    )
+    unknown = _run(
+        _declare(path, 2, pixel_response="drop"),
+        tmp_path,
+        resampling="drizzled",
+        resampling_kernel="custom",
+    )
+    interpolated = _run(
+        _declare(path, 2, pixel_response="box"),
+        tmp_path,
+        resampling="interpolated",
+        resampling_kernel="LANCZOS3",
+    )
+
+    assert drizzled.record["resampling"]["kernel_response"] == "drop_box"
+    assert unknown.record["resampling"]["kernel_response"] == "unknown"
+    assert interpolated.record["resampling"]["note"].startswith("a box on an image")
+    assert interpolated.record["resampling"]["kernel_response"].startswith(
+        "not checked"
+    )
+
+    with pytest.raises(ValueError, match="native image"):
+        _run(_declare(path, 2), tmp_path, resampling_kernel="square")
+
+
+def test_the_light_a_file_misses_is_checked(tmp_path, psf_reference) -> None:
+    values = _small_gaussian(psf_reference)
+    bright = _write(tmp_path, 1.01 * values, "bright.fits")
+    small = _write(tmp_path, values, "small.fits")
+
+    with pytest.raises(PSFStageError, match="sums to 1.01") as stop:
+        _run(_declare(bright, 2), tmp_path)
+
+    assert stop.value.record["missing_light"]["file_sum"] == pytest.approx(1.01)
+
+    with pytest.raises(PSFStageError, match="light it misses is unknown"):
+        _run(_declare(small, 2, normalisation="unit"), tmp_path)
+
+    declared = _run(
+        _declare(small, 2, normalisation="unit", missing_light=0.001), tmp_path
+    )
+    measured = _run(_declare(small, 2), tmp_path)
+    (limitation,) = declared.record["limitations"]
+
+    assert limitation["declaration"] == "missing_light"
+    assert declared.record["missing_light"]["source"] == "declared"
+    assert len(declared.warnings) == 1
+    assert measured.record["missing_light"]["value"] == pytest.approx(0.0, abs=1e-8)
+    assert measured.record["limitations"] == []
+
+
+def test_a_total_file_smaller_than_the_support_missing_light_is_refused(
+    tmp_path, psf_reference
+) -> None:
+    # A small Gaussian file normalised to 0.99 of the flux misses 1 % of it,
+    # more than the 0.5 % a file smaller than the support may miss with
+    # wings: "file". (A smooth profile cut where it misses that much light
+    # would fail the band-limit guard first.)
+    path = _write(tmp_path, 0.99 * _small_gaussian(psf_reference))
+
+    with pytest.raises(PSFStageError, match="misses") as stop:
+        _run(_declare(path, 2), tmp_path)
+
+    assert stop.value.record["missing_light"]["value"] == pytest.approx(0.01)
+
+
+# --- The declarations -----------------------------------------------------------------
+
+
+def test_the_declarations_are_checked_when_made(tmp_path) -> None:
+    path = tmp_path / "psf.fits"
+
+    with pytest.raises(ValueError, match="exactly one way"):
+        _declare(path, 2, pixel_scale_keyword="PIXELSCL")
+
+    with pytest.raises(ValueError, match="exactly one way"):
+        _declare(path, 2, pixel_scale=None, pixel_scale_source=None)
+
+    with pytest.raises(TypeError, match="pixel_scale_source"):
+        _declare(path, 2, pixel_scale_source=None)
+
+    with pytest.raises(ValueError, match="pixel_response"):
+        _declare(path, 2, pixel_response="Box")
+
+    with pytest.raises(ValueError, match="rotation"):
+        _declare(path, 2, rotation=45)
+
+    with pytest.raises(TypeError, match="flip"):
+        _declare(path, 2, flip=1)
+
+    with pytest.raises(ValueError, match="oversampling"):
+        _declare(path, 0)
+
+    with pytest.raises(TypeError, match="provenance"):
+        _declare(path, 2, provenance={"date": object()})
+
+    with pytest.raises(ValueError, match="empty"):
+        _declare(path, 2, provenance={})
+
+    with pytest.raises(ValueError, match="missing_light"):
+        _declare(path, 2, normalisation="unit", missing_light=0.006)
+
+    with pytest.raises(ValueError, match="only for a file normalised"):
+        _declare(path, 2, missing_light=0.001)
+
+    with pytest.raises(ValueError, match="finite"):
+        _declare(path, 2, centre=(np.nan, 3.0))
+
+    declarations = _declare(path, 2, centre=[10, 12], provenance={"b": 1, "a": [2]})
+
+    assert declarations.centre == (10.0, 12.0)
+    assert json.loads(json.dumps(declarations.as_record()))["provenance"] == {
+        "a": [2],
+        "b": 1,
+    }
+    assert declarations.as_record()["path"] == os.fspath(path)
+
+
+def test_the_arguments_of_the_route_are_checked(tmp_path, psf_reference) -> None:
+    path = _write(tmp_path, _small_gaussian(psf_reference))
+
+    with pytest.raises(TypeError, match="PSFFile"):
+        psf_from_file(
+            {}, project_root=tmp_path, image_pixel_scale=SCALE, resampling="native"
+        )
+
+    with pytest.raises(ValueError, match="resampling"):
+        _run(_declare(path, 2), tmp_path, resampling="resampled")
+
+    with pytest.raises(ValueError, match="odd"):
+        _run(_declare(path, 2), tmp_path, support=40)
+
+    with pytest.raises(ValueError, match="image_pixel_scale"):
+        _run(_declare(path, 2), tmp_path, image_pixel_scale=0.0)
+
+    with pytest.raises(ValueError, match="give star_profile"):
+        _run(_declare(path, 2, wings="stars"), tmp_path)
+
+
+# --- The wings from the stars ---------------------------------------------------------
+
+
+def _rings(zero, inner, outer):
+    """Return the mean radius and the mean value of a kernel in rings."""
+    half = zero.shape[0] // 2
+    offsets = np.arange(zero.shape[0]) - half
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    radius, value = [], []
+
+    for low, high in zip(inner, outer):
+        ring = (distance >= low) & (distance < high)
+        radius.append(distance[ring].mean())
+        value.append(zero[ring].mean())
+
+    return np.array(radius), np.array(value)
+
+
+def _star_profile(zero, inner, outer, *, window_half_size=13, relative_error=0.01):
+    """Return the profile of stars equal to the exact PSF ``zero``."""
+    half = zero.shape[0] // 2
+    window = slice(half - window_half_size, half + window_half_size + 1)
+    radius, value = _rings(zero, inner, outer)
+    value = value / zero[window, window].sum()
+
+    return StarProfile(
+        radius=radius,
+        value=value,
+        error=relative_error * np.abs(value),
+        window_half_size=window_half_size,
+        correlation_factor=1.0,
+        n_stars=20,
+        inner=np.asarray(inner, dtype=float),
+        outer=np.asarray(outer, dtype=float),
+    )
+
+
+def test_stars_equal_to_the_file_give_a_ratio_of_one(
+    tmp_path, psf_reference, truths
+) -> None:
+    """A file equal to the true PSF of the stars, which covers the support.
+
+    The profile of the stars is the exact effective PSF in rings of 1 px from
+    8 to 31 px, divided by its flux in the square window of half-size 13 px,
+    with errors of 1 % of each value. Independent answer: a ratio of 1 at
+    every ring within its error, and c0 = 1, c1 = 0 within three standard
+    errors; the cube then matches the exact cube within 1e-5 of the peak.
+    """
+    transfer = psf_reference.moffat(2.34)
+    effective = psf_reference.with_pixel(transfer)
+    values = _file(psf_reference, effective, 4, 33.0)
+    path = _write(tmp_path, values)
+    exact = truths("Moffat 2.34", transfer, support=65)
+    edges = np.arange(8.0, 32.0)
+    profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
+
+    psf = _run(
+        _declare(path, 4, pixel_response="box", wings="stars"),
+        tmp_path,
+        support=65,
+        star_profile=profile,
+    )
+
+    ratio = psf.record["wings"]["ratio"]
+    deviation = np.abs(np.array(ratio["ratio"]) - 1.0)
+    errors = np.sqrt(np.diag(ratio["covariance"]))
+
+    assert ratio["rings"] == 23
+    assert np.all(deviation <= np.array(ratio["error"]))
+    assert abs(ratio["c0"] - 1.0) <= 3.0 * errors[0]
+    assert abs(ratio["c1"]) <= 3.0 * errors[1]
+    assert psf.record["wings"]["blend_radii"]["footprint"] is None
+    assert _error(psf.cube, exact) <= 1e-5
+
+
+def test_a_truncated_file_receives_the_wings_of_the_stars(
+    tmp_path, psf_reference, truths
+) -> None:
+    """An optical Moffat file of 1.7 px at n = 5 that reaches r_in = 20.8 px.
+
+    Its light at r_in lies below 2e-6 of the peak, so it passes the guard,
+    while 3.7e-4 of its flux lies beyond r_in. The stars give the exact
+    profile in rings of 1 px from 8 to 48 px with errors of 1 %. Independent
+    answers: beyond r_in - 2 px the kernel follows the exact PSF within the
+    deviation of the stars' profile, interpolated linearly in radius, from
+    the exact PSF on the same pixels, so the blend adds no step of its own;
+    the recorded flux added beyond r_in is the stars' profile summed there,
+    within 1e-9; and it lies within 3 % of the exact flux there.
+    """
+    transfer = psf_reference.moffat(1.7)
+    odd = psf_reference.samples(
+        transfer,
+        step=0.2,
+        size=209,
+        shifts=[(0.1, 0.1)],
+        period=FILE_PERIOD * 5,
+    )[0]
+    values = np.clip(odd[:-1, :-1], 0.0, None)
+    path = _write(tmp_path, values)
+    support = 65
+    half = support // 2
+    exact = truths("Moffat 1.7", transfer, support=support)
+    wide = _exact_samples(psf_reference, transfer, 129, [(0.0, 0.0)])[0]
+    edges = np.arange(8.0, 49.0)
+    profile = _star_profile(wide, edges[:-1], edges[1:])
+
+    psf = _run(
+        _declare(
+            path,
+            5,
+            centre=(103.5, 103.5),
+            wings="stars",
+            accept_outside_domain=True,
+        ),
+        tmp_path,
+        support=support,
+        star_profile=profile,
+    )
+
+    wings = psf.record["wings"]
+    zero = psf.cube[5, 5]
+    true = exact[5, 5]
+    offsets = np.arange(support) - half
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    stars = np.interp(distance, profile.radius, np.clip(profile.value, 0.0, None))
+    beyond = distance >= 20.8
+    blend = distance >= 20.8 - 2.0
+    window = slice(half - 13, half + 14)
+    expected = stars * true[window, window].sum()
+    allowed = np.abs(expected[blend] / true[blend] - 1.0).max()
+    shape = zero[beyond] / stars[beyond]
+    inside = (np.abs(offsets)[None, :] <= 20) & (np.abs(offsets)[:, None] <= 20)
+    added = true[beyond].sum() / true[inside].sum()
+
+    print("allowed", allowed, "measured", np.abs(zero[blend] / true[blend] - 1.0).max())
+    print(
+        "added",
+        wings["stars_flux_beyond_footprint"],
+        "expected",
+        added,
+        true[beyond].sum(),
+    )
+    assert wings["footprint_radius"] == pytest.approx(20.8)
+    assert wings["blend_radii"]["footprint"] == pytest.approx([18.8, 20.8])
+    assert psf.record["gate"]["error_bound"] <= GUARD_LIMIT
+    assert np.ptp(shape) <= 1e-12 * shape.mean()
+    assert np.abs(zero[blend] / true[blend] - 1.0).max() <= allowed
+    assert wings["stars_flux_beyond_footprint"] == pytest.approx(added, rel=0.03)
+    assert 1e-4 < true[beyond].sum() < 1e-3
+
+
+def test_star_wings_is_public_and_rebuilds_the_wings(psf_reference, truths) -> None:
+    # The function that rescales the wings takes the converted cube and the
+    # profile of the stars, so a check can rebuild it with fewer stars.
+    exact = truths("Moffat 2.34", psf_reference.moffat(2.34), support=65)
+    edges = np.arange(8.0, 32.0)
+    profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
+
+    cube, record = star_wings(np.array(exact), profile, footprint_radius=40.0)
+
+    assert record["ratio"]["c0"] == pytest.approx(1.0, abs=1e-9)
+    assert np.abs(cube - exact).max() <= 1e-9 * exact.max()
+
+    with pytest.raises(PSFStageError, match="No ring of the stars"):
+        star_wings(np.array(exact), profile, footprint_radius=9.0)
+
+
+# --- The identity and the resampling --------------------------------------------------
+
+
+def test_the_identity_follows_the_file_and_the_declarations(
+    tmp_path, psf_reference
+) -> None:
+    values = _small_gaussian(psf_reference)
+    path = _write(tmp_path, values, "first.fits")
+    changed = values.copy()
+    changed[0, 0] += 1e-12
+    other = _write(tmp_path, changed, "second.fits")
+    same = _write(tmp_path, values, "copy.fits")
+
+    first = _run(_declare(path, 2), tmp_path)
+    again = _run(_declare(path, 2), tmp_path)
+    copied = _run(_declare(same, 2), tmp_path)
+    moved = _run(_declare(path, 2, position=(101.0, 100.0)), tmp_path)
+    byte = _run(_declare(other, 2), tmp_path)
+
+    assert first.identity == again.identity == copied.identity
+    assert moved.identity != first.identity
+    assert byte.identity != first.identity
+    assert first.record["settings"]["rule"] == rule()
+    assert first.record["settings"]["declarations"]["hdu"] == 0
+    assert "path" not in first.record["settings"]["declarations"]
+    assert first.product().stage == PSF_STAGE
+
+
+def _opened(tmp_path, name, **cards):
+    """Open a small image whose header holds ``cards``."""
+    header = fits.Header()
+
+    for keyword, value in cards.items():
+        header[keyword] = value
+
+    path = tmp_path / name
+    image = np.random.default_rng(1).normal(0.0, 1.0, (64, 64)).astype(np.float32)
+    fits.PrimaryHDU(image, header=header).writeto(path)
+
+    return open_image(path, project_root=tmp_path)
+
+
+def test_the_resampling_is_read_from_the_opening(tmp_path) -> None:
+    drizzled = _opened(tmp_path, "acs.fits", TELESCOP="HST", D001KERN="square")
+    swarped = _opened(tmp_path, "coadd.fits", SOFTNAME="SWarp", RESAMPT1="LANCZOS3")
+    native = _opened(tmp_path, "raw.fits", TELESCOP="HST")
+
+    assert image_resampling(drizzled) == ("drizzled", "square")
+    assert image_resampling(swarped) == ("interpolated", "LANCZOS3")
+    assert image_resampling(native) == ("native", None)
+
+    with pytest.raises(TypeError, match="OpenedObservation"):
+        image_resampling(tmp_path)
+
+
+def test_the_rule_is_json_and_names_its_limits() -> None:
+    words = rule()
+
+    assert json.loads(json.dumps(words)) == words
+    assert words["guard_limit"] == GUARD_LIMIT == 1e-5
+    assert words["nyquist_limit"] == NYQUIST_LIMIT == 2e-3
+    assert words["clipped_limit"] == CLIPPED_LIMIT
+    assert words["wing_start"] == 6.0 and words["wing_blend"] == 2.0
