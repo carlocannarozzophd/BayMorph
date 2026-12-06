@@ -110,16 +110,26 @@ The fast mode works in the coordinates of the prior cube, where every
 prior is uniform, so it respects any prior you declare. It searches the
 posterior from several starting points, takes the curvature at each
 mode, draws from that approximation and reweights every draw with the
-exact likelihood. Every position angle, of a galaxy or of one of its
+exact likelihood. The approximation is drawn in the cube itself for every
+parameter whose curvature the data dominate: there the shape of the
+likelihood is close to a Gaussian, even for a posterior pressed against a
+bound of its prior, such as `n = 6`, whose Gaussian may peak beyond the
+bound. Draws that fall outside the prior are discarded before the
+likelihood is computed, so they cost no time in the model. A parameter that
+the data barely constrain is drawn in the logit of the cube coordinate
+instead. Every position angle, of a galaxy or of one of its
 components, has period `pi`, and so has the phase of the spiral arms of
 `bulge_disk_spiral`. Such a parameter with a uniform prior over its whole
 period, `-pi/2` to `pi/2` for a position angle and `0` to `pi` for the
 phase, is treated as an angle: the cut of the period is moved half a period
 away from the first mode found, so the posterior of a galaxy whose
-orientation lies near the ends of the interval is not split in two. The
-weights are smoothed with Pareto-smoothed importance sampling, whose shape
-parameter `k` measures how good the approximation is: below 0.5 it is good,
-above 0.7 it is not to be trusted.
+orientation lies near the ends of the interval is not split in two. Of the
+draws of each mode, 10 percent take one such angle uniform over its period,
+in equal parts when there are several: they cover the orientation of a
+nearly round galaxy, which the data leave free. The weights are smoothed
+with Pareto-smoothed importance sampling, whose shape parameter `k`
+measures how good the approximation is: below 0.5 it is good, above 0.7 it
+is not to be trusted.
 
 ```yaml
 fit:
@@ -143,9 +153,18 @@ effective sample size cannot exceed the number of draws.
 The ends of the credible intervals of a fast fit come from weighted draws,
 so they carry a Monte Carlo error: other draws would move them a little. A
 bootstrap of the weighted draws estimates that error for the ends of the
-68 % and 95 % intervals of every parameter, a periodic position angle on
-the branch of its posterior. The fit is precise when 1.25 times the error of
-each end is at most 0.10 of the half-width of its interval.
+68 % and 95 % intervals of every parameter, except the position angles of
+the ellipses of the model: each is replaced by the two components of the
+ellipticity, `e1 = g cos 2 theta` and `e2 = g sin 2 theta`, with
+`g = (1 - q) / (1 + q)`. The orientation of a nearly round galaxy is free,
+so the ends of its angle move with every draw however well its shape is
+measured, while its ellipticity, close to zero, is well measured. The
+ellipses are those of `single_sersic`, `sersic_point_source`,
+`double_sersic` and `bulge_disk`; the families with further shape
+parameters keep their angles, and these, like the phase of the spiral arms,
+are judged on the branch of their posterior. The fit is precise when 1.25
+times the error of each end is at most 0.10 of the half-width of its
+interval.
 
 A fit draws again once, with four times as many draws, 8000 by default, when
 its first draws are flagged, with a Pareto shape above 0.7 or an effective
@@ -168,10 +187,16 @@ more. Outside it, every other model included, a fit with flagged first
 draws is unreliable and flagged `outside_extension_domain`. The rule bounds how much the ends would move with other draws,
 not how far they lie from the exact ones: a bias of the approximation is
 outside it (see the known limits below). The diagnostics of the result
-record the ratio of each end under `precision`, the number of draws of the
+record the ratio of each end under `precision`, by quantity in
+`quantities` (`e1` and `e2` in place of `theta`, `e1_bulge` and
+`e2_bulge` in place of `theta_bulge`), the number of draws of the
 returned run as `draws_total`, the domain under `extension_domain` when it
 was judged, and, when the draws were made again, the reason and the first
-run under `extension`.
+run under `extension`. Under `proposal` they record, for each mode, the
+parameters drawn in the cube, those left in the logit coordinates because
+the data barely constrain them, any moved back because the approximation
+could not be built in the cube, and the share of its draws that fell inside
+the prior.
 
 A fast fit is written to `fits/<model>/fast/`, so it never replaces an
 evidence fit of the same model. It writes whether its approximation is
@@ -212,25 +237,35 @@ components, check its result with the evidence mode.
 It computes no evidence, so it refuses `fit.comparison`, and it is not yet
 available for the joint fit of several observations.
 
-The fast mode has known limits. On simulated single-Sérsic galaxies its
-medians agree with those of the evidence mode to 0.1 posterior standard
+The fast mode has known limits. With its earlier approximation, drawn in
+the logit coordinates of the cube, on simulated single-Sérsic galaxies its
+medians agreed with those of the evidence mode to 0.1 posterior standard
 deviations or better on average, and its interval widths to better than 7
-percent in median. On a strongly curved posterior its intervals can come
-out too narrow without a flag, and a mode that none of its local searches
-reaches is missed without a flag. Near a prior bound where the posterior is
-skewed, such as `n = 6`, the end of an interval on the side of the bound can
-stop short of the exact one: on simulated posteriors near the bound of `n`,
-the ends of the 68 % and 95 % intervals on that side fell short by 0.03 to
-0.05 of the half-width on average, and neither the flags nor the precision
-rule see it. There the bootstrap also understates the Monte Carlo error of the ends
-on the side of the bound, so the ratios recorded under `precision` for them
-are too small: in tests on simulated posteriors shaped like single-Sérsic
-fits, for ends within two half-widths of the 68 % interval from the bound,
-their scatter over repeated draws was on average about 1.2 times the
-estimate, and up to about 1.35 times closest to the bound. The fits that the
-rule accepted still met its tolerance there: with other draws, the
-root-mean-square movement of their ends was at most about 0.07 of the
-half-width. For final results, run the evidence mode.
+percent in median; with the approximation drawn in the cube, that comparison
+with the evidence mode has not yet been repeated on simulated galaxies. On a
+strongly curved posterior its intervals can come out too narrow without a
+flag, and a mode that none of its local searches reaches is missed without a
+flag.
+
+Near a prior bound where the posterior is skewed, such as `n = 6` or
+`q = 1`, the end of an interval on the side of the bound used to stop short
+of the exact one. On 100 simulated posteriors shaped like single-Sérsic
+fits near those bounds, each fitted ten times with 2000 draws, the ends of
+the 68 % and 95 % intervals of `n` on the side of the bound now lie within
+0.002 of the half-width of the exact ones on average, against 0.05 short
+with the earlier approximation. Those of `q` still fall short, by about
+0.02 of the half-width on average (0.06 before): `q` enters the shape of a
+galaxy together with its position angle, and near `q = 1` the posterior is
+not close to a Gaussian in the cube. Neither the flags nor the precision
+rule see such a shortfall. Near a bound the bootstrap now comes close to the
+Monte Carlo error of the ends: on posteriors not used to build the method,
+for ends within two half-widths of the 68 % interval from the bound, their
+scatter over repeated draws was 1.10 times the estimate on average, against
+1.36 times with the earlier approximation, so the ratios recorded under
+`precision` for such ends are about 10 percent too small. The ends of the
+position angle of a nearly round galaxy are not judged, so they can be
+imprecise without a flag: read its ellipticity. For final results, run the
+evidence mode.
 
 A proposal trained on simulated galaxies, which the fast mode could use as
 an option in place of the approximation found by its local searches, is in

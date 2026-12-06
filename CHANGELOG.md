@@ -49,6 +49,16 @@ and the project follows Semantic Versioning in spirit.
   from 1.8e-3 of the peak at 2 px to 3.3e-3 at 1 px; above 6 px the 25 px
   kernel leaves out part of the Gaussian, 5.2e-5 of its flux at 7 px and
   4.7e-4 at 8 px.
+* An inference problem declares, through its new `precision_quantities`
+  method, which returns a `PrecisionQuantities` (in
+  `baymorph.fitting.problem`) or None, the quantities whose interval ends the
+  precision rule of the fast mode judges; with None every parameter is
+  judged. `ImageInferenceProblem` takes `ellipses`, pairs of a sampled axis
+  ratio and position angle, and declares for each the two components of the
+  ellipticity in place of the angle. `baymorph.models.geometry` gives
+  `ellipticity_components`, `ellipticity_names` and `sampled_ellipses`, the
+  ellipses of the geometry contract of a model whose axis ratio and angle
+  are both sampled.
 
 ### Changed
 
@@ -98,6 +108,44 @@ and the project follows Semantic Versioning in spirit.
   include the pixel, is refused. A FWHM given with `--gaussian-fwhm-pixels`
   or `gaussian_fwhm_pixels` is the Gaussian before the pixel and is written
   as given.
+* The fast mode draws its approximation in the cube of the prior, instead of
+  in the logit of the cube, for every parameter whose curvature the data
+  dominate. At each mode the curvature and the gradient in the logit
+  coordinates give, by the chain rule, the Gaussian approximation of the
+  likelihood in the cube, whose centre may lie beyond a bound of the prior,
+  where a posterior pressed against the bound has its peak; the draws outside
+  the prior are discarded before any likelihood is computed, and the weights
+  of the mixture compensate the share discarded. A parameter whose curvature
+  comes for more than 90 percent from the logit itself stays in the logit
+  coordinates, and so does every parameter of a mode whose curvature is a
+  fallback. Of the draws of each mode, 10 percent take one angle with a
+  uniform prior over its period, a position angle or the phase of the spiral
+  arms, uniform over that period, in equal parts when there are several:
+  they cover the orientation of a nearly round galaxy. The adaptation keeps
+  each component at half its mass beside its moment-matched update. On
+  simulated posteriors shaped like single-Sérsic fits near the bounds
+  `n = 6` and `q = 1` (100 posteriors, each fitted ten times with 2000
+  draws), the ends of `n` on the side of the bound now lie within 0.002 of
+  the half-width of the exact ones on average, against 0.05 short before;
+  those of `q` still fall short, by about 0.02 (0.06 before). Near a bound,
+  the scatter of the ends over repeated draws is 1.10 times the bootstrap's
+  estimate of it, against 1.36 times. The fits use about 40 percent fewer
+  likelihood evaluations, and 17 percent of them are unreliable, against 55
+  percent; on posteriors spread over the whole prior, 36 percent fewer
+  evaluations and 3 percent unreliable against 15. The diagnostics record
+  under `proposal` how the approximation of each mode was built. The method
+  is recorded as `cube_laplace_psis_v4`.
+* The precision rule of the fast mode judges the two components of the
+  ellipticity of each ellipse of the model, `e1 = g cos 2 theta` and
+  `e2 = g sin 2 theta` with `g = (1 - q) / (1 + q)`, in place of its
+  position angle. The orientation of a nearly round galaxy is free, so the
+  ends of its angle moved with every draw however well its shape was
+  measured, and made the fit imprecise. The ellipses are those of the
+  geometry contracts of `single_sersic`, `sersic_point_source`,
+  `double_sersic` and `bulge_disk`; the models with further shape parameters
+  keep their angles in the rule. The record of the rule lists the judged
+  quantities under `precision["quantities"]`, with `e1` and `e2` in place of
+  `theta` and `e1_bulge` and `e2_bulge` in place of `theta_bulge`.
 
 ### Fixed
 

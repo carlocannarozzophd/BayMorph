@@ -152,6 +152,16 @@ builds for the fit of one image declares that of `fast_extension_domain`, in
 `baymorph.models.validated_domains`. Any other problem, a joint one or an
 `ImageInferenceProblem` built without its `extension_domain` argument,
 declares none, and its flagged first draws are never drawn again.
+Through its `precision_quantities` method, which returns a
+`PrecisionQuantities` (in `baymorph.fitting.problem`) or None, a problem
+declares the quantities whose interval ends the fast mode judges; with None,
+the default, every parameter is judged. An `ImageInferenceProblem` built
+with `ellipses`, pairs of a sampled axis ratio and position angle, declares
+for each the two components of its ellipticity in place of the angle. The
+problem that the pipeline builds for the fit of one image takes the
+ellipses of the geometry contract of its model (`sampled_ellipses`, in
+`baymorph.models.geometry`, beside `ellipticity_components` and
+`ellipticity_names`).
 
 `baymorph.analysis.sky_field` gives the widths that a large-scale sky field
 adds to the values of the fit of one image whose sky correlation was
