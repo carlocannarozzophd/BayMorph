@@ -25,8 +25,11 @@ the light through a gain. They check:
   product and the arguments;
 - the PSF at the target: the coverage of the interval of the intrinsic
   scatter, the variance of the plane at the target, the size systematic of
-  each way, the jackknife, the variants with the checks they would fail and
-  the variants that cannot be made, and the witnesses of a coadd.
+  each way, the gradient term from the effective position of the kernel to
+  the target, which recovers a known gradient and does not take the offset
+  of the reference from an elliptical PSF for one, the jackknife, the
+  variants with the checks they would fail and the variants that cannot be
+  made, and the witnesses of a coadd.
 """
 
 from __future__ import annotations
@@ -207,7 +210,7 @@ def _stamp(evaluator, phase, *, scale=1.0, shear=None):
     return evaluator(x / scale, y / scale) / scale**2
 
 
-def _field(evaluator, peaks, rng, *, tau=0.0, shear=None, quiet=False):
+def _field(evaluator, peaks, rng, *, tau=0.0, shear=None, quiet=False, gradient=None):
     """Return an image of stars, its labels, its excluded pixels and its stars.
 
     The stars lie on a square grid ``SPACING`` px apart at random sub-pixel
@@ -215,11 +218,14 @@ def _field(evaluator, peaks, rng, *, tau=0.0, shear=None, quiet=False):
     ``exp(N(0, tau))``, whose logarithm each star carries as ``ln_size``, of
     peak ``peaks[i]`` times the noise of the sky, 1, with the noise of the sky
     and of the light through ``GAIN``; a quiet field holds only a noise of
-    1e-6, without the noise of the light.
+    1e-6, without the noise of the light. A ``gradient`` ``(b, c)`` adds
+    ``b (x - h) + c (y - h)`` to the ``ln s`` of every star, ``(h, h)`` the
+    centre of the image, without changing the random draws.
     """
     count = len(peaks)
     row_length = math.ceil(math.sqrt(count))
     side = 2 * SPACING + (row_length - 1) * SPACING + 1
+    centre = (side - 1) / 2.0
     peak = _stamp(evaluator, (0.0, 0.0)).max()
     light = np.zeros((side, side))
     stars = []
@@ -229,6 +235,10 @@ def _field(evaluator, peaks, rng, *, tau=0.0, shear=None, quiet=False):
         y = SPACING + SPACING * (index // row_length) + rng.uniform(-0.5, 0.5)
         column, row = math.floor(x + 0.5), math.floor(y + 0.5)
         scale = math.exp(rng.normal(0.0, tau)) if tau > 0.0 else 1.0
+
+        if gradient is not None:
+            scale *= math.exp(gradient[0] * (x - centre) + gradient[1] * (y - centre))
+
         stamp = _stamp(evaluator, (column - x, row - y), scale=scale, shear=shear)
         light[row - STAMP : row + STAMP + 1, column - STAMP : column + STAMP + 1] += (
             value / peak
@@ -1814,8 +1824,11 @@ def _synthetic_check(route, sizes, errors, x, y, **changes) -> PSFCheck:
 
     if route == "stars":
         # The sizes against the common reference, which the scatter and the
-        # plane of a PSF made from the stars read.
+        # plane of a PSF made from the stars read, and the effective position
+        # of its kernel, by default the mean position of the stars.
+        kernel = changes.pop("kernel", (float(np.mean(x)), float(np.mean(y))))
         record["reference"] = {"stars": stars}
+        record["build"]["kernel_position"] = {"x": kernel[0], "y": kernel[1]}
 
     return PSFCheck(identity=_digest(json.dumps(record)), record=record, warnings=())
 
@@ -1897,14 +1910,19 @@ def test_the_size_systematic_follows_each_way() -> None:
     stars = psf_at_target(_synthetic_check("stars", sizes, ERRORS, x, y), target=target)
     tau2 = stars["scatter"]["tau2"]
     plane = stars["plane"]
-    # The value of the plane at the target enters beside its variance when it
-    # lies beyond twice its standard deviation, as it does here by chance,
-    # 2.4 of them, in a set drawn without a gradient.
-    carried = abs(plane["value"]) > 2.0 * plane["sigma"]
-    plane2 = plane["variance"] + (plane["value"] ** 2 if carried else 0.0)
+    gradient = stars["systematic"]["gradient"]
+    # The variance of the plane at the target always enters; the gradient
+    # term, the change of the plane from the effective position of the kernel
+    # to the target, enters as d**2 beyond twice its standard deviation, which
+    # this set, drawn without a gradient, does not reach: d / sigma_d = 1.1.
+    carried = abs(gradient["value"]) > 2.0 * gradient["sigma"]
+    gradient2 = gradient["value"] ** 2 if carried else 0.0
+    plane2 = plane["variance"] + gradient2
 
-    assert stars["systematic"]["plane_value_carried"] is carried
-    assert stars["systematic"]["plane2"] == pytest.approx(plane2)
+    assert not carried
+    assert gradient["carried"] is carried
+    assert stars["systematic"]["plane2"] == pytest.approx(plane["variance"])
+    assert stars["systematic"]["gradient2"] == pytest.approx(gradient2)
     assert stars["systematic"]["variance"] == pytest.approx(tau2 + plane2)
 
     shared = psf_at_target(
@@ -1939,7 +1957,6 @@ def test_the_size_systematic_follows_each_way() -> None:
     assert declared["systematic"]["declared_size2"] == 0.0
     assert "twice" in declared["systematic"]["declared_size_reason"]
     assert declared["systematic"]["variance"] == pytest.approx(tau2 + plane2)
-    assert any("above 0.01" in warning for warning in declared["warnings"])
 
     model = _synthetic_check(
         "file", sizes, ERRORS, x, y, size={"mean": 0.004, "se": 0.002}
@@ -1957,6 +1974,13 @@ def test_the_size_systematic_follows_each_way() -> None:
         0.004**2 + 0.002**2 + 0.003**2
     )
     assert with_stars["systematic"]["colour"] == colour
+
+    # A size systematic above 0.01 warns, as with the scatter of the stars
+    # about the models here, 0.0102; below it, 0.0090 from the stars and
+    # 0.0054 without the scatter, it does not.
+    for result, warned in ((with_stars, True), (declared, False), (without, False)):
+        assert (result["systematic"]["sigma"] > 0.01) is warned
+        assert any("above 0.01" in text for text in result["warnings"]) is warned
     json.dumps([stars, shared, declared, with_stars, without], allow_nan=False)
 
     unreferenced = _synthetic_check("stars", sizes, ERRORS, x, y)
@@ -1964,6 +1988,11 @@ def test_the_size_systematic_follows_each_way() -> None:
         key: value for key, value in unreferenced.record.items() if key != "reference"
     }
     unreferenced = PSFCheck(
+        identity=_digest(json.dumps(record)), record=record, warnings=()
+    )
+    record = {**_synthetic_check("stars", sizes, ERRORS, x, y).record}
+    record["build"] = {"n_effective": 10.0}
+    unplaced = PSFCheck(
         identity=_digest(json.dumps(record)), record=record, warnings=()
     )
 
@@ -1974,6 +2003,7 @@ def test_the_size_systematic_follows_each_way() -> None:
             ValueError,
         ),
         (unreferenced, {}, ValueError),
+        (unplaced, {}, ValueError),
         (model, {"star_level_share": 0.5}, ValueError),
         (model, {"route_f_target_scatter": "all"}, ValueError),
         (model, {"colour_term": {"value": 0.003}}, TypeError),
@@ -1991,33 +2021,200 @@ def test_a_gradient_at_the_target_enters_the_size_systematic() -> None:
     """Size modes with a gradient of 1e-4 per pixel along x across the field.
 
     16 stars at the standard errors of the tile's stars, uniform over 300 x 300
-    px. At the edge of the field, (300, 150), the plane's value, about 0.015,
-    lies beyond twice its standard deviation: the kernel, a mean over the
-    stars, does not follow the gradient there, so the value enters the size
-    systematic as a bias, ``value**2 + sigma_plane**2``, recorded with the
-    reason. At the centre the value lies within twice its standard deviation
-    and only the variance enters.
+    px, the effective position of the kernel at (140, 160). The gradient term
+    ``d = b (x_t - x_K) + c (y_t - y_K)`` and ``sigma_d**2 = g^T Cov(b, c)
+    g``, ``g = (x_t - x_K, y_t - y_K)``, equal a direct computation: the
+    weighted least-squares plane in the uncentred coordinates, weights ``1 /
+    (sigma_i**2 + tau**2)`` with the estimated ``tau``, to 1e-8 relative. At
+    the edge of the field, (300, 150), ``d``, near the true 0.016, lies beyond
+    twice ``sigma_d``: the kernel does not follow the gradient there, so
+    ``d**2`` enters the size systematic beside ``sigma_plane**2``, recorded
+    with the reason. At the position of the kernel the term vanishes. An
+    offset common to every star, as that of the reference from the PSF, moves
+    the value of the plane and leaves ``d`` and ``sigma_d`` as they are.
+    Without a plane there is no term, recorded.
     """
     rng = np.random.default_rng(5250)
     x, y = rng.uniform(0.0, 300.0, (2, len(ERRORS)))
     sizes = 1.0e-4 * (x - 150.0) + rng.normal(0.0, ERRORS)
-    check = _synthetic_check("stars", sizes, ERRORS, x, y)
+    kernel = (140.0, 160.0)
+    check = _synthetic_check("stars", sizes, ERRORS, x, y, kernel=kernel)
 
     edge = psf_at_target(check, target=(300.0, 150.0))
-    centre = psf_at_target(check, target=(150.0, 150.0))
+    tau2 = edge["scatter"]["tau2"]
+    design = np.column_stack([np.ones_like(x), x, y])
+    weights = 1.0 / (ERRORS**2 + tau2)
+    covariance = np.linalg.inv(design.T @ (weights[:, None] * design))
+    beta = covariance @ (design.T @ (weights * sizes))
+    step = np.array([300.0 - kernel[0], 150.0 - kernel[1]])
+    gradient = edge["systematic"]["gradient"]
+    terms = edge["systematic"]
 
-    for result, carried in ((edge, True), (centre, False)):
-        plane = result["plane"]
-        terms = result["systematic"]
-        expected = plane["variance"] + (plane["value"] ** 2 if carried else 0.0)
+    assert gradient["value"] == pytest.approx(beta[1:] @ step, rel=1.0e-8)
+    assert gradient["sigma"] == pytest.approx(
+        math.sqrt(step @ covariance[1:, 1:] @ step), rel=1.0e-8
+    )
+    assert gradient["kernel_position"] == list(kernel)
+    assert gradient["carried"] and "beyond" in gradient["reason"]
+    assert abs(gradient["value"]) > 2.0 * gradient["sigma"]
+    assert gradient["value"] == pytest.approx(0.016, abs=0.005)
+    assert terms["plane2"] == pytest.approx(edge["plane"]["variance"])
+    assert terms["gradient2"] == pytest.approx(gradient["value"] ** 2)
+    assert terms["variance"] == pytest.approx(
+        tau2 + edge["plane"]["variance"] + gradient["value"] ** 2
+    )
 
-        assert terms["plane_value_carried"] is carried
-        assert (abs(plane["value"]) > 2.0 * plane["sigma"]) is carried
-        assert terms["plane2"] == pytest.approx(expected)
-        assert terms["variance"] == pytest.approx(terms["tau_field2"] + expected)
+    at_kernel = psf_at_target(check, target=kernel)["systematic"]
 
-    assert edge["plane"]["value"] == pytest.approx(0.015, abs=0.005)
-    assert "beyond" in edge["systematic"]["plane_reason"]
+    assert at_kernel["gradient"]["value"] == 0.0 == at_kernel["gradient2"]
+    assert not at_kernel["gradient"]["carried"]
+
+    shifted = psf_at_target(
+        _synthetic_check("stars", sizes + 0.02, ERRORS, x, y, kernel=kernel),
+        target=(300.0, 150.0),
+    )
+
+    assert shifted["plane"]["value"] == pytest.approx(edge["plane"]["value"] + 0.02)
+    assert shifted["systematic"]["gradient"]["value"] == pytest.approx(
+        gradient["value"], rel=1.0e-8
+    )
+    assert shifted["systematic"]["gradient"]["sigma"] == pytest.approx(
+        gradient["sigma"], rel=1.0e-8
+    )
+
+    line = psf_at_target(
+        _synthetic_check("stars", sizes, ERRORS, x, 0.5 * x + 3.0, kernel=kernel),
+        target=(300.0, 150.0),
+    )["systematic"]
+
+    assert line["gradient"]["value"] is None and not line["gradient"]["carried"]
+    assert "do not determine a plane" in line["gradient"]["reason"]
+    assert line["gradient2"] == 0.0
+
+
+def test_the_offset_of_the_reference_from_an_elliptical_psf_is_not_a_gradient(
+    psf_reference,
+) -> None:
+    """The gradient term of an elliptical PSF whose stars share one size.
+
+    The first 12 fields of the tile's 16 stars that build with the bounds of
+    the geometry open and pass the comparison (seeds from 4000; none is left
+    out), the exact effective Gaussian of 2.8 px with an axis ratio of 0.8 at
+    0.5 rad dilated by ``exp(N(0, 0.02))``, the target at the centre of the
+    image. The sizes of the stars against the round smooth reference carry
+    its offset from the elliptical PSF: the value of the plane at the target
+    lies beyond twice ``sigma_plane`` in 3 of the 12 fields. The gradient
+    term, the change of the plane from the effective position of the kernel
+    to the target, does not hold that offset. Independent answer: without a
+    gradient ``d`` has zero mean. Tolerance: ``|d|`` beyond twice ``sigma_d``
+    in at most 2 of the 12 fields, and the mean of ``d / sigma_d`` within
+    +/- 1. Here 1 of 12, and +0.58 with a standard deviation of 0.98.
+    """
+    cube = psf_reference.effective_cube(
+        psf_reference.gaussian(2.8, 0.8, 0.5), support=SUPPORT
+    )
+    evaluator = effective_evaluator(cube)
+    ratios, carried, left, number = [], 0, [], 4000
+
+    while len(ratios) < 12 and number < 4040:
+        field = _field(evaluator, TILE, np.random.default_rng(number), tau=0.02)
+        number += 1
+
+        try:
+            build = _build(field)
+        except PSFStageError:
+            left.append(number - 1)
+            continue
+
+        record = _compare(field, build=build)
+
+        if "identity" not in record:
+            left.append(number - 1)
+            continue
+
+        check = PSFCheck(identity=record["identity"], record=record, warnings=())
+        side = field[0].shape[0]
+        result = psf_at_target(check, target=(side / 2.0, side / 2.0))
+        gradient = result["systematic"]["gradient"]
+        ratios.append(gradient["value"] / gradient["sigma"])
+        carried += gradient["carried"]
+
+    assert len(ratios) == 12, left
+    assert carried <= 2, ratios
+    assert abs(np.mean(ratios)) <= 1.0, ratios
+
+
+def test_a_known_gradient_is_recovered_from_the_kernel_to_the_target(exact) -> None:
+    """Stars whose sizes follow a known gradient across the field.
+
+    10 fields of 36 stars on a 6 x 6 grid 60 px apart, the peaks of the tile
+    repeated, of the exact effective Moffat profile of 2.8 px dilated by
+    ``exp(b (x - h) + c (y - h) + N(0, 0.005))``, ``(b, c) = (7e-5, -7e-5)``
+    per pixel and ``(h, h)`` the centre of the image, built with the bounds of
+    the geometry open and compared (seeds from 5600; none stops); the target
+    at (330, 90), 120 px from the centre of the stars along each axis.
+    Independent answer: the known gradient, whose change from the effective
+    position of the kernel to the target is ``b (x_t - x_K) + c (y_t -
+    y_K)``, 0.014 to 0.020 here, with ``(x_K, y_K)`` computed here from the
+    design and the weights of the fit, which give its hat matrix, and the 121
+    phases. Tolerance: in at least 9 of the 10 fields, ``d`` lies beyond
+    twice ``sigma_d``, so that the term is carried, and within twice
+    ``sigma_d`` of the known change. Here ``d / sigma_d`` lies between 4.5
+    and 5.1, and ``d`` within 0.75 ``sigma_d`` of the known change, in all
+    10 fields. The scatter of the sizes is measured about their weighted mean,
+    so it takes in the gradient, 0.0115 against the true 0.005 (median), and
+    holds ``d / sigma_d`` below ``sqrt(N - 1)``, 3.9 for the tile's 16 stars:
+    hence 36.
+    """
+    gradient = (7.0e-5, -7.0e-5)
+    target = (330.0, 90.0)
+    peaks = (TILE * 3)[:36]
+    rows = _phase_rows(np.array([(px, py) for py in PHASES for px in PHASES]))
+    found, stopped, number = [], [], 5600
+
+    while len(found) < 10 and number < 5640:
+        field = _field(
+            exact["evaluator"],
+            peaks,
+            np.random.default_rng(number),
+            tau=0.005,
+            gradient=gradient,
+        )
+        number += 1
+
+        try:
+            build = _build(field)
+        except PSFStageError:
+            stopped.append(number - 1)
+            continue
+
+        record = _compare(field, build=build)
+
+        if "identity" not in record:
+            stopped.append(number - 1)
+            continue
+
+        check = PSFCheck(identity=record["identity"], record=record, warnings=())
+        term = psf_at_target(check, target=target)["systematic"]["gradient"]
+        fit = build.fit
+        coefficients = np.linalg.solve(
+            fit.design.T @ (fit.weights[:, None] * fit.design),
+            fit.design.T * fit.weights,
+        )
+        shares = rows.mean(axis=0) @ coefficients
+        x_k, y_k = shares @ fit.positions
+        known = gradient[0] * (target[0] - x_k) + gradient[1] * (target[1] - y_k)
+
+        assert fit.design @ coefficients == pytest.approx(fit.hat, abs=1.0e-10)
+        assert shares.sum() == pytest.approx(1.0, abs=1.0e-12)
+        assert term["kernel_position"] == pytest.approx([x_k, y_k], abs=1.0e-9)
+
+        found.append(
+            term["carried"] and abs(term["value"] - known) <= 2.0 * term["sigma"]
+        )
+
+    assert len(found) == 10, stopped
+    assert sum(found) >= 9, found
 
 
 def test_the_jackknife_scales_the_spread_of_the_variants() -> None:

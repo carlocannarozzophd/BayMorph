@@ -25,9 +25,10 @@ structure and of the rendering domain, this module holds three checks:
 - the uncertainty of the size of the PSF at the target
   (:func:`psf_at_target`): the intrinsic scatter of the sizes of the stars,
   measured against one common reference (for a PSF made from the stars, its
-  smooth model), a plane in the position, and the size systematic of each
-  way, with the variants of the PSF for the spread of a result
-  (:func:`psf_variants`, :func:`jackknife_sd`).
+  smooth model), a plane in the position, for a PSF made from the stars the
+  change of that plane from the effective position of its kernel to the
+  target, and the size systematic of each way, with the variants of the PSF
+  for the spread of a result (:func:`psf_variants`, :func:`jackknife_sd`).
 
 The definitions they share are public in this module, so that other tools
 use the same ones: the effective PSF of a cube as a continuous function
@@ -89,6 +90,7 @@ from baymorph.preparation.psf.builder import (
     StarsBuild,
     StarsFit,
     _arrays,
+    _coefficients,
     _design,
     _extract,
     _phase_coverage,
@@ -212,10 +214,11 @@ SLOPE_WARNING = 2.0
 on their brightness above which a warning is given."""
 
 PLANE_SIGNIFICANCE = 2.0
-"""Multiple of its standard deviation beyond which the value of the plane of
-the sizes at the target enters the size systematic of a PSF made from the
-stars as a bias, ``value**2 + sigma_plane**2``: a gradient across the field
-that the kernel, a mean over the stars, does not follow at the target."""
+"""Multiple of its standard deviation beyond which the gradient term of a PSF
+made from the stars, ``d``, the difference of the plane of the sizes between
+the target and the effective position of the kernel, enters the size
+systematic as ``d**2``: a gradient across the field that the kernel, an
+affine combination of the stars, does not follow at the target."""
 
 _SPLINE_MODE = "mirror"
 """How the interleaved cube is extended beyond its edges, the same for the
@@ -1715,7 +1718,17 @@ def check_psf_against_stars(
        common reference, the smooth model put on the 121 phases, compared as
        a model of a PSF from a file: the sizes from which
        :func:`psf_at_target` takes the scatter of the stars and the plane,
-       recorded in ``record["reference"]`` without a state.
+       recorded in ``record["reference"]`` without a state; and the
+       effective position of the kernel, ``(x_K, y_K) = sum_i abar_i (x_i,
+       y_i)`` at the window centroids of the stars of the build, ``abar_i``
+       the mean over the 121 phases of the weight ``a_i(p) = x(p)^T A_i`` of
+       star ``i`` in the kernel at the phase ``p``, ``x(p) = (1, p_x, p_y,
+       p_x**2, p_x p_y, p_y**2)`` and ``A = (X^T W X)^-1 X^T W`` the
+       coefficients of the phase regression without the clipping, so that
+       ``sum_i abar_i = 1``: the renderer convolves every phase, so an
+       extended target sees all of them. It is recorded in
+       ``record["build"]["kernel_position"]``. A PSF from a file has no such
+       position: its models are made at each star.
 
     Over the stars, for each mode, the inverse-variance mean (weights
     ``1 / sigma_i**2``, ``sigma_i`` the standard error of the fit), its
@@ -2157,6 +2170,7 @@ def _inputs_from_build(
         "n_effective": float(build.psf.record["regression"]["n_effective"]),
         "width": build.psf.width,
         "floor": float(fit.floor),
+        "kernel_position": _kernel_position(fit),
     }
     record["smooth"] = {
         **smooth.as_record(),
@@ -2174,6 +2188,38 @@ def _inputs_from_build(
     record["entries"] = sorted(entries, key=lambda item: item["index"])
 
     return inputs, {"psf": build.psf.identity}, smooth
+
+
+def _kernel_position(fit: StarsFit) -> dict[str, Any]:
+    """Return the effective position of the kernel of a PSF made from the stars.
+
+    The kernel at the phase ``p`` is the affine combination of the stars
+    ``sum_i a_i(p) p_i``, ``a_i(p) = x(p)^T A_i``, with the coefficients of the
+    phase regression without the clipping, ``A = (X^T W X)^-1 X^T W``, whose
+    weights sum to 1 at every phase. The renderer convolves every phase, so an
+    extended target sees all of them: their mean over the 121 phases,
+    ``abar_i``, also sums to 1, and ``sum_i abar_i (x_i, y_i)``, at the window
+    centroids of the stars, is where a plane of the sizes of the stars gives
+    the size of the kernel.
+    """
+    coefficients = _coefficients(
+        fit.design, fit.weights, np.zeros(len(fit.weights), dtype=bool)
+    )
+    shares = _design(_GRID).mean(axis=0) @ coefficients
+    x, y = shares @ fit.positions
+
+    return {
+        "x": float(x),
+        "y": float(y),
+        "rule": (
+            "sum_i abar_i (x_i, y_i) over the stars of the build at their window "
+            "centroids, abar_i the mean over the 121 phases of the weight x(p)^T "
+            "A_i of star i in the kernel at the phase p, A = (X^T W X)^-1 X^T W "
+            "the coefficients of the phase regression without the clipping; the "
+            "weights sum to 1, so under a plane of the sizes of the stars the size "
+            "of the kernel is the plane's at this position"
+        ),
+    }
 
 
 def _inputs_from_models(
@@ -2903,21 +2949,31 @@ def psf_at_target(
       (Viechtbauer, 2007): the values of ``tau**2`` at which ``Q`` equals the
       5 and 95 per cent quantiles of chi-square with ``N - 1`` degrees of
       freedom, each truncated at zero;
-    - a plane in ``x`` and ``y`` through the size modes, weights
+    - a plane ``m = a + b x + c y`` through the size modes, weights
       ``1 / (sigma_i**2 + tau**2)``, centred on the target, so that its
       intercept is its value at the target and ``sigma_plane**2`` the
       variance of that value, the uncertainty of the mean included; its
-      slopes, their errors and their significance are recorded;
+      slopes, their errors, their covariance and their significance are
+      recorded;
     - for a PSF made from the stars, the size systematic
-      ``sigma_sys**2 = tau_field**2 + tau_rest**2 / N_eff + P``, ``N_eff``
-      the effective number of stars of the build: the target is one more
-      star, so the scatter it shares with the field enters whole, and the
-      part that belongs to each star alone, ``tau_rest``, averages over the
-      stars of the kernel. ``tau_field = tau`` unless a star-level share of
-      ``tau**2`` is declared. ``P = sigma_plane**2``, or ``value**2 +
-      sigma_plane**2`` when the value of the plane at the target lies beyond
-      twice ``sigma_plane``: a gradient that the kernel, a mean over the
-      stars, does not follow at the target, recorded with the reason;
+      ``sigma_sys**2 = tau_field**2 + tau_rest**2 / N_eff + sigma_plane**2 +
+      G``, ``N_eff`` the effective number of stars of the build: the target
+      is one more star, so the scatter it shares with the field enters
+      whole, and the part that belongs to each star alone, ``tau_rest``,
+      averages over the stars of the kernel. ``tau_field = tau`` unless a
+      star-level share of ``tau**2`` is declared. ``G`` is the gradient
+      term: the kernel is an affine combination of the stars, so under the
+      plane its size is the plane's at its effective position ``(x_K,
+      y_K)``, which the comparison records, and ``d = b (x_t - x_K) + c (y_t
+      - y_K)`` is the size of the plane at the target less that of the
+      kernel, in which the intercept, where the offset of the common
+      reference from the PSF sits, cancels; its variance is ``sigma_d**2 =
+      g^T Cov(b, c) g``, ``g = (x_t - x_K, y_t - y_K)``, with the covariance
+      of the slopes of the same fit. ``G = d**2`` when ``|d|`` lies beyond
+      twice ``sigma_d``, a gradient that the kernel does not follow at the
+      target, and 0 otherwise; ``d``, ``sigma_d``, ``(x_K, y_K)`` and the
+      reason are recorded. When the positions of the stars do not determine
+      a plane, there is no gradient term, recorded;
     - for a PSF from a file, ``sigma_sys**2 = m**2 + SE**2 + tau**2 +
       colour**2``, ``m`` and ``SE`` the mean size mode and its standard
       error: how well the stars confirm the size of the model, the scatter
@@ -2968,9 +3024,10 @@ def psf_at_target(
     dict
         JSON-compatible: ``route``; ``scatter``, ``tau``, ``tau2``, its
         interval and the weighted mean; ``plane``, the value at the target,
-        ``sigma_plane``, the slopes with their errors and significance;
-        ``systematic``, ``sigma_sys`` with its terms; ``declared``, the
-        declared inconclusive modes with ``sqrt(m**2 + SE**2)``;
+        ``sigma_plane``, the slopes with their errors, covariance and
+        significance; ``systematic``, ``sigma_sys`` with its terms, for a PSF
+        made from the stars the gradient term in ``gradient``; ``declared``,
+        the declared inconclusive modes with ``sqrt(m**2 + SE**2)``;
         ``witnesses``; ``warnings``; and the words of the rule.
 
     Raises
@@ -2980,7 +3037,7 @@ def psf_at_target(
     ValueError
         If an argument is outside its range, or belongs to the other way, or
         the comparison of a PSF made from the stars lacks the sizes against
-        its reference.
+        its reference or the effective position of its kernel.
     PSFStageError
         If fewer than three stars carry a size mode.
     """
@@ -3023,6 +3080,8 @@ def psf_at_target(
         else _positive("target_psf_size", target_psf_size)
     )
 
+    kernel = None
+
     if route == "stars":
         reference = check.record.get("reference")
 
@@ -3033,6 +3092,20 @@ def psf_at_target(
                 "check_psf_against_stars writes it."
             )
 
+        built = check.record.get("build")
+        position = built.get("kernel_position") if isinstance(built, Mapping) else None
+
+        if not isinstance(position, Mapping) or not {"x", "y"} <= set(position):
+            raise ValueError(
+                "The comparison of a PSF made from the stars must hold the effective "
+                "position of its kernel, record['build']['kernel_position'], as "
+                "check_psf_against_stars writes it."
+            )
+
+        kernel = (
+            _finite("record['build']['kernel_position']['x']", position["x"]),
+            _finite("record['build']['kernel_position']['y']", position["y"]),
+        )
         sizes = reference["stars"]
         source = "the sizes of the stars against the common smooth reference"
     else:
@@ -3090,25 +3163,18 @@ def psf_at_target(
         n_effective = float(check.record["build"]["n_effective"])
         rest = (share or 0.0) * tau2
         field_part = tau2 - rest
-        detected = abs(plane["value"]) > PLANE_SIGNIFICANCE * plane["sigma"]
-        plane_term = plane["variance"] + (plane["value"] ** 2 if detected else 0.0)
+        gradient = _gradient(plane, kernel, (tx, ty))
+        gradient_term = gradient["value"] ** 2 if gradient["carried"] else 0.0
         terms.update(
             tau_field2=field_part,
             tau_rest2=rest,
             n_effective=n_effective,
-            plane2=plane_term,
-            plane_value_carried=detected,
-            plane_reason=(
-                f"the value of the plane at the target lies beyond "
-                f"{PLANE_SIGNIFICANCE:g} of its standard deviations: a gradient that "
-                "the kernel does not follow, carried as value^2 + sigma_plane^2"
-                if detected
-                else f"the value of the plane at the target lies within "
-                f"{PLANE_SIGNIFICANCE:g} of its standard deviations: sigma_plane^2"
-            ),
+            plane2=plane["variance"],
+            gradient2=gradient_term,
+            gradient=gradient,
             star_level_share=share,
         )
-        variance = field_part + rest / n_effective + plane_term
+        variance = field_part + rest / n_effective + plane["variance"] + gradient_term
 
         if "size" in declared:
             terms["declared_size2"] = 0.0
@@ -3257,6 +3323,7 @@ def _plane(
             "sigma": math.sqrt(1.0 / total),
             "slopes": None,
             "slope_errors": None,
+            "slope_covariance": None,
             "significance": None,
             "reason": (
                 "the positions of the stars do not determine a plane: the weighted "
@@ -3269,6 +3336,7 @@ def _plane(
     errors = np.sqrt(np.diag(covariance))
     slopes = beta[1:] / scale
     slope_errors = errors[1:] / scale
+    slope_covariance = covariance[1:, 1:] / scale**2
 
     return {
         "value": float(beta[0]),
@@ -3276,9 +3344,71 @@ def _plane(
         "sigma": float(errors[0]),
         "slopes": [float(value) for value in slopes],
         "slope_errors": [float(value) for value in slope_errors],
+        "slope_covariance": [
+            [float(value) for value in row] for row in slope_covariance
+        ],
         "significance": [float(value) for value in beta[1:] / errors[1:]],
         "unit": "ln s per pixel of the image",
     }
+
+
+def _gradient(
+    plane: Mapping[str, Any],
+    kernel: tuple[float, float],
+    target: tuple[float, float],
+) -> dict[str, Any]:
+    """Return the gradient term of a PSF made from the stars at the target.
+
+    ``d = b (x_t - x_K) + c (y_t - y_K)``, the slopes of the plane times the
+    step ``g`` from the effective position of the kernel to the target, with
+    ``sigma_d**2 = g^T Cov(b, c) g``; carried as ``d**2`` when ``|d|`` lies
+    beyond :data:`PLANE_SIGNIFICANCE` times ``sigma_d``. Without a plane, no
+    term.
+    """
+    step = np.array([target[0] - kernel[0], target[1] - kernel[1]])
+    result: dict[str, Any] = {
+        "kernel_position": [kernel[0], kernel[1]],
+        "step": [float(step[0]), float(step[1])],
+        "rule": (
+            "d = b (x_t - x_K) + c (y_t - y_K), the slopes of the plane times the "
+            "step g from the effective position of the kernel to the target, "
+            "sigma_d^2 = g^T Cov(b, c) g from the same fit: the kernel is an affine "
+            "combination of the stars, so under the plane its size is the plane's "
+            "at its effective position, and the intercept, where the offset of the "
+            "common reference from the PSF sits, cancels in the difference"
+        ),
+    }
+
+    if plane["slopes"] is None:
+        result.update(
+            value=None,
+            sigma=None,
+            carried=False,
+            reason=(
+                "the positions of the stars do not determine a plane: no gradient "
+                "term"
+            ),
+        )
+
+        return result
+
+    value = float(np.asarray(plane["slopes"]) @ step)
+    sigma = math.sqrt(float(step @ np.asarray(plane["slope_covariance"]) @ step))
+    carried = abs(value) > PLANE_SIGNIFICANCE * sigma
+    result.update(
+        value=value,
+        sigma=sigma,
+        carried=carried,
+        reason=(
+            f"d lies beyond {PLANE_SIGNIFICANCE:g} of its standard deviations: a "
+            "gradient that the kernel does not follow at the target, carried as d^2"
+            if carried
+            else f"d lies within {PLANE_SIGNIFICANCE:g} of its standard deviations: "
+            "no gradient term"
+        ),
+    )
+
+    return result
 
 
 def _witnesses(
@@ -3927,7 +4057,11 @@ def rule() -> dict[str, Any]:
                 "interim tolerances; a fail stops, an inconclusive mode stops unless "
                 "declared; for a PSF made from the stars, the size of every star "
                 "also against one common reference, its smooth model on the 121 "
-                "phases compared as a model from a file, without a state"
+                "phases compared as a model from a file, without a state, and the "
+                "effective position of the kernel, sum_i abar_i (x_i, y_i), abar_i "
+                "the mean over the 121 phases of the weight x(p)^T A_i of star i in "
+                "the kernel at the phase p, A = (X^T W X)^-1 X^T W the coefficients "
+                "of the phase regression without the clipping"
             ),
         },
         "target": {
@@ -3942,11 +4076,14 @@ def rule() -> dict[str, Any]:
                 "tau^2 by Paule-Mandel on the size modes, Q(tau^2) = N - 1, with the "
                 "Q-profile interval at scatter_level, the sizes against the model at "
                 "each star from a file and against the common smooth reference from "
-                "the stars; a plane in x, y centred on the target, weights 1 / "
+                "the stars; a plane a + b x + c y centred on the target, weights 1 / "
                 "(sigma_i^2 + tau^2), its intercept variance sigma_plane^2; from the "
-                "stars sigma_sys^2 = tau_field^2 + tau_rest^2 / N_eff + P, P = "
-                "sigma_plane^2, or value^2 + sigma_plane^2 when the value of the "
-                "plane at the target exceeds plane_significance sigma_plane; from a "
+                "stars sigma_sys^2 = tau_field^2 + tau_rest^2 / N_eff + "
+                "sigma_plane^2 + G, G = d^2 when |d| exceeds plane_significance "
+                "sigma_d and 0 otherwise or without a plane, d = b (x_t - x_K) + c "
+                "(y_t - y_K) the change of the plane from the effective position of "
+                "the kernel (x_K, y_K) to the target, in which the intercept cancels, "
+                "sigma_d^2 = g^T Cov(b, c) g, g = (x_t - x_K, y_t - y_K); from a "
                 "file sigma_sys^2 = m^2 + SE^2 + tau^2 + colour^2, tau^2 only with "
                 "the scatter of the stars; a declared inconclusive mode is recorded "
                 "with sqrt(m^2 + SE^2), None without a mean or a standard error, "
