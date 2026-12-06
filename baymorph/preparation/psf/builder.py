@@ -641,9 +641,9 @@ def rule() -> dict[str, Any]:
             "blended into the profile of the stars interpolated at the distance "
             "from the displaced centre with the weight clip((d - wing_start) / "
             "wing_blend, 0, 1), negative values set to zero, normalised; the "
-            "share of the sum of each phase before the clip that the zero "
-            "removes and its lowest value over its peak recorded, with a "
-            "warning when a share exceeds clipped_warning; the profile is set "
+            "share of the sum of each phase before the clip that setting them "
+            "to zero removes and its lowest value over its peak recorded, with "
+            "a warning when a share exceeds clipped_warning; the profile is set "
             "to zero where negative and beyond the last ring edge"
         ),
         "profile": (
@@ -2899,6 +2899,7 @@ def _count(name: str, value: Any, *, least: int) -> int:
 
 
 __all__ = [
+    "CLIPPED_WARNING",
     "CLIP_PASSES",
     "CORE_RADIUS",
     "FLOOR_INTERVAL",

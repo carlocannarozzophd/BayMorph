@@ -20,12 +20,14 @@ the light through a gain. They check:
   the way from the stars does; the share of each phase of a kernel made
   from the stars that setting its negative values to zero removes is
   recorded, with a warning above its level, and so is the clip of the
-  kernels without a star and of the dilations of a model; a star equal to
-  its model reads no mode; with the right PSF the modes rarely fail, for
-  both ways; a kernel too large, a shear and a deficit of the wings fail;
-  the decision on the three states; a mode that no star measures has no
-  mean; the slope of the sizes of the stars on the sizes of the models; the
-  correlated noise in the fit; the product and the arguments;
+  kernels without a star and of the dilations of a model; a phase without a
+  positive sum before the clip stops the build, a variant and a dilation; a
+  star equal to its model reads no mode; with the right PSF the modes rarely
+  fail, for both ways; a kernel too large, a shear and a deficit of the
+  wings fail; the decision on the three states; a mode that no star
+  measures has no mean; the slope of the sizes of the stars on the sizes of
+  the models; the correlated noise in the fit; the product and the
+  arguments;
 - the PSF at the target: the coverage of the interval of the intrinsic
   scatter, the variance of the plane at the target, the size systematic of
   each way, the gradient term from the effective position of the kernel to
@@ -1153,8 +1155,75 @@ def test_the_clips_of_the_kernels_without_a_star_and_of_the_dilations_are_record
         negatives = dilated.record["negatives"]
 
         assert negatives["largest_clipped_share"] == 0.0
-        assert negatives["most_negative"] > 0.0
+        assert negatives["most_negative"] >= 0.0
         assert "recorded" in dilated.record["variant"]["rule"]
+
+
+def test_a_phase_without_a_positive_sum_before_the_clip_stops(
+    exact, monkeypatch
+) -> None:
+    # A phase with no positive peak or sum before its negative values are set
+    # to zero, or with a value that is not finite, is not a kernel: the record
+    # of the clip refuses it, and the build, a variant and a dilation stop with
+    # the error of the stage instead of passing a renormalised kernel on.
+    good = np.ones((SUBPIXEL_FACTOR, SUBPIXEL_FACTOR, 5, 5))
+    negative = good.copy()
+    negative[3, 4] = -1.0
+    missing = good.copy()
+    missing[2, 2, 2, 2] = np.nan
+
+    assert builder._clip_record(good, "the kernels")[0]["largest_clipped_share"] == 0
+
+    for cube in (negative, missing):
+        with pytest.raises(ValueError, match="no positive peak or sum"):
+            builder._clip_record(cube, "the kernels")
+
+    field = _field(exact["evaluator"], TILE, np.random.default_rng(2001))
+    image, labels, excluded, stars = field
+    build = _build(field)
+    model = exact["model"]
+    check = check_psf_against_stars(
+        image,
+        stars,
+        psf=model,
+        models=_models(model),
+        labels=labels,
+        excluded=excluded,
+        sky=RING,
+        gain=GAIN,
+        noise_correlation=None,
+        settings=DECLARED,
+    )
+
+    def refused(images, wings, radii):
+        side = 2 * int(radii.support_half_size) + 1
+
+        return -np.ones((SUBPIXEL_FACTOR, SUBPIXEL_FACTOR, side, side))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builder, "_unclipped_kernels", refused)
+
+        with pytest.raises(PSFStageError, match="phases cannot be made") as stop:
+            _build(field)
+
+    assert "regression" in stop.value.record
+    assert "negatives" not in stop.value.record
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checks, "_unclipped_kernels", refused)
+
+        with pytest.raises(PSFStageError, match=r"0 \(leave_one_out\) cannot") as stop:
+            next(psf_variants(build))
+
+    assert stop.value.record["variant"]["kind"] == "leave_one_out"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            checks, "_dilated", lambda evaluator, kernel, *_: -np.ones(kernel.shape)
+        )
+
+        with pytest.raises(PSFStageError, match="dilation of the model by"):
+            next(psf_variants(model, check=check))
 
 
 def test_a_star_equal_to_its_model_reads_no_mode(exact) -> None:

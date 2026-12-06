@@ -3918,13 +3918,10 @@ def _variants_from_model(psf: ImagePSF, check: PSFCheck) -> Iterator[ImagePSF]:
     for sign in (1.0, -1.0):
         scale = math.exp(sign * se)
         unclipped = np.empty(psf.cube.shape)
-        cube = np.empty(psf.cube.shape)
 
         for index, (px, py) in enumerate(_GRID):
             j, i = divmod(index, _FACTOR)
             unclipped[j, i] = _dilated(evaluator, psf.cube[j, i], (px, py), half, scale)
-            kept = np.clip(unclipped[j, i], 0.0, None)
-            cube[j, i] = kept / kept.sum()
 
         try:
             negatives, warnings = _clip_record(unclipped, "the kernels of the variant")
@@ -3933,6 +3930,13 @@ def _variants_from_model(psf: ImagePSF, check: PSFCheck) -> Iterator[ImagePSF]:
                 f"The dilation of the model by {scale:.6f} cannot be made: {error}",
                 record={},
             ) from error
+
+        cube = np.empty(psf.cube.shape)
+
+        for j in range(_FACTOR):
+            for i in range(_FACTOR):
+                kept = np.clip(unclipped[j, i], 0.0, None)
+                cube[j, i] = kept / kept.sum()
 
         identity = stage_identity(
             stage=PSF_STAGE,

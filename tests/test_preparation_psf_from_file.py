@@ -17,8 +17,8 @@ cube with the exact effective PSF at every sub-pixel phase. They check:
   orientation, the refusals of files and declarations, and the warning on
   the light beyond the support; every product passes the centring of its
   phases;
-- the wings from the profile of the stars, with the flux that setting a
-  negative ring of it to zero adds, the identity, and the reading of the
+- the wings from the profile of the stars, with the flux that setting the
+  negative rings of it to zero adds, the identity, and the reading of the
   resampling of an image from its opening, whose reading ``"unknown"`` the
   route refuses until the caller declares the resampling.
 
@@ -1552,32 +1552,34 @@ def test_wings_from_stars_is_public_and_rebuilds_the_wings(
         wings_from_stars(np.array(exact), profile, footprint_radius=9.0)
 
 
-def test_a_negative_ring_of_the_stars_is_recorded_with_the_wings(
+def test_the_negative_rings_of_the_stars_are_recorded_with_the_wings(
     psf_reference, truths
 ) -> None:
-    """A ring of the profile of the stars below zero, beyond the reach of the file.
+    """Negative rings of the stars, in the blend at the reach of the file and beyond.
 
     The exact Moffat of 2.34 px is the converted cube, and its own profile, in
     rings of 1 px from 8 to 31 px, that of the stars; the file reaches r_in =
-    20.8 px, so beyond r_in both weights of the blend are 1 and the zero phase
-    is the profile of the stars times the window flux. The ring from 23 to
-    24 px is made negative: setting it to zero changes neither the cube nor
-    the ratio of the stars to the file, fitted inside r_in, so only the record
-    shows it. Independent answer: the flux that setting it to zero adds to the
-    zero phase is minus its value times the window flux times the sum over the
-    pixels of its weight in the linear interpolation in radius, over the sum
-    of the zero phase before the normalisation; 0 without a negative ring.
+    20.8 px, so the profile of the stars enters the zero phase with the weight
+    b1 b2 times the window flux, b1 = clip((d - 6) / 2, 0, 1) and b2 =
+    clip((d - 18.8) / 2, 0, 1). The rings from 19 to 20 px, inside that blend,
+    and from 23 to 24 px, beyond it, are made negative: setting them to zero
+    changes neither the cube nor the ratio of the stars to the file, fitted
+    inside r_in - 2 px, so only the record shows it. Independent answer: the
+    flux that setting them to zero adds to the zero phase is minus their
+    values times the window flux times the sum over the pixels of b1 b2 times
+    their weights in the linear interpolation in radius, over the sum of the
+    zero phase before the normalisation; 0 without a negative ring.
     Tolerance: 1e-12 relative.
     """
     exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
     edges = np.arange(8.0, 32.0)
     profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
-    ring = 15
+    rings = [11, 15]
     changed = {}
 
-    for name, value in (("negative", -profile.value[ring]), ("zero", 0.0)):
+    for name, value in (("negative", -profile.value[rings]), ("zero", 0.0)):
         values = profile.value.copy()
-        values[ring] = value
+        values[rings] = value
         changed[name] = StarProfile(
             radius=profile.radius,
             value=values,
@@ -1596,19 +1598,21 @@ def test_a_negative_ring_of_the_stars_is_recorded_with_the_wings(
     half = exact.shape[-1] // 2
     offsets = np.arange(exact.shape[-1]) - half
     distance = np.hypot(*np.meshgrid(offsets, offsets))
-    unit = np.zeros(len(profile.radius))
-    unit[ring] = 1.0
-    weight = np.interp(distance, profile.radius, unit)
+    lost = np.zeros(len(profile.radius))
+    lost[rings] = profile.value[rings]
+    blend = np.clip((distance - 6.0) / 2.0, 0.0, 1.0) * np.clip(
+        (distance - 18.8) / 2.0, 0.0, 1.0
+    )
     window = slice(half - 13, half + 14)
     expected = (
-        profile.value[ring]
+        (blend * np.interp(distance, profile.radius, lost)).sum()
         * exact[5, 5][window, window].sum()
-        * weight.sum()
         / record["kernel_sum_before_normalisation"]
     )
+    inner = np.interp(distance, profile.radius, np.eye(len(profile.radius))[11]) > 0
 
-    assert (profile.inner[ring], profile.outer[ring]) == (23.0, 24.0)
-    assert profile.radius[ring - 1] > 20.8 and profile.radius[ring + 1] < 31.0
+    assert profile.inner[rings].tolist() == [19.0, 23.0]
+    assert 0.0 < blend[inner].max() < 1.0 and profile.radius[16] < 31.0
     assert np.array_equal(cube, same)
     assert record["ratio"] == zeroed["ratio"]
     assert record["negative_rings_flux"] == pytest.approx(expected, rel=1e-12)

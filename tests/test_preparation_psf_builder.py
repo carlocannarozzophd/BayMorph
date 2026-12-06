@@ -437,13 +437,12 @@ def test_noise_free_stars_give_the_exact_cube_within_the_phase_model_error(
 def test_noise_free_stars_leave_no_negative_value_to_clip(grid_light) -> None:
     """The 25 stars without noise of the test above, with its settings.
 
-    Independent answer: the stars are the exact effective Moffat profile,
-    positive over the support, without noise, so their kernels hold no
-    negative value: setting the negative values to zero removes nothing, a
-    share of exactly 0 at every phase, without a warning, and the lowest
-    value of every phase is positive (4.4e-6 of its peak, measured).
-    Tolerance: none, the share is exactly 0. The rule of the kernels says
-    that the clip is recorded.
+    The stars are the exact effective Moffat profile, positive over the
+    support, so their kernels are expected to hold no negative value: the
+    share that setting the negative values to zero removes is 0 at every
+    phase, and there is no warning. The lowest value of a phase is 4.4e-6 of
+    its peak here, a measured margin, not a bound derived from the error of
+    the phase model. The rule of the kernels says that the clip is recorded.
     """
     image, labels, excluded = _grid_field(
         grid_light, flux=1.0e5, ring_noise=1.0e-3, seed=5
