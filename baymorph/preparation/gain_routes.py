@@ -21,9 +21,10 @@ frames of the SDSS. Each function cites the public documentation it follows.
 The systematic uncertainty of each route is one module constant, stated, not
 measured: images of known gain are to measure it.
 
-The drizzle route also computes witnesses of its own value, which bracket the
-gain from below and from above; a gain outside that bracket by more than
-three of its standard deviations does not vote.
+The drizzle route also computes witnesses of its own value, which check the
+gain from below and bound it from above; a gain beyond either by more than
+three combined standard deviations, of the route and of the witness itself,
+does not vote.
 """
 
 from __future__ import annotations
@@ -54,8 +55,11 @@ from baymorph.preparation.header import read_celestial_wcs, read_pixel_scales
 from baymorph.preparation.noise import (
     PLATEAU_LAGS,
     STABILITY_LAG,
+    kernel_amplitude,
     plateau_statistic,
     short_lag_sum,
+    simulation_side,
+    stationary_replicas,
 )
 from baymorph.stats.robust import robust_sigma
 
@@ -414,9 +418,13 @@ about it."""
 
 INVERSE_VARIANCE_RANGE = (0.67, 1.5)
 """Range of ``F_w / K_res`` within which the drizzle route reads the weight
-map as an inverse variance of the image, whose weight factor ``F_w`` then
-bounds the resampling factor from below; outside it, the weight map is read
-as a map of exposure time, which serves the coverage only. A choice."""
+map as an inverse variance of the image, whose weight factor ``F_w`` is then
+the lower witness of the gain: ``F_w`` estimates the resampling factor within
+a few per cent when the weights hold every term of the noise of the sky, lies
+above it when the coverage of the exposures is uneven, and bounds it from
+below only when the weights leave terms of the noise out. Outside the range,
+the weight map is read as a map of exposure time, which serves the coverage
+only. A choice."""
 
 ERROR_WEIGHT_SHARE = 0.01
 """Share of the brightest pixels of the fit region whose median weight the
@@ -438,8 +446,10 @@ the weights hold the noise of the source: a choice."""
 
 BRACKET_SIGMAS = 3.0
 """A drizzled gain below its lower witness, or above its upper witness, by
-more than this many standard deviations of the route does not vote: a
-choice."""
+more than this many combined standard deviations does not vote: a choice. The
+combined sigma of a side is ``hypot(sigma, sigma_w)``, of the sigma of the
+route and of the scatter ``sigma_w`` of the witness of that side over
+:data:`WITNESS_SKIES` simulated skies."""
 
 BRACKET_WIDTH_NOTE = 0.10
 """The drizzle route adds a note when a witness of its gain lies farther than
@@ -448,12 +458,31 @@ BRACKET_WIDTH_NOTE = 0.10
 SKY_KERNEL_MINIMUM_PIXELS = 10_000
 """Fewest pixels of the sky region on which the drizzle route computes its sky
 kernel witness, the upper side of its bracket: a choice. The bracket judges
-the witness with the sigma of the route alone, so that a correct gain fails
-the upper side in under about 1 per cent of skies: on skies of noise
-resampled by a 3 x 3 filter the witness scatters by 9.5, 4.7 and 2.4 per
-cent at 2 500, 10 000 and 40 000 pixels (computed on 60 simulated skies of
-each size), and 3 sigma of the route, about 11.5 per cent, is 2.4 times the
-scatter at 10 000 pixels."""
+the witness with the combined sigma, which holds the scatter of the witness
+itself, so a small sky makes the check loose rather than wrong. The relative
+scatter of the witness is 9.5, 4.7 and 2.4 per cent at 2 500, 10 000 and
+40 000 pixels on skies of noise resampled by a 3 x 3 filter (computed on 60
+simulated skies of each size), and 4.6 to 5.1, 3.3 to 3.6 and 2.3 to 2.7 per
+cent at 10 203, 20 304 and 40 379 pixels on skies drizzled with drizzlepac's
+``tdriz`` from four exposures with random dithers (computed on 195 to 200
+skies for each of three kernels). With the route sigma of 3.84 per cent of
+the Gaussian kernel at a pixfrac of 0.8, a scale ratio of 0.6 and four
+exposures, three combined sigma let a gain pass up to 36 per cent above the
+witness at 2 500 pixels, against 20 per cent at 10 000 pixels and 14 per cent
+at 40 000 (computed from the scatter on the 3 x 3 filter): on fewer pixels
+the witness would hardly bound the gain."""
+
+WITNESS_SKIES = 50
+"""Number of simulated skies over which the drizzle route takes the scatter of
+each witness of its bracket, the standard deviation of ``ln`` of the witness:
+a choice. A standard deviation from 50 normal draws has a relative standard
+error of 10.1 per cent (``sqrt(1 - c4**2) / c4``, ``c4`` the ratio of the
+mean of the sample standard deviation of 50 draws to the true one;
+computed)."""
+
+WITNESS_SEED = 161_803
+"""Seed of the simulated skies of the scatter of the witnesses, the default of
+``witness_seed`` of :func:`drizzle_gain`."""
 
 WEIGHT_MODE_BIN = 0.01
 """Width of the bins of the histogram of the weights, as a fraction of the
@@ -1361,6 +1390,7 @@ def drizzle_gain(
     output_pixel_scale: float,
     single_pointing: bool = False,
     seed: int = DRIZZLE_SEED,
+    witness_seed: int = WITNESS_SEED,
 ) -> GainRoute:
     """Return the drizzle route: ``g = T x K_res`` for a drizzled HST image.
 
@@ -1439,15 +1469,26 @@ def drizzle_gain(
       on the sky region, reading ``1 / weight`` as the variance of a pixel in
       the unit of the image, and ``T F_w``. When ``F_w / K_res`` lies within
       :data:`INVERSE_VARIANCE_RANGE`, the weight map is an inverse variance
-      and ``F_w`` bounds ``K_res`` from below, since such a map leaves out
-      terms of the noise of the sky, and with weights that hold every term
-      ``F_w`` lies about 1 per cent below ``K_res`` where the weights vary
-      with the dither pattern (computed with drizzlepac's ``tdriz``); a note
-      then says that ``g = T x K_res`` assumes equal
-      weights of the exposures at the target, a coefficient of variation
-      ``c`` of which makes ``g`` high by the factor ``1 + c**2``. Outside that
-      range the weight map is read as a map of exposure time: ``F_w`` is no
-      witness, and the map serves the coverage only;
+      and ``F_w`` is the lower witness: it estimates ``K_res`` within a few
+      per cent when the weights hold every term of the noise of the sky, lies
+      above it when the coverage of the exposures is uneven, and bounds it
+      from below only when the weights leave terms of the noise out. On skies
+      drizzled with drizzlepac's ``tdriz`` from four exposures with random
+      dithers, with weights that hold every term of the noise of the sky, the
+      median of ``ln(F_w / (g / T))``, ``g`` the true gain, is +2.5 to +2.8
+      per cent at a pixfrac of 0.8 and +1.5 to +1.8 per cent for the square
+      kernel at a pixfrac of 1.0, on skies of 2 520 to 40 379 pixels; in the
+      10 configurations where a bracket judged with the sigma of the route
+      alone refused skies of 20 304 or 40 379 pixels, ``F_w`` lay 3.5 to
+      12.9 per cent above ``g / T`` on skies of 10 203 to 40 379 pixels, and
+      in 8 of them two dither phases lay within 0.08 input pixels of each
+      other, against a median of 0.19 over all configurations (computed on
+      195 to 200 configurations for each of three kernels). A note then says
+      that ``g = T x K_res`` assumes equal weights of the exposures at the
+      target, a coefficient of variation ``c`` of which makes ``g`` high by
+      the factor ``1 + c**2``. Outside that range the weight map is read as a
+      map of exposure time: ``F_w`` is no witness, and the map serves the
+      coverage only;
     - ``sky_kernel_sum``, ``K_sky``, the sum of the sky correlation of the
       image over the 25 lags ``|dx|, |dy| <= 2`` less 25 times its mean over
       the 800 lags with ``9 <= max(|dx|, |dy|) <= 16``, from the statistics
@@ -1455,14 +1496,28 @@ def drizzle_gain(
       and :func:`~baymorph.preparation.noise.plateau_statistic`, and ``T
       K_sky``, an upper bound on ``g`` only, because the sky also holds
       correlation that is not the drizzle's;
-    - ``bracket``, the check ``T F_w <= g <= T K_sky``: when ``ln(g / (T
-      F_w)) < -3 sigma`` or ``ln(g / (T K_sky)) > 3 sigma``, with ``sigma``
-      that of the route and :data:`BRACKET_SIGMAS`, the route applies but
-      does not vote, its veto rule is ``"none"``, and its reason gives the
-      numbers. The scatter of the witnesses themselves is not computed, so
-      the check uses the sigma of the route alone; images of known gain are
-      to measure how often it refuses a correct gain. A note says when a
-      side of the bracket is missing or lies farther from ``g`` than
+    - ``bracket``, the check ``T F_w <= g <= T K_sky``, each side judged with
+      its combined sigma ``sigma_c = hypot(sigma, sigma_w)``: ``sigma`` that
+      of the route and ``sigma_w`` the scatter of the witness of the side,
+      the standard deviation of its ``ln`` over :data:`WITNESS_SKIES`
+      stationary Gaussian skies with the correlation of the sky region up to
+      lag :data:`~baymorph.core.correlated_noise.CORRELATION_MAX_LAG`,
+      simulated as the noise stage simulates its skies
+      (:func:`~baymorph.preparation.noise.kernel_amplitude` and
+      :func:`~baymorph.preparation.noise.stationary_replicas`) on the
+      bounding box of the sky region from one generator seeded with
+      ``witness_seed``, and measured on the pixels and by the code of the
+      witness, ``F_w`` on the sky divided by the square root of the weight.
+      When ``ln(g / (T F_w)) < -3 sigma_c`` or ``ln(g / (T K_sky)) > 3
+      sigma_c``, with :data:`BRACKET_SIGMAS`, the route applies but does not
+      vote, its veto rule is ``"none"``, and its reason gives the numbers; so
+      it does when ``K_sky`` is not positive, or when the witness of a side
+      is computed but its scatter cannot be: the correlation of the sky
+      region cannot be measured, or a simulated sky gives no positive finite
+      witness. The scatter is computed only for the sides judged; it is the
+      scatter of the noise of one sky, not the spread of ``F_w`` about
+      ``K_res`` between dither patterns. A note says when a side of the
+      bracket is missing or lies farther from ``g`` than
       :data:`BRACKET_WIDTH_NOTE`;
     - ``(D###DEXP**2 / D###WTSC)**(1/4)`` against the declared scale ratio,
       when ``D###WTSC`` is written: AstroDrizzle writes ``D###WTSC =
@@ -1522,6 +1577,10 @@ def drizzle_gain(
         route needs without a context map.
     seed : int, optional
         Seed of the dither patterns of the resampling factor.
+    witness_seed : int, default=WITNESS_SEED
+        Seed of the simulated skies of the scatter of the witnesses, a
+        non-negative integer. It changes neither the value nor the sigma of
+        the route.
 
     Returns
     -------
@@ -1537,9 +1596,9 @@ def drizzle_gain(
         pixels of the image, the weight map is negative or not finite, the
         context map has too few planes for the inputs of the header, the
         target lies outside the image, a declared scale is not positive and
-        finite, the source of the input scale is empty, the declared output
-        scale contradicts the WCS of the header, or the sky region gives no
-        sky correlation.
+        finite, the source of the input scale is empty, ``witness_seed`` is
+        negative, the declared output scale contradicts the WCS of the
+        header, or the sky region gives no sky correlation.
     """
     image_array = _image_array(image, "image")
     shape = image_array.shape
@@ -1580,6 +1639,13 @@ def drizzle_gain(
         )
 
     seed = _integer(seed, "seed")
+    witness_seed = _integer(witness_seed, "witness_seed")
+
+    if witness_seed < 0:
+        raise ValueError(
+            f"witness_seed must be a non-negative integer, not {witness_seed}."
+        )
+
     reading = read_drizzle_header(header)
     context_array = None
 
@@ -1613,6 +1679,7 @@ def drizzle_gain(
         "single_pointing": single_pointing,
         "image_unit": "electrons per second (D###OUUN 'cps')",
         "seed": seed,
+        "witness_seed": witness_seed,
     }
     witnesses: dict[str, Any] = {}
 
@@ -1788,8 +1855,15 @@ def drizzle_gain(
     )
     witnesses.update(_sky_kernel_witness(image_array, sky, exposure_time, notes))
     witnesses.update(_weight_scale_witness(reading, scale_ratio, notes))
+    scatter = _witness_scatter(image_array, weight_array, sky, witnesses, witness_seed)
     bracket, failure = _witness_bracket(
-        value, sigma, exposure_time, witnesses, weight_array is not None, notes
+        value,
+        sigma,
+        exposure_time,
+        witnesses,
+        weight_array is not None,
+        scatter,
+        notes,
     )
     witnesses["bracket"] = bracket
 
@@ -2853,7 +2927,14 @@ def _weight_map_kind(
     factor: float | None, resampling_factor: float, given: bool, notes: list[str]
 ) -> dict[str, Any] | None:
     """Return what the weight map is, from ``F_w / K_res``, and whether ``F_w``
-    is a witness."""
+    is a witness.
+
+    Within :data:`INVERSE_VARIANCE_RANGE` the map is an inverse variance and
+    ``F_w`` the lower witness of the gain: an estimate of ``K_res`` within a
+    few per cent when the weights hold every term of the noise of the sky,
+    above it when the coverage of the exposures is uneven, and a bound from
+    below only when the weights leave terms of the noise out.
+    """
     if not given:
         return None
 
@@ -2889,8 +2970,11 @@ def _weight_map_kind(
                 "kind": "inverse_variance",
                 "weight_factor_is_witness": True,
                 "why": f"F_w / K_res lies within [{low:g}, {high:g}]: the weight map "
-                "is an inverse variance of the image, and F_w bounds K_res from "
-                "below.",
+                "is an inverse variance of the image, and F_w is the lower witness "
+                "of the gain. It estimates K_res within a few per cent when the "
+                "weights hold every term of the noise of the sky, lies above it "
+                "when the coverage of the exposures is uneven, and bounds it from "
+                "below only when the weights leave terms of the noise out.",
             }
         )
     else:
@@ -2908,16 +2992,213 @@ def _weight_map_kind(
     return record
 
 
+def _judged_sides(witnesses: Mapping[str, Any]) -> tuple[str, ...]:
+    """Return the sides of the bracket judged with the scatter of their witness:
+    ``"lower"`` when the weight map reads as an inverse variance, ``"upper"``
+    when ``K_sky`` is computed and positive."""
+    kernel_sum = witnesses["sky_kernel_sum"]
+    judged = (
+        ("lower", (witnesses["weight_map"] or {}).get("kind") == "inverse_variance"),
+        ("upper", kernel_sum is not None and kernel_sum > 0.0),
+    )
+
+    return tuple(side for side, is_judged in judged if is_judged)
+
+
+def _witness_scatter(
+    image: FloatArray,
+    weight: FloatArray | None,
+    sky: NDArray[np.bool_],
+    witnesses: Mapping[str, Any],
+    seed: int,
+    *,
+    skies: int = WITNESS_SKIES,
+) -> dict[str, Any]:
+    """Return the scatter of ``ln`` of each witness that the bracket judges.
+
+    The sides are those of :func:`_judged_sides`. For them, ``skies``
+    stationary Gaussian skies with the correlation of the sky region,
+    :func:`~baymorph.core.correlated_noise.masked_sky_correlation` up to
+    :data:`~baymorph.core.correlated_noise.CORRELATION_MAX_LAG`, are drawn as
+    the noise stage draws its skies: by circulant embedding on a periodic grid
+    exact for that reach (:func:`~baymorph.preparation.noise.simulation_side`
+    and :func:`~baymorph.preparation.noise.kernel_amplitude`), cut to the
+    bounding box of the sky region, on which a stationary field has the
+    distribution it has on the image, every sky from one generator seeded
+    with ``seed`` (:func:`~baymorph.preparation.noise.stationary_replicas`).
+    Each sky gives ``F_w`` by :func:`_weight_factor` on the pixels of the sky
+    region with a positive weight, its image the sky divided by the square
+    root of the weight, and ``K_sky`` by :func:`_sky_kernel` on the sky
+    region: the code of the witnesses. The scatter of a side is the standard
+    deviation, ddof 1, of ``ln`` of its witness over the skies.
+
+    Returns a mapping: ``"method"``, the record of the simulation; and, for
+    ``"lower"`` and ``"upper"``, None when the side is not judged, else
+    ``{"witness_sigma": ..., "problem": ...}``: the scatter and None, or None
+    and why the scatter cannot be computed, when the correlation of the sky
+    region cannot be measured or a simulated sky gives no positive finite
+    witness.
+    """
+    sides = _judged_sides(witnesses)
+    method: dict[str, Any] = {
+        "model": (
+            "the standard deviation, ddof 1, of ln of each witness judged, over "
+            "stationary Gaussian skies with the correlation of the sky region up "
+            f"to lag {CORRELATION_MAX_LAG}, simulated by circulant embedding on a "
+            "periodic grid exact for that reach and cut to the bounding box of "
+            "the sky region, every sky from one generator seeded with the seed, "
+            "two from each complex Fourier transform; F_w of a sky on the pixels "
+            "of the sky region with a positive weight, its image the sky divided "
+            "by the square root of the weight, and K_sky on the sky region, each "
+            "by the code of the witness"
+        ),
+        "skies": skies,
+        "seed": seed,
+        "sides": list(sides),
+        "sky_box": None,
+        "correlation": None,
+        "embedding": None,
+    }
+    scatter: dict[str, Any] = {"method": method, "lower": None, "upper": None}
+
+    if not sides:
+        return scatter
+
+    try:
+        correlation, pairs = masked_sky_correlation(
+            image, sky, max_lag=CORRELATION_MAX_LAG
+        )
+    except ValueError as error:
+        message = str(error).rstrip(".")
+        problem = (
+            "the correlation of the sky region cannot be measured up to lag "
+            f"{CORRELATION_MAX_LAG}: {message[:1].lower()}{message[1:]}"
+        )
+
+        for side in sides:
+            scatter[side] = {"witness_sigma": None, "problem": problem}
+
+        return scatter
+
+    rows, columns = np.nonzero(sky)
+    box = (
+        slice(int(rows.min()), int(rows.max()) + 1),
+        slice(int(columns.min()), int(columns.max()) + 1),
+    )
+    region = sky[box]
+    amplitude, embedding = kernel_amplitude(
+        correlation, simulation_side(region.shape, reach=CORRELATION_MAX_LAG)
+    )
+    method.update(
+        {
+            "sky_box": _square_record(box),
+            "correlation": {
+                "max_lag": CORRELATION_MAX_LAG,
+                "pair_minimum": int(pairs.min()),
+                "sum": float(np.sum(correlation)),
+            },
+            "embedding": embedding,
+        }
+    )
+    logs: dict[str, list[float]] = {side: [] for side in sides}
+    problems: dict[str, str | None] = dict.fromkeys(sides)
+    weights = pixels = roots = None
+
+    if "lower" in sides:
+        weights = weight[box]
+        pixels = region & (weights > 0.0)
+        roots = np.sqrt(np.where(pixels, weights, 1.0))
+
+    replicas = stationary_replicas(
+        amplitude, region.shape, skies, np.random.default_rng(seed)
+    )
+
+    for noise in replicas:
+        if "lower" in sides and problems["lower"] is None:
+            replica = np.where(pixels, noise / roots, 0.0)
+            factor = _weight_factor(replica, weights, pixels)
+
+            if factor is None or not math.isfinite(factor):
+                problems["lower"] = (
+                    "a simulated sky gives no positive finite weight factor"
+                )
+            else:
+                logs["lower"].append(math.log(factor))
+
+        if "upper" in sides and problems["upper"] is None:
+            kernel_sum = _sky_kernel(noise, region)[2]
+
+            if not (math.isfinite(kernel_sum) and kernel_sum > 0.0):
+                problems["upper"] = (
+                    "a simulated sky gives a sky kernel sum that is not positive"
+                )
+            else:
+                logs["upper"].append(math.log(kernel_sum))
+
+        if all(problems[side] is not None for side in sides):
+            break
+
+    for side in sides:
+        scatter[side] = {
+            "witness_sigma": (
+                None if problems[side] else float(np.std(logs[side], ddof=1))
+            ),
+            "problem": problems[side],
+        }
+
+    return scatter
+
+
+def _side_sigmas(
+    sigma: float, ratio: float | None, entry: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Return the sigmas with which one side of the bracket is judged: that of
+    the route, the scatter of the witness, their combined sigma and the
+    log-ratio of the side in units of it."""
+    if ratio is None:
+        witness = None
+        problem = "the witness is not positive, so the side refuses without its scatter"
+    elif entry is None:
+        witness = None
+        problem = "the scatter of the witness is not computed"
+    else:
+        witness = entry["witness_sigma"]
+        problem = entry["problem"]
+
+    combined = None if witness is None else math.hypot(sigma, witness)
+
+    return {
+        "route_sigma": sigma,
+        "witness_sigma": witness,
+        "combined_sigma": combined,
+        "log_ratio_combined_sigmas": None if combined is None else ratio / combined,
+        "problem": problem,
+    }
+
+
 def _witness_bracket(
     value: float,
     sigma: float,
     exposure_time: float,
     witnesses: Mapping[str, Any],
     weight_given: bool,
+    scatter: Mapping[str, Any],
     notes: list[str],
 ) -> tuple[dict[str, Any], str]:
     """Return the bracket ``T F_w <= g <= T K_sky`` of the witnesses, and why
-    the gain lies outside it, empty when it does not."""
+    the gain does not vote by it, empty when it does.
+
+    Each side with a witness is judged with its combined sigma ``sigma_c =
+    hypot(sigma, sigma_w)``, ``sigma_w`` the scatter of its witness in
+    ``scatter``, from :func:`_witness_scatter`: the gain does not vote when
+    ``ln(g / (T F_w)) < -BRACKET_SIGMAS sigma_c`` or ``ln(g / (T K_sky)) >
+    BRACKET_SIGMAS sigma_c``, when ``K_sky`` is not positive, or when the
+    scatter of the witness of a side is not computed; never with the sigma of
+    the route alone. The log-ratios are recorded in units of the sigma of the
+    route, ``lower_log_ratio_sigmas`` and ``upper_log_ratio_sigmas``, and of
+    the combined sigma of each side, in ``lower_sigmas`` and
+    ``upper_sigmas``.
+    """
     kind = (witnesses["weight_map"] or {}).get("kind")
 
     if kind == "inverse_variance":
@@ -2934,13 +3215,36 @@ def _witness_bracket(
     else:
         upper, no_upper = exposure_time * witnesses["sky_kernel_sum"], None
 
-    limit = BRACKET_SIGMAS * sigma
     lower_ratio = None if lower is None else math.log(value / lower)
     upper_ratio = (
         None if upper is None or not upper > 0.0 else math.log(value / upper)
     )
-    below = lower_ratio is not None and lower_ratio < -limit
-    above = upper is not None and (upper_ratio is None or upper_ratio > limit)
+    lower_sigmas = (
+        None if lower is None else _side_sigmas(sigma, lower_ratio, scatter["lower"])
+    )
+    upper_sigmas = (
+        None if upper is None else _side_sigmas(sigma, upper_ratio, scatter["upper"])
+    )
+    below = (
+        lower_sigmas is not None
+        and lower_sigmas["combined_sigma"] is not None
+        and lower_ratio < -BRACKET_SIGMAS * lower_sigmas["combined_sigma"]
+    )
+    above = upper_sigmas is not None and (
+        upper_ratio is None
+        or (
+            upper_sigmas["combined_sigma"] is not None
+            and upper_ratio > BRACKET_SIGMAS * upper_sigmas["combined_sigma"]
+        )
+    )
+    unknown = [
+        (side, sigmas["problem"])
+        for side, ratio, sigmas in (
+            ("lower", lower_ratio, lower_sigmas),
+            ("upper", upper_ratio, upper_sigmas),
+        )
+        if ratio is not None and sigmas["combined_sigma"] is None
+    ]
     record = {
         "lower": lower,
         "upper": upper,
@@ -2951,9 +3255,10 @@ def _witness_bracket(
         "width_note": BRACKET_WIDTH_NOTE,
         "no_lower": no_lower,
         "no_upper": no_upper,
-        "witness_scatter": "not computed: the bracket is judged with the sigma of "
-        "the route alone",
-        "inside": not (below or above),
+        "witness_scatter": scatter["method"],
+        "lower_sigmas": lower_sigmas,
+        "upper_sigmas": upper_sigmas,
+        "inside": not (below or above or unknown),
     }
     loose = []
     width = math.log1p(BRACKET_WIDTH_NOTE)
@@ -2968,31 +3273,44 @@ def _witness_bracket(
     elif upper_ratio is not None and -upper_ratio > width:
         loose.append(f"T x K_sky = {upper:.6g} lies {upper / value - 1.0:.0%} above it")
 
-    if loose and not (below or above):
+    if loose and record["inside"]:
         notes.append(
             f"The witnesses check the gain {value:.6g} loosely: "
             + "; ".join(loose)
             + "."
         )
 
-    if not (below or above):
+    if record["inside"]:
         return record, ""
 
-    sides = " and ".join(
+    outside = [
         side
         for side, out in (
             ("below its lower witness", below),
             ("above its upper witness", above),
         )
         if out
+    ]
+    clauses = []
+
+    if outside:
+        clauses.append(
+            f"the gain lies {' and '.join(outside)} by more than "
+            f"{BRACKET_SIGMAS:g} combined sigma"
+        )
+
+    clauses.extend(
+        f"the scatter of the {side} witness cannot be computed ({problem})"
+        for side, problem in unknown
     )
+    head = ", and ".join(clauses)
 
     return record, (
-        f"The gain lies {sides} by more than {BRACKET_SIGMAS:g} sigma of the route, "
-        f"so the route does not vote: g = {value:.6g}, T x F_w = "
-        f"{_bound_text(lower)}, T x K_sky = {_bound_text(upper)}, ln(g / (T F_w)) "
-        f"= {_ratio_text(lower_ratio, sigma, lower)}, ln(g / (T K_sky)) = "
-        f"{_ratio_text(upper_ratio, sigma, upper)}"
+        f"{head[:1].upper()}{head[1:]}, so the route does not vote: g = "
+        f"{value:.6g}, T x F_w = {_bound_text(lower)}, T x K_sky = "
+        f"{_bound_text(upper)}, ln(g / (T F_w)) = "
+        f"{_ratio_text(lower_ratio, lower_sigmas, lower)}, ln(g / (T K_sky)) = "
+        f"{_ratio_text(upper_ratio, upper_sigmas, upper)}"
     )
 
 
@@ -3001,12 +3319,24 @@ def _bound_text(bound: float | None) -> str:
     return "none" if bound is None else f"{bound:.6g}"
 
 
-def _ratio_text(ratio: float | None, sigma: float, bound: float | None) -> str:
-    """Return a log-ratio of the bracket in units of sigma for a message."""
-    if ratio is not None:
-        return f"{ratio / sigma:+.2f} sigma"
+def _ratio_text(
+    ratio: float | None, sigmas: Mapping[str, Any] | None, bound: float | None
+) -> str:
+    """Return a log-ratio of the bracket in units of its combined sigma for a
+    message."""
+    if ratio is None:
+        return "not computed" if bound is None else "not defined (bound not positive)"
 
-    return "not computed" if bound is None else "not defined (bound not positive)"
+    combined = sigmas["combined_sigma"]
+
+    if combined is None:
+        return f"{ratio:+.4f} (its combined sigma is not computed)"
+
+    return (
+        f"{ratio / combined:+.2f} combined sigma (sigma_c = hypot("
+        f"{sigmas['route_sigma']:.4f}, {sigmas['witness_sigma']:.4f}) = "
+        f"{combined:.4f})"
+    )
 
 
 def _wcs_pixel_scales(
@@ -3062,20 +3392,32 @@ def _weight_witness(
         )
         return {"weight_factor": None, "gain_from_weight_factor": None}
 
-    scale = robust_sigma(image[pixels] * np.sqrt(weight[pixels]))
+    factor = _weight_factor(image, weight, pixels)
 
-    if not scale > 0.0:
+    if factor is None:
         notes.append(
             "The sky region has no scatter: the weight witness is not computed."
         )
         return {"weight_factor": None, "gain_from_weight_factor": None}
 
-    factor = 1.0 / scale**2
-
     return {
         "weight_factor": float(factor),
         "gain_from_weight_factor": float(exposure_time * factor),
     }
+
+
+def _weight_factor(
+    image: FloatArray, weight: FloatArray, pixels: NDArray[np.bool_]
+) -> float | None:
+    """Return ``F_w = 1 / robust_sigma(image sqrt(weight))**2`` on ``pixels``,
+    None when the whitened image has no scatter there: the statistic of the
+    weight witness and of its simulated skies."""
+    scale = robust_sigma(image[pixels] * np.sqrt(weight[pixels]))
+
+    if not scale > 0.0:
+        return None
+
+    return 1.0 / scale**2
 
 
 def _sky_kernel_witness(
@@ -3112,9 +3454,9 @@ def _sky_kernel_witness(
     if pixels < SKY_KERNEL_MINIMUM_PIXELS:
         lacking = (
             f"The sky region holds {pixels} pixels, fewer than the "
-            f"{SKY_KERNEL_MINIMUM_PIXELS} that the sky kernel witness needs so "
-            "that its own scatter rarely makes a correct gain fail the bracket: "
-            "the sky kernel witness is not computed."
+            f"{SKY_KERNEL_MINIMUM_PIXELS} that the sky kernel witness needs to "
+            "bound the gain usefully from above, given its own scatter: the sky "
+            "kernel witness is not computed."
         )
     else:
         _, pairs = masked_sky_correlation(image, sky, max_lag=largest)
@@ -3125,8 +3467,6 @@ def _sky_kernel_witness(
                 f"The sky region has fewer than {MINIMUM_SKY_PAIRS} pixel pairs at "
                 f"some lag up to {largest}: the sky kernel witness is not computed."
             )
-
-    lags = (2 * STABILITY_LAG + 1) ** 2
 
     if lacking is not None:
         notes.append(lacking)
@@ -3140,9 +3480,7 @@ def _sky_kernel_witness(
         )
         return record
 
-    short = short_lag_sum(image, sky, lag=STABILITY_LAG)
-    plateau = plateau_statistic(image, sky, lags=PLATEAU_LAGS)
-    kernel_sum = short - lags * plateau
+    short, plateau, kernel_sum = _sky_kernel(image, sky)
     record.update(
         {
             "sky_short_lag_sum": short,
@@ -3153,6 +3491,18 @@ def _sky_kernel_witness(
     )
 
     return record
+
+
+def _sky_kernel(
+    image: FloatArray, sky: NDArray[np.bool_]
+) -> tuple[float, float, float]:
+    """Return the short-lag sum of the sky correlation, the mean of its plateau
+    and ``K_sky``, the sum less the plateau counted once for each lag of the
+    sum: the statistic of the sky kernel witness and of its simulated skies."""
+    short = short_lag_sum(image, sky, lag=STABILITY_LAG)
+    plateau = plateau_statistic(image, sky, lags=PLATEAU_LAGS)
+
+    return short, plateau, short - (2 * STABILITY_LAG + 1) ** 2 * plateau
 
 
 def _weight_scale_witness(
@@ -3261,6 +3611,8 @@ __all__ = [
     "WEIGHT_MODE_RANGE",
     "WEIGHT_MODE_SMOOTHING",
     "WEIGHT_STRUCTURE_NOTE",
+    "WITNESS_SEED",
+    "WITNESS_SKIES",
     "DrizzleExposure",
     "DrizzleHeader",
     "DrizzleInput",

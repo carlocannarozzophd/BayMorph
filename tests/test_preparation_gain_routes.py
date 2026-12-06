@@ -22,10 +22,13 @@ These tests check, on synthetic data only:
   map, counted over the block about the target, and without one, for a
   stated single pointing; the local full depth and the thresholds of the
   exposures counted by the weight map; the test of error weights; the kind
-  of the weight map; the witnesses and their bracket, with the veto rule of
-  a route that falls outside it; the spread of the exposure time on the
-  block median of the weights and the structure of the raw weights; the
-  source of the input scale; a route that does not vote; and the refusals;
+  of the weight map; the witnesses and their bracket, judged with the
+  combined sigma at its edges, with the veto rule of a route that falls
+  outside it or whose witness has no scatter; the scatter of the witnesses
+  from simulated skies against independent white and resampled skies; the
+  spread of the exposure time on the block median of the weights and the
+  structure of the raw weights; the source of the input scale; a route that
+  does not vote; and the refusals;
 - the reading of the drizzle keywords on its own;
 - the JWST and native-frame formulas against hand computations, and the
   refusals of every route.
@@ -45,7 +48,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 from astropy.table import Table
-from scipy.ndimage import convolve1d, median_filter
+from scipy.ndimage import convolve, convolve1d, median_filter
 
 from baymorph.preparation import gain_routes
 from baymorph.preparation.gain_routes import (
@@ -67,6 +70,8 @@ from baymorph.preparation.gain_routes import (
     VOTING_SIGMA,
     WCS_SCALE_TOLERANCE,
     WEIGHT_STRUCTURE_NOTE,
+    WITNESS_SEED,
+    WITNESS_SKIES,
     GainRoute,
     coadd_gain,
     drizzle_gain,
@@ -98,6 +103,34 @@ and the correlation sum of the noise of the synthetic tile, a choice: about
 three standard deviations of the witness on the sky region of the tile, whose
 relative scatter over 50 simulated skies is 2.4 per cent, with a mean within
 0.1 per cent of the sum."""
+
+VALIDATION_SKIES = 400
+"""Number of simulated skies from which the validations of the scatter of the
+witnesses take it, more than the :data:`WITNESS_SKIES` of the route to
+sharpen the comparison: a standard deviation from 400 normal draws has a
+relative standard error of 3.5 per cent, against 10.1 per cent from 50."""
+
+WHITE_SCATTER_TOLERANCE = 0.15
+"""Largest relative difference between the scatter of the weight witness from
+its simulated skies and the standard deviation of ``ln F_w`` over independent
+white skies on the same pixels, about three standard errors of their ratio
+with :data:`VALIDATION_SKIES` skies each: a choice."""
+
+RESAMPLING = np.array([[0.03, 0.11, 0.03], [0.11, 0.44, 0.11], [0.03, 0.11, 0.03]])
+RESAMPLING = RESAMPLING / RESAMPLING.sum()
+"""The 3 x 3 resampling of the tests of the measured gain, copied: its
+correlation sum is ``1 / sum(w**2)`` = 4.07."""
+
+RESAMPLED_KERNEL_SCATTER = 0.047
+"""Relative scatter of the sky witness on a square sky of 100 x 100 pixels
+inside an image of 300 x 300, of white noise convolved periodically with
+:data:`RESAMPLING`: 4.68 per cent over 60 such skies (computed with the
+statistics of the noise stage, independently of the route)."""
+
+RESAMPLED_SCATTER_TOLERANCE = 0.20
+"""Largest relative difference between the scatter of the sky witness from its
+simulated skies and :data:`RESAMPLED_KERNEL_SCATTER`, whose own relative
+standard error from 60 skies is about 9 per cent: a choice."""
 
 EXPOSURE_TIME = 450.0
 """Exposure time of each synthetic exposure, in seconds."""
@@ -744,7 +777,14 @@ def test_the_witnesses_bracket_the_gain_with_the_sigma_of_the_route() -> None:
         math.log(route.value / upper) / route.sigma, rel=FORMULA_TOLERANCE
     )
     assert bracket["route_sigma"] == route.sigma and bracket["bracket_sigmas"] == 3.0
-    assert "not computed" in bracket["witness_scatter"]
+
+    # The scatter of each witness is computed now, so each side is judged with
+    # the combined sigma of the route and its witness, not with the route's.
+    for sigmas in (bracket["lower_sigmas"], bracket["upper_sigmas"]):
+        assert sigmas["combined_sigma"] == pytest.approx(
+            math.hypot(route.sigma, sigmas["witness_sigma"]), rel=FORMULA_TOLERANCE
+        )
+
     assert not any("loosely" in note for note in route.notes)
 
 
@@ -755,6 +795,7 @@ def test_a_gain_below_its_lower_witness_does_not_vote_and_never_vetoes() -> None
     weight = _tile()["weight"] * (0.95 / 1.3)
     route = _route(weight=weight, context=True)
     bracket = route.witnesses["bracket"]
+    lower, upper = bracket["lower_sigmas"], bracket["upper_sigmas"]
 
     assert route.applicable and not route.voting and route.veto == "none"
     assert route.witnesses["weight_map"]["kind"] == "inverse_variance"
@@ -765,8 +806,8 @@ def test_a_gain_below_its_lower_witness_does_not_vote_and_never_vetoes() -> None
         f"g = {route.value:.6g}",
         f"T x F_w = {bracket['lower']:.6g}",
         f"T x K_sky = {bracket['upper']:.6g}",
-        f"ln(g / (T F_w)) = {bracket['lower_log_ratio_sigmas']:+.2f} sigma",
-        f"ln(g / (T K_sky)) = {bracket['upper_log_ratio_sigmas']:+.2f} sigma",
+        f"ln(g / (T F_w)) = {lower['log_ratio_combined_sigmas']:+.2f} combined",
+        f"ln(g / (T K_sky)) = {upper['log_ratio_combined_sigmas']:+.2f} combined",
     ):
         assert part in route.reason
     _assert_json(route)
@@ -787,7 +828,8 @@ def test_a_gain_above_its_upper_witness_does_not_vote_and_never_vetoes() -> None
 def test_a_failed_witness_check_and_a_wide_sigma_both_stop_the_vote() -> None:
     # A square kernel of pixfrac 1 at a scale ratio of 1 over two exposures
     # has a sigma of about 19 per cent; an anticorrelated sky puts its bound
-    # below the gain as well.
+    # below the gain as well, or so close to zero that some simulated skies
+    # give no positive bound and its scatter cannot be computed.
     header = _drizzle_header(
         **{f"D{n:03d}KERN": "square" for n in range(1, 9)},
         **{f"D{n:03d}PIXF": 1.0 for n in range(1, 9)},
@@ -802,7 +844,7 @@ def test_a_failed_witness_check_and_a_wide_sigma_both_stop_the_vote() -> None:
 
     assert route.applicable and not route.voting and route.veto == "none"
     assert route.sigma > VOTING_SIGMA
-    assert "above its upper witness" in route.reason
+    assert "upper witness" in route.reason
     assert route.reason.endswith("; its sigma exceeds the voting limit of 5 per cent")
 
 
@@ -878,6 +920,177 @@ def test_the_sky_witness_needs_a_large_enough_sky() -> None:
     assert any("fewer than the 10000 that the sky kernel" in n for n in route.notes)
     assert any("from above (the sky kernel witness is not" in n for n in route.notes)
     assert route.voting and route.veto == "two_sided"
+    _assert_json(route)
+
+
+def test_the_bracket_refuses_beyond_three_combined_sigma_on_each_side() -> None:
+    # A route sigma of 0.04 and witness scatters of 0.03 and 0.042 give the
+    # combined sigmas hypot(0.04, 0.03) = 0.05 and hypot(0.04, 0.042) = 0.058:
+    # the edges lie at ln(g / (T F_w)) = -0.15 and ln(g / (T K_sky)) = 0.174.
+    value, sigma, time = 9000.0, 0.04, 2000.0
+    scatter = {
+        "method": {"skies": WITNESS_SKIES},
+        "lower": {"witness_sigma": 0.03, "problem": None},
+        "upper": {"witness_sigma": 0.042, "problem": None},
+    }
+
+    def bracket(lower_ratio: float, upper_ratio: float) -> tuple[dict, str]:
+        witnesses = {
+            "weight_map": {"kind": "inverse_variance"},
+            "weight_factor": value / time * math.exp(-lower_ratio),
+            "sky_kernel_sum": value / time * math.exp(-upper_ratio),
+        }
+
+        return gain_routes._witness_bracket(
+            value, sigma, time, witnesses, True, scatter, []
+        )
+
+    for nudge, inside in ((1.0 - 1e-9, True), (1.0 + 1e-9, False)):
+        record, reason = bracket(-0.15 * nudge, 0.0)
+        lower = record["lower_sigmas"]
+
+        assert lower["combined_sigma"] == pytest.approx(0.05, rel=1e-12)
+        assert lower["log_ratio_combined_sigmas"] == pytest.approx(
+            -3.0 * nudge, rel=1e-12
+        )
+        assert record["inside"] is inside and (reason == "") is inside
+
+        if not inside:
+            assert reason.startswith("The gain lies below its lower witness")
+
+        record, reason = bracket(0.0, 0.174 * nudge)
+        upper = record["upper_sigmas"]
+
+        assert upper["combined_sigma"] == pytest.approx(0.058, rel=1e-12)
+        assert upper["log_ratio_combined_sigmas"] == pytest.approx(
+            3.0 * nudge, rel=1e-12
+        )
+        assert record["inside"] is inside and (reason == "") is inside
+
+        if not inside:
+            assert reason.startswith("The gain lies above its upper witness")
+
+
+def test_the_scatter_of_the_weight_witness_matches_independent_white_skies() -> None:
+    # White noise whose variance follows the weights, on a sky of 100 x 100
+    # pixels: the scatter of ln F_w from the simulated skies of one image
+    # against the standard deviation of ln F_w over independent images.
+    rng = np.random.default_rng(5)
+    shape = (140, 140)
+    sky = np.zeros(shape, dtype=bool)
+    sky[20:120, 20:120] = True
+    yy, xx = np.indices(shape)
+    weight = 1000.0 * (1.0 + 0.2 * np.sin(xx / 7.0) * np.cos(yy / 11.0))
+    witnesses = {"weight_map": {"kind": "inverse_variance"}, "sky_kernel_sum": None}
+
+    def image() -> np.ndarray:
+        return rng.normal(0.0, 1.0, shape) / np.sqrt(weight)
+
+    scatter = gain_routes._witness_scatter(
+        image(), weight, sky, witnesses, 17, skies=VALIDATION_SKIES
+    )
+    factors = [
+        gain_routes._weight_witness(image(), weight, sky, 1.0, [])["weight_factor"]
+        for _ in range(VALIDATION_SKIES)
+    ]
+
+    assert scatter["upper"] is None and scatter["lower"]["problem"] is None
+    assert scatter["lower"]["witness_sigma"] == pytest.approx(
+        float(np.std(np.log(factors), ddof=1)), rel=WHITE_SCATTER_TOLERANCE
+    )
+
+
+def test_the_scatter_of_the_sky_witness_matches_independent_resampled_skies() -> None:
+    # White noise convolved with the 3 x 3 resampling, on a sky of 100 x 100
+    # pixels inside an image of 300 x 300: the scatter of ln K_sky from the
+    # simulated skies against that of independent skies of the same noise.
+    rng = np.random.default_rng(31)
+    image = convolve(rng.normal(0.0, 1.0, (300, 300)), RESAMPLING, mode="wrap")
+    sky = np.zeros((300, 300), dtype=bool)
+    sky[100:200, 100:200] = True
+    witnesses = {
+        "weight_map": None,
+        "sky_kernel_sum": gain_routes._sky_kernel(image, sky)[2],
+    }
+    scatter = gain_routes._witness_scatter(
+        image, None, sky, witnesses, 23, skies=VALIDATION_SKIES
+    )
+
+    assert scatter["lower"] is None and scatter["upper"]["problem"] is None
+    assert scatter["upper"]["witness_sigma"] == pytest.approx(
+        RESAMPLED_KERNEL_SCATTER, rel=RESAMPLED_SCATTER_TOLERANCE
+    )
+
+
+def test_a_gain_within_three_combined_sigma_of_its_lower_witness_votes() -> None:
+    # Scaling the weight map by s divides F_w by s and changes neither g, nor
+    # the kind of the map, nor the scatter of the witness. The first s puts
+    # ln(g / (T F_w)) midway between -3 sigma of the route, beyond which a
+    # bracket judged with the sigma of the route alone refused the gain, and
+    # -3 combined sigma; the second puts it at -4 combined sigma.
+    reference = _route(weight=True, context=True)
+    bracket = reference.witnesses["bracket"]
+    sigmas = bracket["lower_sigmas"]
+    route_sigma, combined = sigmas["route_sigma"], sigmas["combined_sigma"]
+    start = math.log(reference.value / bracket["lower"])
+    weight = _tile()["weight"]
+    midway = -1.5 * (route_sigma + combined)
+    route = _route(weight=weight * math.exp(midway - start), context=True)
+    scaled = route.witnesses["bracket"]
+    ratio = math.log(route.value / scaled["lower"])
+
+    assert combined > route_sigma
+    assert route.value == reference.value and route.sigma == reference.sigma
+    assert route.witnesses["weight_map"]["kind"] == "inverse_variance"
+    assert scaled["lower_sigmas"]["witness_sigma"] == pytest.approx(
+        sigmas["witness_sigma"], rel=1e-9
+    )
+    assert ratio == pytest.approx(midway, rel=1e-9) and ratio < -3.0 * route_sigma
+    assert route.voting and route.veto == "two_sided" and scaled["inside"]
+
+    refused = _route(weight=weight * math.exp(-4.0 * combined - start), context=True)
+
+    assert refused.witnesses["weight_map"]["kind"] == "inverse_variance"
+    assert refused.applicable and not refused.voting and refused.veto == "none"
+    assert not refused.witnesses["bracket"]["inside"]
+    assert refused.reason.startswith("The gain lies below its lower witness")
+
+
+def test_a_witness_whose_scatter_cannot_be_computed_stops_the_vote() -> None:
+    # Every other row of a square of 60 x 60 pixels, away from the galaxies:
+    # 1 800 pixels, enough for the weight witness, but no pixel pair one row
+    # apart, so the correlation of the sky cannot be measured.
+    sky = np.zeros((SIZE, SIZE), dtype=bool)
+    sky[180:240:2, 60:120] = True
+    route = _route(weight=True, context=True, sky_region=sky)
+    bracket = route.witnesses["bracket"]
+
+    assert route.witnesses["weight_map"]["kind"] == "inverse_variance"
+    assert bracket["upper"] is None and not bracket["inside"]
+    assert bracket["lower_sigmas"]["combined_sigma"] is None
+    assert "cannot be measured" in bracket["lower_sigmas"]["problem"]
+    assert route.applicable and not route.voting and route.veto == "none"
+    assert route.reason.startswith(
+        "The scatter of the lower witness cannot be computed (the correlation of "
+        "the sky region cannot be measured"
+    )
+    _assert_json(route)
+
+
+def test_the_scatter_of_the_witnesses_records_its_method_and_its_seed() -> None:
+    default = _route(weight=True, context=True)
+    route = _route(weight=True, context=True, witness_seed=WITNESS_SEED + 1)
+    method = route.witnesses["bracket"]["witness_scatter"]
+
+    assert default.inputs["witness_seed"] == WITNESS_SEED
+    assert route.inputs["witness_seed"] == method["seed"] == WITNESS_SEED + 1
+    assert method["skies"] == WITNESS_SKIES and method["sides"] == ["lower", "upper"]
+    assert method["correlation"]["max_lag"] == 8
+    assert method["embedding"]["negative_share"] == 0.0
+    assert route.value == default.value and route.sigma == default.sigma
+    assert route.witnesses["bracket"]["lower_sigmas"]["witness_sigma"] != (
+        default.witnesses["bracket"]["lower_sigmas"]["witness_sigma"]
+    )
     _assert_json(route)
 
 
@@ -1209,6 +1422,9 @@ def test_a_header_without_a_wcs_is_noted() -> None:
         ({"output_pixel_scale": math.nan}, ValueError, "must be positive"),
         ({"single_pointing": "yes"}, TypeError, "single_pointing must be True"),
         ({"seed": "1"}, TypeError, "seed must be an integer"),
+        ({"witness_seed": "1"}, TypeError, "witness_seed must be an integer"),
+        ({"witness_seed": True}, TypeError, "witness_seed must be an integer"),
+        ({"witness_seed": -1}, ValueError, "witness_seed must be a non-negative"),
     ],
 )
 def test_the_drizzle_route_refuses_invalid_arguments(changes, error, message) -> None:
