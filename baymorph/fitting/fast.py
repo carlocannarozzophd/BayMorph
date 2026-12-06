@@ -24,11 +24,12 @@ bound keeps a finite mode in ``z``. The steps are:
    weights are Pareto-smoothed; one moment-matched adaptation follows when
    the Pareto shape exceeds 0.5;
 6. a bootstrap of the weighted draws estimates the Monte Carlo error of the
-   ends of the 68 % and 95 % credible intervals of every parameter; when an
-   error exceeds the precision rule, or when the draws are flagged without
-   being catastrophic and inside the domain that the problem declares, step
-   5 is repeated once with four times the draws, from the same proposal and
-   the same state of the generator.
+   ends of the 68 % and 95 % credible intervals of the quantities that the
+   problem declares, by default every parameter; when an error exceeds the
+   precision rule, or when the draws are flagged without being catastrophic
+   and inside the domain that the problem declares, step 5 is repeated once
+   with four times the draws, from the same proposal and the same state of
+   the generator.
 
 The products are weighted draws with their exact log-likelihoods, and
 diagnostics whose flags state when the approximation is unreliable. The
@@ -40,7 +41,7 @@ from __future__ import annotations
 
 import copy
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -56,7 +57,7 @@ from baymorph.fitting.execution import (
     resolve_sampler_execution,
     sampler_pool,
 )
-from baymorph.fitting.problem import InferenceProblem
+from baymorph.fitting.problem import InferenceProblem, PrecisionQuantities
 from baymorph.results import InferenceResult, PosteriorSamples
 from baymorph.stats.importance import pareto_smoothed_log_weights
 from baymorph.stats.weighted import periodic_branch_values
@@ -1031,10 +1032,10 @@ class IntervalPrecision:
     levels : tuple of float
         The levels of the four ends, :data:`PRECISION_LEVELS`.
     ends : ndarray
-        The ends of every parameter, shape ``(ndim, 4)``.
+        The ends of every quantity, shape ``(ndim, 4)``.
     half_widths : ndarray
         The half-widths of the 68 % and of the 95 % interval of every
-        parameter, shape ``(ndim, 2)``.
+        quantity, shape ``(ndim, 2)``.
     errors : ndarray
         The bootstrap standard deviation of every end, without the
         calibration, shape ``(ndim, 4)``; NaN when a resample has no weight.
@@ -1044,6 +1045,8 @@ class IntervalPrecision:
         or when it is positive and the half-width is 0.
     worst : float
         The largest ratio.
+    names : tuple of str or None
+        The names of the quantities, in the order of the columns, when given.
     """
 
     levels: tuple[float, ...]
@@ -1052,6 +1055,7 @@ class IntervalPrecision:
     errors: FloatArray
     ratios: FloatArray
     worst: float
+    names: tuple[str, ...] | None = None
 
     @property
     def precise(self) -> bool:
@@ -1091,14 +1095,15 @@ def interval_precision(
     *,
     periodic: Mapping[int, tuple[float, float]] | None = None,
     seed: int = 0,
+    names: Sequence[str] | None = None,
 ) -> IntervalPrecision:
     """Estimate the Monte Carlo error of the credible-interval ends.
 
-    The ends of the 68 % and 95 % intervals of every parameter are the
-    weighted quantiles at :data:`PRECISION_LEVELS`. Their errors are the
-    standard deviations over :data:`PRECISION_RESAMPLES` resamples of the
-    pairs of draws and weights, drawn with replacement, the same draws for
-    every parameter. The error of an end, times
+    The ends of the 68 % and 95 % intervals of every quantity, a column of
+    ``samples``, are the weighted quantiles at :data:`PRECISION_LEVELS`. Their
+    errors are the standard deviations over :data:`PRECISION_RESAMPLES`
+    resamples of the pairs of draws and weights, drawn with replacement, the
+    same draws for every quantity. The error of an end, times
     :data:`PRECISION_CALIBRATION`, is divided by the half-width of its
     interval. The estimate measures how much the ends would move with other
     draws from the same approximation; it says nothing of a bias of the
@@ -1107,12 +1112,13 @@ def interval_precision(
     Parameters
     ----------
     samples : ndarray
-        Draws, shape ``(count, ndim)``.
+        Draws of the quantities, shape ``(count, ndim)``, such as the
+        parameters of a fit.
     weights : ndarray
         Non-negative weights of the draws, shape ``(count,)``, with a
         positive finite sum.
     periodic : mapping, optional
-        ``{column: (period, lower)}`` for periodic parameters. Their draws are
+        ``{column: (period, lower)}`` for periodic quantities. Their draws are
         first moved onto the branch of their weighted median
         (:func:`baymorph.stats.weighted.periodic_branch_values`), and the ends
         are taken on that branch.
@@ -1120,19 +1126,23 @@ def interval_precision(
         Seed of the bootstrap, whose generator is
         ``numpy.random.default_rng((seed, 1))``; the fast backend passes the
         seed of the fit.
+    names : sequence of str, optional
+        Distinct names of the quantities, one per column, recorded in the
+        result.
 
     Returns
     -------
     IntervalPrecision
-        The ends, half-widths, errors, ratios and the largest ratio.
+        The ends, half-widths, errors, ratios, the largest ratio and the
+        names.
 
     Raises
     ------
     ValueError
-        If the shapes do not match or there is no parameter, a draw or a
+        If the shapes do not match or there is no quantity, a draw or a
         weight is not finite, a weight is negative, the weights do not have a
-        positive finite sum, or a periodic column is not the integer index of
-        a parameter.
+        positive finite sum, a periodic column is not the integer index of a
+        quantity, or the names are not one distinct string per column.
     """
     values = np.array(samples, dtype=float)
     weights = np.asarray(weights, dtype=float)
@@ -1147,6 +1157,19 @@ def interval_precision(
             "samples must have shape (count, ndim), with ndim at least 1, and "
             "weights shape (count,)."
         )
+
+    if names is not None:
+        names = tuple(names)
+
+        if (
+            len(names) != values.shape[1]
+            or not all(isinstance(name, str) for name in names)
+            or len(set(names)) != len(names)
+        ):
+            raise ValueError(
+                f"names must hold one distinct string for each of the "
+                f"{values.shape[1]} columns of samples."
+            )
 
     if values.shape[0] < 2:
         raise ValueError("The precision of interval ends needs at least two draws.")
@@ -1175,7 +1198,7 @@ def interval_precision(
         ):
             raise ValueError(
                 f"A periodic column must be an integer index of the {ndim} "
-                f"parameters, got {column!r}."
+                f"quantities, got {column!r}."
             )
 
         values[:, column] = periodic_branch_values(
@@ -1220,6 +1243,7 @@ def interval_precision(
         errors=errors,
         ratios=ratios,
         worst=float(np.max(ratios)),
+        names=names,
     )
 
 
@@ -1312,7 +1336,10 @@ def _reliability(
 def _precision_record(
     problem: InferenceProblem, precision: IntervalPrecision | None
 ) -> dict[str, Any]:
-    """Return the record of the precision rule for the diagnostics."""
+    """Return the record of the precision rule for the diagnostics.
+
+    ``quantities`` maps the name of every judged quantity to its four ratios.
+    """
 
     def encoded(value: float) -> float | None:
         return float(value) if np.isfinite(value) else None
@@ -1324,20 +1351,59 @@ def _precision_record(
         "levels": [float(level) for level in PRECISION_LEVELS],
         "worst": None,
         "precise": None,
-        "parameters": None,
+        "quantities": None,
     }
 
     if precision is not None:
+        names = (
+            problem.parameter_names if precision.names is None else precision.names
+        )
         record["worst"] = encoded(precision.worst)
         record["precise"] = precision.precise
-        record["parameters"] = {
+        record["quantities"] = {
             name: [encoded(value) for value in ratios]
-            for name, ratios in zip(
-                problem.parameter_names, precision.ratios, strict=True
-            )
+            for name, ratios in zip(names, precision.ratios, strict=True)
         }
 
     return record
+
+
+def _precision_inputs(
+    problem: InferenceProblem,
+    samples: FloatArray,
+    ranges: Mapping[int, tuple[float, float]],
+) -> tuple[tuple[str, ...], FloatArray, dict[int, tuple[float, float]]]:
+    """Return the names, the draws and the periods of the judged quantities.
+
+    The problem declares them (:meth:`InferenceProblem.precision_quantities`);
+    a problem that declares none has every parameter judged, a cyclic one on
+    the branch of its posterior.
+
+    Raises
+    ------
+    TypeError
+        If the declaration is neither None nor a :class:`PrecisionQuantities`.
+    ValueError
+        If it does not hold one row per draw.
+    """
+    quantities = problem.precision_quantities(samples)
+
+    if quantities is None:
+        return tuple(problem.parameter_names), samples, dict(ranges)
+
+    if not isinstance(quantities, PrecisionQuantities):
+        raise TypeError(
+            "The precision quantities of a problem must be a PrecisionQuantities "
+            "or None."
+        )
+
+    if quantities.values.shape[0] != samples.shape[0]:
+        raise ValueError(
+            "The precision quantities of a problem must hold one row per draw: "
+            f"{quantities.values.shape[0]} rows for {samples.shape[0]} draws."
+        )
+
+    return quantities.names, quantities.values, dict(quantities.periodic)
 
 
 def _declared_domain(
@@ -1430,8 +1496,8 @@ def _judged_stage(
     """Return the posterior of a stage, its flags, reliability and precision.
 
     The precision rule runs only on draws that no other flag makes
-    unreliable, on the draws and normalized weights of the posterior that
-    the fit returns.
+    unreliable, on the quantities that the problem declares from the draws
+    of the posterior that the fit returns, with its normalized weights.
     """
     batch = stage.batch
     kept = np.isfinite(batch.log_weights) & np.all(np.isfinite(batch.theta), axis=1)
@@ -1455,8 +1521,11 @@ def _judged_stage(
     precision = None
 
     if reliable:
+        names, values, periodic = _precision_inputs(
+            problem, posterior.samples, ranges
+        )
         precision = interval_precision(
-            posterior.samples, posterior.weights, periodic=ranges, seed=seed
+            values, posterior.weights, periodic=periodic, seed=seed, names=names
         )
         flags, reliable = _reliability(**sampling, precise=precision.precise)
 

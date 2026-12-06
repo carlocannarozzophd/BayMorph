@@ -537,14 +537,15 @@ def test_diagnostics_record_the_rule():
         "levels",
         "worst",
         "precise",
-        "parameters",
+        "quantities",
     }
     assert record["tolerance"] == PRECISION_TOLERANCE
     assert record["calibration"] == PRECISION_CALIBRATION
     assert record["resamples"] == PRECISION_RESAMPLES
     assert record["levels"] == [float(level) for level in PRECISION_LEVELS]
-    assert list(record["parameters"]) == problem.parameter_names
-    assert all(len(ratios) == 4 for ratios in record["parameters"].values())
+    # A problem that declares no precision quantities has every parameter judged.
+    assert list(record["quantities"]) == problem.parameter_names
+    assert all(len(ratios) == 4 for ratios in record["quantities"].values())
     json.dumps(record, allow_nan=False)
     json.dumps(diagnostics["extension"], allow_nan=False)
 
@@ -673,7 +674,7 @@ def test_several_modes_are_not_extended(monkeypatch):
     assert diagnostics["draws_total"] == diagnostics["draws"]
     assert diagnostics["precision"]["worst"] is None
     assert diagnostics["precision"]["precise"] is None
-    assert diagnostics["precision"]["parameters"] is None
+    assert diagnostics["precision"]["quantities"] is None
     assert diagnostics["reliable"] is False
 
 
@@ -754,7 +755,7 @@ def test_recorded_precision_is_reproduced_from_the_products(
     assert record["precise"] is again.precise
 
     for index, name in enumerate(problem.parameter_names):
-        assert record["parameters"][name] == _encoded(again.ratios[index])
+        assert record["quantities"][name] == _encoded(again.ratios[index])
 
 
 def test_same_seed_gives_identical_extended_fits(monkeypatch):
@@ -776,7 +777,7 @@ def test_bootstrap_does_not_touch_the_stream_of_the_draws(monkeypatch):
     monkeypatch.setattr(fast, "PRECISION_TOLERANCE", 0.0)
     measured = _fit(_gaussian_problem(), seed=9, draws=500)
 
-    def stub(samples, weights, *, periodic=None, seed=0):
+    def stub(samples, weights, *, periodic=None, seed=0, names=None):
         ndim = np.shape(samples)[1]
         infinite = np.full((ndim, 4), np.inf)
 

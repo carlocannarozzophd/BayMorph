@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
 
 # An ellipse rotated by half a turn is the same ellipse: the position angle of
 # an elliptical structure is periodic with period pi.
@@ -123,6 +127,74 @@ def parameter_periods(
     periods.update(definition.periods)
 
     return periods
+
+
+def ellipticity_components(
+    axis_ratio: ArrayLike,
+    position_angle: ArrayLike,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Return the two components of the ellipticity of an ellipse.
+
+    ``e1 = g cos(2 theta)`` and ``e2 = g sin(2 theta)``, with
+    ``g = (1 - q) / (1 + q)``, ``q`` the axis ratio and ``theta`` the position
+    angle. Unlike the position angle, they stay constrained as the ellipse
+    becomes round, where both go to zero, and a half turn leaves them
+    unchanged.
+    """
+    q = np.asarray(axis_ratio, dtype=float)
+    theta = np.asarray(position_angle, dtype=float)
+    g = (1.0 - q) / (1.0 + q)
+
+    return g * np.cos(2.0 * theta), g * np.sin(2.0 * theta)
+
+
+def ellipticity_names(position_angle: str) -> tuple[str, str]:
+    """Return the names of the ellipticity components of a position angle.
+
+    ``theta`` gives ``e1`` and ``e2``, and ``theta_<suffix>`` gives
+    ``e1_<suffix>`` and ``e2_<suffix>``, as :func:`sky_parameter_names`
+    renames the angles; any other name gives ``e1_<name>`` and ``e2_<name>``.
+    """
+    if position_angle == "theta":
+        return "e1", "e2"
+
+    suffix = (
+        position_angle.removeprefix("theta_")
+        if position_angle.startswith("theta_")
+        else position_angle
+    )
+
+    return f"e1_{suffix}", f"e2_{suffix}"
+
+
+def sampled_ellipses(
+    model_name: str | None,
+    parameter_names: Sequence[str],
+) -> tuple[tuple[str, str], ...]:
+    """Return the axis ratio and position angle of the sampled ellipses.
+
+    One pair for each elliptical structure of the geometry contract of the
+    model whose axis ratio and position angle are both sampled parameters.
+    A model that is not registered, or has no geometry contract, such as the
+    morphology families with further shape parameters, declares none.
+    """
+    from baymorph.models.registry import get_model, registered_models
+
+    if model_name is None or model_name not in registered_models():
+        return ()
+
+    geometry = get_model(model_name).geometry
+
+    if geometry is None:
+        return ()
+
+    names = set(parameter_names)
+
+    return tuple(
+        (structure.axis_ratio, structure.position_angle)
+        for structure in geometry.elliptical_structures
+        if structure.axis_ratio in names and structure.position_angle in names
+    )
 
 
 def sky_parameter_names(

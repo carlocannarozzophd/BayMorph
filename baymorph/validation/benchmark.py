@@ -9,7 +9,7 @@ from typing import Any, TypeVar
 
 import numpy as np
 
-from baymorph.fitting.problem import InferenceProblem
+from baymorph.fitting.problem import InferenceProblem, PrecisionQuantities
 from baymorph.validation.run import (
     ValidationRun,
     posterior_mean,
@@ -90,6 +90,17 @@ class TimedInferenceProblem(InferenceProblem):
         never reach the wrapped problem.
         """
         return self.problem.extension_domain(samples, weights)
+
+    def precision_quantities(
+        self,
+        samples: np.ndarray,
+    ) -> PrecisionQuantities | None:
+        """Return the precision quantities declared by the wrapped problem.
+
+        The base class defines this method, so attribute delegation would
+        never reach the wrapped problem.
+        """
+        return self.problem.precision_quantities(samples)
 
     def prior_transform(
         self,

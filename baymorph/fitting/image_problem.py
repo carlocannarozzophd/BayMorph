@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
-from baymorph.fitting.parameters import ParameterSet
-from baymorph.fitting.problem import InferenceProblem
+from baymorph.fitting.parameters import ParameterSet, periodic_parameter_ranges
+from baymorph.fitting.problem import InferenceProblem, PrecisionQuantities
 from baymorph.likelihood import ImageLikelihood
+from baymorph.models.geometry import ellipticity_components, ellipticity_names
 from baymorph.simulation.psf import convolve_with_psf
 
 FloatArray = NDArray[np.float64]
@@ -39,6 +40,13 @@ class ImageInferenceProblem(InferenceProblem):
         the domain in which the fast backend may draw flagged first draws
         again (see :meth:`InferenceProblem.extension_domain`). It must be
         picklable for a fit in several processes. None declares no domain.
+    ellipses : sequence of (str, str), optional
+        The axis ratio and the position angle of each ellipse of the model,
+        both sampled parameters. The precision rule of the fast backend
+        judges the two components of the ellipticity of each
+        (:func:`baymorph.models.geometry.ellipticity_components`) in place of
+        its position angle (see :meth:`precision_quantities`). Empty by
+        default: every parameter is judged.
     """
 
     def __init__(
@@ -50,6 +58,7 @@ class ImageInferenceProblem(InferenceProblem):
         psf=None,
         extension_domain: Callable[[FloatArray, FloatArray], Mapping[str, Any]]
         | None = None,
+        ellipses: Sequence[tuple[str, str]] = (),
     ) -> None:
         if not callable(model_factory):
             raise TypeError("model_factory must be callable.")
@@ -84,11 +93,29 @@ class ImageInferenceProblem(InferenceProblem):
         if len(set(parameters.names)) != parameters.ndim:
             raise ValueError("Parameter names must be unique.")
 
+        ellipses = tuple(tuple(pair) for pair in ellipses)
+        names = parameters.names
+
+        for pair in ellipses:
+            if len(pair) != 2 or not all(name in names for name in pair):
+                raise ValueError(
+                    "Each ellipse must name a sampled axis ratio and a sampled "
+                    f"position angle, got {pair!r}."
+                )
+
+        roles = [name for pair in ellipses for name in pair]
+
+        if len(set(roles)) != len(roles):
+            raise ValueError(
+                "A parameter can belong to one ellipse and in one role only."
+            )
+
         self.model_factory = model_factory
         self.parameters = parameters
         self.likelihood = likelihood
         self.psf = psf
         self._extension_domain = extension_domain
+        self.ellipses = ellipses
 
     @property
     def ndim(self) -> int:
@@ -123,6 +150,81 @@ class ImageInferenceProblem(InferenceProblem):
             return None
 
         return self._extension_domain(samples, weights)
+
+    def precision_quantities(
+        self,
+        samples: FloatArray,
+    ) -> PrecisionQuantities | None:
+        """Return the parameters, each position angle of an ellipse replaced.
+
+        The position angle of a nearly round ellipse is free, so its interval
+        ends move with every draw even when the shape is well measured. Each
+        position angle of :attr:`ellipses` is replaced, at its place, by the
+        two components of the ellipticity, named as
+        :func:`baymorph.models.geometry.ellipticity_names` names them; the
+        other parameters are kept, a cyclic one with its period. See
+        :meth:`InferenceProblem.precision_quantities`.
+
+        Returns
+        -------
+        PrecisionQuantities or None
+            None when the problem declares no ellipse.
+
+        Raises
+        ------
+        ValueError
+            If ``samples`` does not have one column per parameter, or a name of
+            an ellipticity component is already a parameter.
+        """
+        if not self.ellipses:
+            return None
+
+        samples = np.asarray(samples, dtype=float)
+        names = self.parameters.names
+
+        if samples.ndim != 2 or samples.shape[1] != len(names):
+            raise ValueError(
+                "samples must have shape (count, ndim), one column per parameter."
+            )
+
+        index = {name: position for position, name in enumerate(names)}
+        axis_ratio_of = {angle: ratio for ratio, angle in self.ellipses}
+        ranges = periodic_parameter_ranges(self.parameters)
+        labels: list[str] = []
+        columns: list[FloatArray] = []
+        periodic: dict[int, tuple[float, float]] = {}
+
+        for position, name in enumerate(names):
+            if name in axis_ratio_of:
+                first, second = ellipticity_components(
+                    samples[:, index[axis_ratio_of[name]]], samples[:, position]
+                )
+                labels.extend(ellipticity_names(name))
+                columns.extend([first, second])
+                continue
+
+            if name in ranges:
+                periodic[len(labels)] = (
+                    ranges[name]["period"],
+                    ranges[name]["lower"],
+                )
+
+            labels.append(name)
+            columns.append(samples[:, position])
+
+        clashes = sorted({label for label in labels if labels.count(label) > 1})
+
+        if clashes:
+            raise ValueError(
+                "The names of the ellipticity components "
+                f"{', '.join(clashes)} are already parameters."
+            )
+
+        return PrecisionQuantities(
+            names=tuple(labels),
+            values=np.column_stack(columns),
+            periodic=periodic,
+        )
 
     def prior_transform(
         self,

@@ -30,7 +30,7 @@ from baymorph.likelihood.vecchia_gaussian import (
     VecchiaCorrelatedGaussianImageLikelihood,
 )
 from baymorph.models import get_model
-from baymorph.models.geometry import parameter_periods
+from baymorph.models.geometry import parameter_periods, sampled_ellipses
 from baymorph.models.validated_domains import fast_extension_domain
 from baymorph.observation.background import background_parameter_names
 from baymorph.pipeline.checkpoint_signing import (
@@ -1603,6 +1603,9 @@ def _build_image_inference_problem(
     if model_name is None:
         model_name = getattr(model_factory, "model_name", None)
 
+    # The precision rule of the fast mode judges the two components of the
+    # ellipticity of each ellipse of the geometry contract in place of its
+    # position angle.
     return ImageInferenceProblem(
         model_factory=model_factory,
         parameters=parameters,
@@ -1612,6 +1615,9 @@ def _build_image_inference_problem(
             model_name=None if model_name is None else str(model_name),
             parameter_names=tuple(parameters.names),
             image_shape=tuple(likelihood.image_shape),
+        ),
+        ellipses=sampled_ellipses(
+            None if model_name is None else str(model_name), parameters.names
         ),
     )
 
