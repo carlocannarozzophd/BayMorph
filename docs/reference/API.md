@@ -192,7 +192,14 @@ excluded = excluded_pixels(opened, cutout)
 sky = measure_sky(opened, cutout, excluded)
 mask = fitting_mask(cutout, excluded, sky)
 noise = measure_noise(opened, cutout, excluded, sky, mask)
-gain = measure_gain(opened, cutout, excluded, sky, noise)
+gain = measure_gain(
+    opened,
+    cutout,
+    excluded,
+    sky,
+    noise,
+    declaration={"gain": 2.5, "reason": "the gain of the camera, from its handbook"},
+)
 
 rows, columns = mask.slices
 data = opened.pixels[rows, columns] - sky.level
@@ -214,7 +221,10 @@ factorization; and `effective_gain`, the gain `g` of the variance
 image, or None when the gain stage finds the source variance negligible.
 These numbers are fixed inputs of the noise model: they are never fitted,
 and their uncertainty, which the records give, is not propagated into the
-fit.
+fit. The script declares the gain, as one does when the image records no
+route to it: the declaration settles the gain and is recorded beside the
+routes that apply; without it the stage decides from the routes, as below,
+or stops with their numbers.
 
 The noise stage estimates the correlation with both estimators of the sky
 correlation, `autocovariance` and `field_separated`. On simulated skies of
