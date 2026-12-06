@@ -1,30 +1,49 @@
 """The PSF of an image, from its stars or from a file.
 
 The PSF stage of the preparation delivers the effective PSF of an image, the
-optical PSF convolved with the detector pixel, at the 11 x 11 sub-pixel phases
-of the rendering: a native kernel and a cube of the same kernel at every
-phase, the layout that the fit reads through
+optical PSF convolved with the response of its pixels, at the 11 x 11
+sub-pixel phases of the rendering: a native kernel and a cube of the same
+kernel at every phase, the layout that the fit reads through
 :class:`baymorph.simulation.psf.EmpiricalPSF`. The PSF is made either from the
 stars of the image or from a model of the PSF in a file, and both ways end in
-the same checks:
+the same checks. The modules hold:
 
-- :mod:`baymorph.preparation.psf.product` holds the product,
+- :mod:`baymorph.preparation.psf.product`, what both ways share: the product,
   :class:`~baymorph.preparation.psf.product.ImagePSF`, its round trip through
-  the product store, its use by the fit
-  (:func:`~baymorph.preparation.psf.product.effective_psf`), the azimuthal
-  profile of the stars from which the wings of a PSF can be taken
-  (:class:`~baymorph.preparation.psf.product.StarProfile`), and the check of
+  the product store
+  (:func:`~baymorph.preparation.psf.product.psf_from_product`) and the
+  empirical PSF that the fit reads from it
+  (:func:`~baymorph.preparation.psf.product.as_empirical_psf`); the check of
   the structure of a kernel
-  (:func:`~baymorph.preparation.psf.product.check_structure`): float64, an odd
-  square, finite and non-negative, every phase of unit sum and the zero phase
-  equal to the native kernel;
-- :mod:`baymorph.preparation.psf.domain` measures the half-maximum width of
-  the effective PSF
-  (:func:`~baymorph.preparation.psf.domain.half_maximum_width`) and checks
+  (:func:`~baymorph.preparation.psf.product.check_structure`): float64, an
+  odd square, finite and non-negative, every phase of unit sum and the zero
+  phase equal to the native kernel; the common end of both ways, which runs
+  the checks, and the rules of the checks, which enter the identity of every
+  product; the azimuthal profile of the stars, from which the wings of a PSF
+  can be taken (:class:`~baymorph.preparation.psf.product.StarProfile`); and
+  the stop of the stage
+  (:class:`~baymorph.preparation.psf.product.PSFStageError`);
+- :mod:`baymorph.preparation.psf.domain`, the rendering domain: the
+  half-maximum width of the effective PSF
+  (:func:`~baymorph.preparation.psf.domain.half_maximum_width`) and the check
   that it lies in the domain where the rendering of the effective PSF was
   validated (:func:`~baymorph.preparation.psf.domain.check_domain`); outside
   it the stage stops unless the user declares the limit, which the record
-  keeps.
+  keeps;
+- :mod:`baymorph.preparation.psf.from_file`, the way from a model of the PSF
+  in a FITS file (:func:`~baymorph.preparation.psf.from_file.psf_from_file`):
+  the declarations of the file
+  (:class:`~baymorph.preparation.psf.from_file.PSFFile`) and the values each
+  of them admits, the resampling of an image read from its opening
+  (:func:`~baymorph.preparation.psf.from_file.image_resampling`), and the
+  wings of a PSF rescaled to the profile of the stars
+  (:func:`~baymorph.preparation.psf.from_file.wings_from_stars`).
+
+The package exports the names that a user of the stage needs: the product,
+its checks and its use by the fit, the rendering domain, the way from a file
+and the values of its declarations. The common end of both ways, the rules
+that enter the identities and the numerical constants of the rules stay in
+their modules.
 
 A kernel that fails a check stops the stage with a
 :class:`~baymorph.preparation.psf.product.PSFStageError`, which carries the
@@ -41,10 +60,20 @@ from baymorph.preparation.psf.domain import (
     DOMAIN_HIGH,
     DOMAIN_LOW,
     DOMAIN_TOLERANCE,
-    HALF_MAXIMUM_RAYS,
-    RAY_STEP,
     check_domain,
     half_maximum_width,
+)
+from baymorph.preparation.psf.from_file import (
+    NORMALISATIONS,
+    PIXEL_RESPONSES,
+    RESAMPLINGS,
+    ROTATIONS,
+    SAMPLINGS,
+    WINGS,
+    PSFFile,
+    image_resampling,
+    psf_from_file,
+    wings_from_stars,
 )
 from baymorph.preparation.psf.product import (
     DEFAULT_SUPPORT,
@@ -53,9 +82,8 @@ from baymorph.preparation.psf.product import (
     ImagePSF,
     PSFStageError,
     StarProfile,
-    assemble_psf,
+    as_empirical_psf,
     check_structure,
-    effective_psf,
     psf_from_product,
 )
 
@@ -64,17 +92,24 @@ __all__ = [
     "DOMAIN_HIGH",
     "DOMAIN_LOW",
     "DOMAIN_TOLERANCE",
-    "HALF_MAXIMUM_RAYS",
+    "NORMALISATIONS",
+    "PIXEL_RESPONSES",
     "PSF_STAGE",
     "PSF_VERSION",
-    "RAY_STEP",
+    "RESAMPLINGS",
+    "ROTATIONS",
+    "SAMPLINGS",
+    "WINGS",
     "ImagePSF",
+    "PSFFile",
     "PSFStageError",
     "StarProfile",
-    "assemble_psf",
+    "as_empirical_psf",
     "check_domain",
     "check_structure",
-    "effective_psf",
     "half_maximum_width",
+    "image_resampling",
+    "psf_from_file",
     "psf_from_product",
+    "wings_from_stars",
 ]

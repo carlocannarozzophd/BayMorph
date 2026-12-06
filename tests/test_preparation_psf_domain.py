@@ -10,9 +10,9 @@ These tests check the half-maximum width against independent answers:
 - the same Moffat profiles moved by half a fine sample, whose width does not
   change;
 
-and the check of the domain at its edges, with and without the declaration,
-the stops of the width on kernels without a peak or too small for the PSF,
-and the refusal of invalid cubes and arguments.
+and the rules of the domain, the check of the domain at its edges, with and
+without the declaration, the stops of the width on kernels without a peak or
+too small for the PSF, and the refusal of invalid cubes and arguments.
 
 The exact effective PSFs come from the ``psf_reference`` fixture of
 ``tests/conftest.py``. Small supports keep each test fast; the default
@@ -21,6 +21,7 @@ support is tested with the product.
 
 from __future__ import annotations
 
+import json
 import math
 
 import numpy as np
@@ -30,12 +31,11 @@ from baymorph.preparation.psf import (
     DOMAIN_HIGH,
     DOMAIN_LOW,
     DOMAIN_TOLERANCE,
-    HALF_MAXIMUM_RAYS,
-    RAY_STEP,
     PSFStageError,
     check_domain,
     half_maximum_width,
 )
+from baymorph.preparation.psf.domain import HALF_MAXIMUM_RAYS, RAY_STEP, rule
 from baymorph.rendering.effective_psf import SUBPIXEL_FACTOR
 
 SUPPORT = 41
@@ -45,6 +45,17 @@ SUPPORT = 41
 def test_the_constants_are_those_of_the_validated_domain() -> None:
     assert (DOMAIN_LOW, DOMAIN_HIGH, DOMAIN_TOLERANCE) == (2.50, 3.61, 0.002)
     assert (HALF_MAXIMUM_RAYS, RAY_STEP) == (720, 0.005)
+
+
+def test_the_rule_of_the_domain_is_json_and_holds_its_constants() -> None:
+    words = rule()
+
+    assert json.loads(json.dumps(words)) == words
+    assert words["domain_low"] == DOMAIN_LOW
+    assert words["domain_high"] == DOMAIN_HIGH
+    assert words["domain_tolerance"] == DOMAIN_TOLERANCE
+    assert words["half_maximum_rays"] == HALF_MAXIMUM_RAYS
+    assert words["ray_step"] == RAY_STEP
 
 
 # --- The width against independent answers --------------------------------------

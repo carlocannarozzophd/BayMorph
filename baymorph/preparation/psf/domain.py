@@ -25,6 +25,10 @@ The width is not the only limit of a PSF made from a file. For a file sampled
 at the pixels of the image, without oversampling, the gate of the conversion
 is spectral, the amplitude of the file at the Nyquist frequency, not a width;
 it belongs to the conversion of the file, not to this module.
+
+The rules of the width and of the domain (:func:`rule`) enter the identity of
+every product of the stage, so that a change of an edge, of the tolerance or
+of the estimator changes the identities.
 """
 
 from __future__ import annotations
@@ -77,6 +81,40 @@ and for the interpolation, as the interpolation of spline coefficients
 requires."""
 
 
+def rule() -> dict[str, Any]:
+    """Return the rules of the check of the rendering domain, as identities hold them.
+
+    Every route enters them in the identity of its product, through
+    :func:`~baymorph.preparation.psf.product.checks_rule`.
+
+    Returns
+    -------
+    dict
+        JSON-serializable: :data:`DOMAIN_LOW`, :data:`DOMAIN_HIGH`,
+        :data:`DOMAIN_TOLERANCE`, :data:`HALF_MAXIMUM_RAYS` and
+        :data:`RAY_STEP` under ``domain_low``, ``domain_high``,
+        ``domain_tolerance``, ``half_maximum_rays`` and ``ray_step``; the
+        margin of the window of the spline, in fine samples, and the mode of
+        its edges, under ``window_margin`` and ``spline_mode``; and the words
+        of the rule of the ``width``.
+    """
+    return {
+        "domain_low": DOMAIN_LOW,
+        "domain_high": DOMAIN_HIGH,
+        "domain_tolerance": DOMAIN_TOLERANCE,
+        "half_maximum_rays": HALF_MAXIMUM_RAYS,
+        "ray_step": RAY_STEP,
+        "window_margin": _WINDOW_MARGIN,
+        "spline_mode": _SPLINE_MODE,
+        "width": (
+            "F_half = 2 sqrt(A / pi), A the area above half the peak refined by a "
+            "3 x 3 quadratic, found along the rays on the cubic spline of the "
+            "phases interleaved 1/11 px apart; accepted within domain_tolerance "
+            "of domain_low and domain_high"
+        ),
+    }
+
+
 def half_maximum_width(cube: NDArray[np.float64]) -> float:
     """Return the half-maximum width of the effective PSF of a cube, in pixels.
 
@@ -107,9 +145,11 @@ def half_maximum_width(cube: NDArray[np.float64]) -> float:
     The estimator is deterministic. On the exact effective PSFs of Moffat
     profiles of index 2.5 and widths 2.2, 2.34 and 3.5 px before the pixel it
     gives 2.3736, 2.5035 and 3.6103 px, within 0.0001 px of an independent
-    estimator; moving these PSFs by half a fine sample along both axes
-    changes it by less than 0.0001 px, where reading the peak at the
-    brightest sample would change it by 0.003 to 0.004 px.
+    implementation of the same estimator, and within 0.0007 px of a contour
+    drawn by linear interpolation on the PSFs of 2.34 and 3.5 px; moving these
+    PSFs by half a fine sample along both axes changes it by less than
+    0.0001 px, where reading the peak at the brightest sample would change it
+    by 0.003 to 0.004 px.
 
     Parameters
     ----------
@@ -458,4 +498,5 @@ __all__ = [
     "RAY_STEP",
     "check_domain",
     "half_maximum_width",
+    "rule",
 ]

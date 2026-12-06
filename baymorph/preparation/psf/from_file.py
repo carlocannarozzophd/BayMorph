@@ -28,14 +28,16 @@ stage never guesses what the file holds. :func:`psf_from_file` is the route:
    interpolated after the conversion;
 7. the conversion is gated by the spectrum of the file: beyond 0.9 of its
    Nyquist frequency for a file sampled two or more times per pixel, on the
-   Nyquist frequency of the image for a file sampled once;
+   Nyquist frequency of the image for a file sampled once, with a warning
+   when the amplitude there lies below the range on which the error bound
+   was calibrated;
 8. negative values the conversion leaves are refused when they exceed its
    error bound, and set to zero otherwise;
 9. the light of the file beyond the support and beyond its own footprint is
    recorded, and a file smaller than the support needs wings;
 10. optionally, the wings are rescaled to the azimuthal profile of the stars
     of the image, and replaced by it beyond the footprint of the file
-    (:func:`star_wings`).
+    (:func:`wings_from_stars`).
 
 Positions in the file are 0-based pixel coordinates with ``x`` along the
 columns; a sample ``u`` of a file sampled ``n`` times per image pixel lies
@@ -93,6 +95,7 @@ from baymorph.preparation.psf.product import (
     PSFStageError,
     StarProfile,
     assemble_psf,
+    checks_rule,
 )
 from baymorph.rendering.effective_psf import SUBPIXEL_FACTOR
 
@@ -121,7 +124,7 @@ light it misses is unknown."""
 WINGS = ("file", "stars")
 """Where the wings come from: ``file``, the file alone; ``stars``, the file
 rescaled to the azimuthal profile of the stars of the image, and that profile
-beyond the footprint of the file (:func:`star_wings`)."""
+beyond the footprint of the file (:func:`wings_from_stars`)."""
 
 ROTATIONS = (0, 90, 180, 270)
 """Rotations, in degrees, that turn a file into the frame of the image: a
@@ -229,7 +232,37 @@ the Nyquist boundary into the bound ``B = 2.5 Q`` of the error of its
 conversion, as a share of the peak. An empirical bound, calibrated on 36
 synthetic cases (Moffat, Gaussian, Kolmogorov, double Gaussian, elliptical,
 spiked and asymmetric shapes, file peaks off the sample grid): after the
-clipping of the negative values the conversion erred by at most 1.67 Q."""
+clipping of the negative values the conversion erred by at most 1.67 Q. The
+calibration reaches down to :data:`NYQUIST_CALIBRATED_MINIMUM`: below it the
+bound is outside its calibration, and the cubic-spline wings may set an error
+floor that it does not include."""
+
+NYQUIST_CALIBRATED_MINIMUM = 1.6e-5
+"""The smallest amplitude ``Q`` on the Nyquist boundary, as a share of the sum
+of the file, of the 36 synthetic cases on which the bound ``B = 2.5 Q`` was
+calibrated. Below it the bound is outside its calibration: for profiles whose
+spectrum vanishes at the Nyquist frequency, such as Gaussians of 4 to 6 px,
+the cubic-spline wings set an error floor of up to 3.1e-5 of the peak that
+``B`` does not include. The stage then warns, and the record keeps it as a
+limitation."""
+
+_NYQUIST_SPLINE_FLOOR = 3.1e-5
+"""The largest error, as a share of the peak, that the cubic-spline wings
+gave the conversion of files sampled once per pixel whose spectrum vanishes
+at the Nyquist frequency: Gaussians of 4 to 6 px, measured at four offsets of
+the peak from a sample on supports of 65 and 97 px. The bound ``B`` does not
+include it; the warning below :data:`NYQUIST_CALIBRATED_MINIMUM` names it."""
+
+_NYQUIST_CALIBRATION = (
+    "the bound is empirical: the conversion erred by at most 1.67 Q on 36 "
+    "synthetic cases whose Q was at least 1.6e-5 of the flux; for profiles whose "
+    "spectrum vanishes at the Nyquist frequency (Gaussians of 4 to 6 px measured "
+    "at four offsets of the peak from a sample on supports of 65 and 97 px) the "
+    "cubic-spline wings set an error floor of up to 3.1e-5 of the peak that the "
+    "bound does not include"
+)
+"""The calibration of the bound of a file sampled once per pixel, in words,
+as the record of its gate and the rules hold it."""
 
 NYQUIST_LIMIT = 2.0e-3
 """Largest bound ``B`` of the error of the conversion of a file sampled once
@@ -317,7 +350,11 @@ class PSFFile:
         Samples of the file per image pixel along each axis, at least 1;
         1 only for an effective file.
     normalisation : {"total", "unit"}
-        See :data:`NORMALISATIONS`.
+        See :data:`NORMALISATIONS`. A library model normalised in its own way
+        is declared ``"unit"``: the STDPSF model of ACS/WFC F814W of the
+        Hubble Space Telescope, four samples per pixel, sums to 16.2, and
+        still to 1.013 once divided by the 16 samples of a pixel, beyond the
+        ``1 + 1e-3`` that a ``"total"`` file may reach.
     centre : tuple of float or None
         ``(x, y)`` of the zero offset in the 0-based pixel coordinates of the
         file, ``x`` along the columns. None only for a file of odd sides,
@@ -596,8 +633,11 @@ def rule() -> dict[str, Any]:
     dict
         JSON-serializable: the constants of the module, the constants of the
         empirical PSF builder that the route uses (the blend of the core into
-        the wings and the window centroid), the number of phases, and the
-        words of the rules.
+        the wings and the window centroid), the number of phases, the words
+        of the rules, and the calibration of the error bound of a file
+        sampled once per pixel, ``nyquist_calibration``. The rules of the
+        checks common to both routes are
+        :func:`~baymorph.preparation.psf.product.checks_rule`.
     """
     return {
         "subpixel_factor": SUBPIXEL_FACTOR,
@@ -616,6 +656,7 @@ def rule() -> dict[str, Any]:
         "guard_limit": GUARD_LIMIT,
         "nyquist_samples": NYQUIST_SAMPLES,
         "nyquist_bound_factor": NYQUIST_BOUND_FACTOR,
+        "nyquist_calibrated_minimum": NYQUIST_CALIBRATED_MINIMUM,
         "nyquist_limit": NYQUIST_LIMIT,
         "nyquist_centre_limit": NYQUIST_CENTRE_LIMIT,
         "negative_floor": NEGATIVE_FLOOR,
@@ -668,8 +709,11 @@ def rule() -> dict[str, Any]:
             "divided by its sum; B = nyquist_bound_factor Q; above nyquist_limit, "
             "or with the centre of the PSF more than nyquist_centre_limit from a "
             "sample of the file on either axis, the stage stops unless "
-            "accept_conversion_limit is declared"
+            "accept_conversion_limit is declared; with Q below "
+            "nyquist_calibrated_minimum, a warning and a limitation say that B is "
+            "outside its calibration"
         ),
+        "nyquist_calibration": _NYQUIST_CALIBRATION,
         "negatives": (
             "refused below -max(negative_floor, bound) times the peak of the "
             "phase, bound = B or e_F; otherwise set to zero and each phase "
@@ -893,6 +937,33 @@ def psf_from_file(
                 limit=NYQUIST_LIMIT,
             )
 
+        if gate["amplitude"] < NYQUIST_CALIBRATED_MINIMUM:
+            floor = (
+                "the cubic-spline wings may set an error floor of about "
+                f"{_NYQUIST_SPLINE_FLOOR:.1e} of the peak, which the bound does not "
+                "include"
+            )
+            limitations.append(
+                {
+                    "declaration": None,
+                    "reason": (
+                        "error bound of a file sampled once per pixel outside its "
+                        "calibration"
+                    ),
+                    "amplitude": gate["amplitude"],
+                    "bound": bound,
+                    "calibrated_minimum": NYQUIST_CALIBRATED_MINIMUM,
+                    "note": floor,
+                }
+            )
+            warnings.append(
+                "The file, sampled once per pixel, has an amplitude Q = "
+                f"{gate['amplitude']:.2e} of its sum on the Nyquist boundary, below "
+                f"{NYQUIST_CALIBRATED_MINIMUM:g}, the smallest of the cases on which "
+                f"its error bound was calibrated: the bound B = {bound:.2e} of the "
+                f"peak is outside its calibration, and {floor}."
+            )
+
         folded = [_folded(value) for value in delta]
         gate["centre_from_sample"] = folded
 
@@ -970,7 +1041,7 @@ def psf_from_file(
     # 10. The wings.
     if declarations.wings == "stars":
         try:
-            cube, record["wings"] = star_wings(
+            cube, record["wings"] = wings_from_stars(
                 cube, star_profile, footprint_radius=footprint
             )
         except PSFStageError as error:
@@ -994,6 +1065,7 @@ def psf_from_file(
         "target_position": None if target is None else list(target),
         "star_profile": _profile_settings(star_profile),
         "rule": rule(),
+        "checks": checks_rule(),
     }
     identity = stage_identity(
         stage=PSF_STAGE,
@@ -1671,8 +1743,9 @@ def _recentre(
             "moved": moved,
             "flux_centroid": flux_centroid,
             "flux_centroid_note": (
-                "the flux centroid of the zero phase from the centre of the kernel, "
-                "where its window centroid lies: the PSF's own asymmetry"
+                "the flux centroid of the converted zero phase, before the clipping "
+                "and the wings, from the centre of the kernel, where its window "
+                "centroid lies: the PSF's own asymmetry"
             ),
         }
     )
@@ -1759,7 +1832,8 @@ def _nyquist_gate(values: FloatArray) -> dict[str, Any]:
     ``Q`` is the largest modulus of the transform of the file on the
     boundary ``|nu_x| = 1/2`` or ``|nu_y| = 1/2``, over its sum, from the
     alternating sums along one axis at :data:`NYQUIST_SAMPLES` frequencies of
-    the other.
+    the other. The record carries the calibration of the bound in words and
+    the smallest amplitude of that calibration.
     """
     rows, columns = values.shape
     nu = np.arange(NYQUIST_SAMPLES) / NYQUIST_SAMPLES - 0.5
@@ -1778,6 +1852,8 @@ def _nyquist_gate(values: FloatArray) -> dict[str, Any]:
         "limit": NYQUIST_LIMIT,
         "frequencies": NYQUIST_SAMPLES,
         "centre_limit": NYQUIST_CENTRE_LIMIT,
+        "calibrated_minimum": NYQUIST_CALIBRATED_MINIMUM,
+        "calibration": _NYQUIST_CALIBRATION,
         "unit": "share of the sum of the file; bound as a share of the peak",
     }
 
@@ -1839,10 +1915,11 @@ def _negatives(
         j, i = np.unravel_index(int(np.argmin(depth)), depth.shape)
         raise PSFStageError(
             f"The conversion leaves a value of {depth.min():.3e} of the peak at the "
-            f"phase ({_PHASES[i]:+.3f}, {_PHASES[j]:+.3f}), below -{threshold:.3e}, "
-            "the error bound of the conversion: the negative values are not "
-            "errors of the conversion. Check that the file is a PSF, cut where it "
-            "is negligible, and that its sampling is declared rightly.",
+            f"phase ({_PHASES[i]:+.3f}, {_PHASES[j]:+.3f}), below -{threshold:.3e} "
+            f"of the peak, the larger of {NEGATIVE_FLOOR:g} and the error bound "
+            f"{bound:.3e} of the conversion: the negative values are not errors of "
+            "the conversion. Check that the file is a PSF, cut where it is "
+            "negligible, and that its sampling is declared rightly.",
             record=record,
         )
 
@@ -1908,7 +1985,12 @@ def _missing_light(
     }
 
     if declarations.normalisation == "total":
-        section.update({"value": 1.0 - total, "source": "measured: one minus the sum"})
+        section.update(
+            {
+                "value": max(0.0, 1.0 - total),
+                "source": "measured: one minus the sum, zero for a sum above one",
+            }
+        )
 
         if total > 1.0 + TOTAL_SUM_TOLERANCE:
             record["missing_light"] = section
@@ -1974,7 +2056,7 @@ def _missing_light(
 # --- Step 10: the wings from the stars ---------------------------------------------
 
 
-def star_wings(
+def wings_from_stars(
     cube: FloatArray,
     star_profile: StarProfile,
     *,
@@ -2042,7 +2124,8 @@ def star_wings(
 
     if not isinstance(star_profile, StarProfile):
         raise TypeError(
-            f"star_wings takes a StarProfile, not {type(star_profile).__name__}."
+            "wings_from_stars takes a StarProfile, not "
+            f"{type(star_profile).__name__}."
         )
 
     radius_in = _positive("footprint_radius", footprint_radius)
@@ -2220,7 +2303,7 @@ def star_wings(
 
 
 def _wings_cube(cube: Any) -> FloatArray:
-    """Return a valid cube for :func:`star_wings`."""
+    """Return a valid cube for :func:`wings_from_stars`."""
     if not isinstance(cube, np.ndarray):
         raise TypeError(f"The cube must be an ndarray, not {type(cube).__name__}.")
 
@@ -2325,6 +2408,7 @@ __all__ = [
     "NEGATIVE_FLOOR",
     "NORMALISATIONS",
     "NYQUIST_BOUND_FACTOR",
+    "NYQUIST_CALIBRATED_MINIMUM",
     "NYQUIST_CENTRE_LIMIT",
     "NYQUIST_LIMIT",
     "NYQUIST_SAMPLES",
@@ -2345,5 +2429,5 @@ __all__ = [
     "image_resampling",
     "psf_from_file",
     "rule",
-    "star_wings",
+    "wings_from_stars",
 ]

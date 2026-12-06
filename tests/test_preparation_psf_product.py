@@ -11,21 +11,26 @@ These tests check:
 - the assembly of the product: the four sections of its record, the
   normalised native kernel, read-only arrays and record, the stops that carry
   the record built so far, the warning of a width outside the domain when it
-  is declared, and the refusal of invalid arguments and fields;
+  is declared, and the refusal of invalid arguments and fields; and the rules
+  of the checks, which enter the identities;
 - the round trip through the product store: bit-identical float64 arrays, the
-  same identity and record, the refusal of a tampered width and of other
-  altered products, and a kernel at the default support through the whole
-  chain;
+  same identity and record, the refusal of a tampered width, of a record of
+  another identity and of other altered products, and a kernel at the
+  default support through the whole chain;
 - the empirical PSF that the fit reads, whose kernel at zero phase is the
   native kernel;
 - the azimuthal profile of the stars, checked, copied and recorded;
-- the stop of the stage, whose record is read-only and survives pickling.
+- the stop of the stage, whose record is read-only and survives pickling, and
+  which a record that JSON cannot hold does not replace;
+- the exact references of the tests of PSF products in ``tests/conftest.py``,
+  against closed forms.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import pickle
 
 import numpy as np
@@ -38,12 +43,13 @@ from baymorph.preparation.psf import (
     ImagePSF,
     PSFStageError,
     StarProfile,
-    assemble_psf,
+    as_empirical_psf,
     check_structure,
-    effective_psf,
     half_maximum_width,
     psf_from_product,
 )
+from baymorph.preparation.psf.domain import rule as domain_rule
+from baymorph.preparation.psf.product import assemble_psf, checks_rule
 from baymorph.preparation.store import ProductStore, StageProduct
 from baymorph.rendering.effective_psf import RENDERING_CONVENTION, SUBPIXEL_FACTOR
 from baymorph.simulation.psf import EmpiricalPSF, GaussianPSF
@@ -329,6 +335,18 @@ def test_a_stop_of_the_structure_carries_the_record_of_the_route() -> None:
     assert "domain" not in record
 
 
+def test_the_rules_of_the_checks_hold_their_tolerances_and_the_domain() -> None:
+    rules = checks_rule()
+
+    assert json.loads(json.dumps(rules)) == rules
+    assert rules["structure"] == {
+        "sum_tolerance": 1e-9,
+        "zero_phase_tolerance": 1e-12,
+        "subpixel_factor": SUBPIXEL_FACTOR,
+    }
+    assert rules["domain"] == domain_rule()
+
+
 @pytest.mark.parametrize(
     ("arguments", "error", "message"),
     [
@@ -386,9 +404,10 @@ def test_the_product_refuses_fields_of_the_wrong_kind(field, value, error) -> No
 def test_the_product_survives_the_store_and_a_tampered_width_is_refused(
     tmp_path,
 ) -> None:
+    # The route from a file writes the identity of the product in its record.
     psf = _assembled(
         route="file",
-        record={"declarations": {"oversampling": 4}},
+        record={"declarations": {"oversampling": 4}, "identity": IDENTITY},
         warnings=("A warning of the route.",),
     )
     store = ProductStore(tmp_path / "preparation")
@@ -464,6 +483,13 @@ def _record_declaring_the_domain(product):
     return _altered(product, record=record)
 
 
+def _record_of_another_identity(product):
+    record = json.loads(json.dumps(dict(product.record)))
+    record["identity"] = hashlib.sha256(b"another PSF").hexdigest()
+
+    return _altered(product, record=record)
+
+
 def _negative_cube(product):
     cube = np.array(product.images["cube"], copy=True)
     cube[0, 0, 0, 0] = -1e-9
@@ -490,6 +516,10 @@ ALTERED = {
         _record_declaring_the_domain,
         "domain section",
     ),
+    "a record of another identity": (
+        _record_of_another_identity,
+        "not the identity of the product",
+    ),
     "a cube that fails its structure": (_negative_cube, "non-negative"),
 }
 
@@ -506,7 +536,7 @@ def test_an_altered_product_is_refused(case) -> None:
 def test_the_fit_reads_an_empirical_psf_with_the_sub_pixel_phases() -> None:
     psf = _assembled()
 
-    fitted = effective_psf(psf)
+    fitted = as_empirical_psf(psf)
 
     assert isinstance(fitted, EmpiricalPSF)
     assert fitted.has_subpixel_kernels
@@ -521,7 +551,7 @@ def test_the_fit_reads_an_empirical_psf_with_the_sub_pixel_phases() -> None:
     assert not np.shares_memory(fitted.kernel_array, psf.native)
 
     with pytest.raises(TypeError, match="ImagePSF"):
-        effective_psf(fitted)
+        as_empirical_psf(fitted)
 
 
 def test_a_kernel_at_the_default_support_goes_through_the_whole_chain(
@@ -539,7 +569,7 @@ def test_a_kernel_at_the_default_support_goes_through_the_whole_chain(
     store = ProductStore(tmp_path / "preparation")
     store.save(psf.product())
     loaded = psf_from_product(store.load(PSF_STAGE, identity=IDENTITY))
-    fitted = effective_psf(loaded)
+    fitted = as_empirical_psf(loaded)
 
     assert psf.native.shape == (DEFAULT_SUPPORT, DEFAULT_SUPPORT)
     assert psf.width == pytest.approx(3.6103, abs=0.0015)
@@ -640,5 +670,65 @@ def test_a_stop_keeps_a_read_only_record_across_pickling() -> None:
     assert str(copy) == "A stop."
     assert copy.record == error.record
 
-    with pytest.raises(ValueError, match="not finite"):
-        PSFStageError("A stop.", record={"value": float("nan")})
+
+@pytest.mark.parametrize(
+    ("record", "error"),
+    [({"value": float("nan")}, "ValueError"), ({"date": object()}, "TypeError")],
+    ids=["a number that is not finite", "a value that JSON cannot hold"],
+)
+def test_a_record_that_json_cannot_hold_does_not_replace_the_stop(
+    record, error
+) -> None:
+    stop = PSFStageError("A stop.", record=record)
+
+    assert str(stop) == "A stop."
+    assert list(stop.record) == ["record_error"]
+    assert stop.record["record_error"].startswith(f"{error}: PSFStageError.record")
+    assert pickle.loads(pickle.dumps(stop)).record == stop.record
+
+    with pytest.raises(TypeError, match="is a mapping"):
+        PSFStageError("A stop.", record=[("value", 1.0)])
+
+
+# --- The references of the tests --------------------------------------------------
+
+
+def test_the_psf_references_agree_with_closed_forms(psf_reference) -> None:
+    """The exact references of the tests of PSF products, against closed forms.
+
+    The truth tests of the PSF stage compare kernels with the exact effective
+    cubes and samples of ``psf_reference`` in ``tests/conftest.py``, which sum
+    a transfer function over its aliases. Independent answers: for a Gaussian
+    of 2.6 px seen through square pixels, its integral over each pixel by the
+    normal distribution function at every phase, the kernels of
+    :class:`~baymorph.simulation.psf.GaussianPSF`; for a Moffat profile of
+    index beta = 2.5 and 2.8 px moved by (0.3, -0.2) px, its closed form
+    (beta - 1) / (pi alpha^2) (1 + r^2 / alpha^2)^-beta at the samples, with
+    alpha = 2.8 px / (2 sqrt(2^(1 / beta) - 1)). Tolerance: 1e-10 of the
+    peak, against differences of about 2e-11.
+    """
+    exact = psf_reference.effective_cube(psf_reference.gaussian(2.6), support=25)
+    closed = GaussianPSF(2.6).subpixel_kernels(25)
+
+    assert np.abs(exact - closed).max() <= 1e-10 * closed.max()
+
+    fwhm, beta = 2.8, 2.5
+    alpha = fwhm / (2.0 * math.sqrt(2.0 ** (1.0 / beta) - 1.0))
+    samples = psf_reference.samples(
+        psf_reference.moffat(fwhm),
+        step=1.0,
+        size=SIDE,
+        shifts=[(0.3, -0.2)],
+        aliases=2,
+        period=512,
+    )[0]
+    offsets = np.arange(SIDE) - SIDE // 2
+    x = offsets[None, :] + 0.3
+    y = offsets[:, None] - 0.2
+    profile = (
+        (beta - 1.0)
+        / (math.pi * alpha**2)
+        * (1.0 + (x**2 + y**2) / alpha**2) ** (-beta)
+    )
+
+    assert np.abs(samples - profile).max() <= 1e-10 * profile.max()

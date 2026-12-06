@@ -19,7 +19,9 @@ making the PSF, from the stars of the image and from a file, share:
 - :func:`assemble_psf`, the common end of both ways: the check of the
   structure, then the half-maximum width and the check of the rendering
   domain of :mod:`baymorph.preparation.psf.domain`;
-- :func:`effective_psf`, the :class:`~baymorph.simulation.psf.EmpiricalPSF`
+- :func:`checks_rule`, the rules of those checks, which every way enters in
+  the identity of its product;
+- :func:`as_empirical_psf`, the :class:`~baymorph.simulation.psf.EmpiricalPSF`
   that the fit reads, with no other change;
 - :class:`StarProfile`, the azimuthal profile of the stars of an image, from
   which the wings of a PSF can be taken;
@@ -92,14 +94,15 @@ class PSFStageError(ValueError):
     record : Mapping
         A read-only canonical copy of ``record``, empty when nothing was
         recorded, so that the diagnostics of a refused kernel survive the
-        stop.
+        stop. A record that holds a value JSON cannot hold, or a number that
+        is not finite, is replaced by ``{"record_error": ...}``, the type and
+        the message of the error it raised: the stop keeps its message, and
+        is never replaced by an error of its record.
 
     Raises
     ------
     TypeError
-        If ``record`` is not a mapping or holds a value that JSON cannot hold.
-    ValueError
-        If ``record`` holds a number that is not finite.
+        If ``record`` is not a mapping.
     """
 
     def __init__(
@@ -116,9 +119,12 @@ class PSFStageError(ValueError):
                 f"{type(record).__name__}."
             )
 
-        self.record = MappingProxyType(
-            canonical_value(record, where="PSFStageError.record")
-        )
+        try:
+            canonical = canonical_value(record, where="PSFStageError.record")
+        except (TypeError, ValueError) as error:
+            canonical = {"record_error": f"{type(error).__name__}: {error}"}
+
+        self.record = MappingProxyType(canonical)
 
     def __reduce__(self) -> tuple[Any, tuple[str, dict[str, Any]]]:
         # A read-only mapping cannot be pickled: rebuild the stop from its
@@ -649,6 +655,37 @@ def _number(value: float | None) -> str:
 # --- The end of both ways -------------------------------------------------------
 
 
+def checks_rule() -> dict[str, Any]:
+    """Return the rules of the checks common to both ways, as identities hold them.
+
+    Every way of making a PSF enters them in the settings of the identity of
+    its product, so that a change of a tolerance of the structure, of an edge
+    of the domain or of the estimator of the width changes the identities,
+    beside :data:`PSF_VERSION`.
+
+    Returns
+    -------
+    dict
+        JSON-serializable: ``structure``, the tolerances of the check of the
+        structure, ``sum_tolerance`` and ``zero_phase_tolerance``, with the
+        number of phases along each axis, ``subpixel_factor``; and
+        ``domain``, the rules of the width and of the check of the domain,
+        :func:`baymorph.preparation.psf.domain.rule`.
+    """
+    # The module of the domain imports this one, so it is imported when it is
+    # needed, as in assemble_psf.
+    from baymorph.preparation.psf import domain
+
+    return {
+        "structure": {
+            "sum_tolerance": SUBPIXEL_SUM_TOLERANCE,
+            "zero_phase_tolerance": SUBPIXEL_ZERO_PHASE_TOLERANCE,
+            "subpixel_factor": SUBPIXEL_FACTOR,
+        },
+        "domain": domain.rule(),
+    }
+
+
 def assemble_psf(
     native: NDArray[np.float64],
     cube: NDArray[np.float64],
@@ -776,7 +813,7 @@ def assemble_psf(
 # --- The boundary with the fit and the store --------------------------------------
 
 
-def effective_psf(psf: ImagePSF) -> EmpiricalPSF:
+def as_empirical_psf(psf: ImagePSF) -> EmpiricalPSF:
     """Return the empirical PSF that the fit reads from a product of the stage.
 
     Parameters
@@ -797,7 +834,9 @@ def effective_psf(psf: ImagePSF) -> EmpiricalPSF:
         If ``psf`` is not an ImagePSF.
     """
     if not isinstance(psf, ImagePSF):
-        raise TypeError(f"effective_psf takes an ImagePSF, not {type(psf).__name__}.")
+        raise TypeError(
+            f"as_empirical_psf takes an ImagePSF, not {type(psf).__name__}."
+        )
 
     return EmpiricalPSF(
         np.array(psf.native, copy=True),
@@ -811,11 +850,12 @@ def psf_from_product(product: StageProduct) -> ImagePSF:
     The product, as :meth:`baymorph.preparation.store.ProductStore.load`
     reads it, must be of the stage ``psf`` at version 1 and hold the images
     ``kernel`` and ``cube`` and nothing else. The kernel passes
-    :func:`check_structure` again; its half-maximum width, computed again,
-    must equal the width of the record within 1e-12 px, and the ``domain``
-    section of the record must be the one the check of the domain gives for
-    that width. The route, the warnings and the width are read from the
-    record.
+    :func:`check_structure` again. A record that holds an ``identity``, as
+    the route from a file writes it, must hold the identity of the product.
+    The half-maximum width of the kernel, computed again, must equal the
+    width of the record within 1e-12 px, and the ``domain`` section of the
+    record must be the one the check of the domain gives for that width. The
+    route, the warnings and the width are read from the record.
 
     Parameters
     ----------
@@ -834,7 +874,7 @@ def psf_from_product(product: StageProduct) -> ImagePSF:
     PSFStageError
         If the product is of another stage or version, lacks an image or a
         section of the record, fails the check of its structure, or its record
-        does not match its cube.
+        does not match its identity or its cube.
     """
     from baymorph.preparation.psf.domain import check_domain, half_maximum_width
 
@@ -868,6 +908,19 @@ def psf_from_product(product: StageProduct) -> ImagePSF:
     cube = product.images["cube"]
     check_structure(native, cube)
     record = product.record
+
+    if "identity" in record and record["identity"] != product.identity:
+        raise PSFStageError(
+            "The record of the PSF product holds the identity "
+            f"{record['identity']!r}, not the identity of the product, "
+            f"{product.identity!r}: the record belongs to another product, or was "
+            f"altered. {rebuild}",
+            record={
+                "recorded_identity": record["identity"],
+                "identity": product.identity,
+            },
+        )
+
     route = record.get("route")
     warnings = record.get("warnings")
     domain = record.get("domain")
@@ -1006,8 +1059,9 @@ __all__ = [
     "ImagePSF",
     "PSFStageError",
     "StarProfile",
+    "as_empirical_psf",
     "assemble_psf",
     "check_structure",
-    "effective_psf",
+    "checks_rule",
     "psf_from_product",
 ]
