@@ -237,16 +237,17 @@ calibration reaches down to :data:`NYQUIST_CALIBRATED_MINIMUM`: below it the
 bound is outside its calibration, and the blend of the core into the
 cubic-spline wings may set an error that it does not include."""
 
-NYQUIST_CALIBRATED_MINIMUM = 1.6e-5
+NYQUIST_CALIBRATED_MINIMUM = 1.55e-5
 """The smallest amplitude ``Q`` on the Nyquist boundary, as a share of the sum
 of the file, of the 36 synthetic cases on which the bound ``B = 2.5 Q`` was
 calibrated. Below it the bound is outside its calibration. The band-limited
 and the cubic-spline shifts each conserve the flux of a phase, but their blend
 does not, by an amount that does not fall with ``Q``: on smooth profiles whose
-``Q`` lies below this minimum (circular and elliptical Gaussians of 3 to
-12 px, Moffat profiles of index 3 to 10, Kolmogorov profiles of 4 to 6 px and
-Gaussian cores with halos) the conversion erred by up to 3.25e-5 of the peak,
-which ``B`` does not include. The stage then warns, and the record keeps it as
+``Q`` lies below this minimum (circular Gaussians of 3.5 to 12 px, an
+elliptical Gaussian of 5.5 px and axis ratio 0.8, Moffat profiles of index 3
+to 10 and 5 to 6 px, Kolmogorov profiles of 5 and 6 px and Gaussian cores
+with halos) the conversion erred by up to 3.25e-5 of the peak, which ``B``
+does not include. The stage then warns, and the record keeps it as
 a limitation."""
 
 _NYQUIST_SPLINE_FLOOR = 3.3e-5
@@ -259,10 +260,11 @@ both axes, rounded up. The bound ``B`` does not include it; the warning below
 
 _NYQUIST_CALIBRATION = (
     "the bound is empirical: the conversion erred by at most 1.67 Q on 36 "
-    "synthetic cases whose Q was at least 1.6e-5 of the flux, and by up to "
+    "synthetic cases whose Q was at least 1.55e-5 of the flux, and by up to "
     "3.25e-5 of the peak on smooth profiles whose Q lies below that (circular "
-    "and elliptical Gaussians of 3 to 12 px, Moffat profiles of index 3 to 10, "
-    "Kolmogorov profiles of 4 to 6 px and Gaussian cores with halos), where the "
+    "Gaussians of 3.5 to 12 px, an elliptical Gaussian of 5.5 px and axis ratio "
+    "0.8, Moffat profiles of index 3 to 10 and 5 to 6 px, Kolmogorov profiles of "
+    "5 and 6 px and Gaussian cores with halos), where the "
     "blend of the core into the cubic-spline wings sets an error that does not "
     "fall with Q and that the bound does not include"
 )
@@ -808,8 +810,8 @@ def psf_from_file(
         the checks of the scale and of the resampling, the orientation and
         the centre, the re-centring, the conversion and its gate, the
         self-check, the negative values, the support and the missing light,
-        the wings, the distance to the target, and every declaration that was
-        needed, as limitations.
+        the wings, the distance to the target, and, as limitations, every
+        declaration that was needed and a bound outside its calibration.
 
     Raises
     ------

@@ -691,7 +691,7 @@ def test_a_native_file_below_the_calibration_of_its_bound_warns(
     The file has 65 x 65 samples with the peak on its middle sample, the
     support is 65 px, and the width of the PSF, 4.06 px, lies outside the
     domain, declared. Its amplitude on the Nyquist boundary, about 8e-7 of
-    its sum, lies below 1.6e-5, the smallest of the cases on which the bound
+    its sum, lies below 1.55e-5, the smallest of the cases on which the bound
     B = 2.5 Q was calibrated: the stage warns that the bound is outside its
     calibration, and the record keeps it as a limitation, without a stop.
     Independent answer: the exact effective cube. Tolerance: 5e-5 of the
@@ -714,9 +714,9 @@ def test_a_native_file_below_the_calibration_of_its_bound_warns(
     error = _error(psf.cube, truths("Gaussian 4.0", transfer, support=65))
     (limitation,) = psf.record["limitations"]
 
-    assert gate["amplitude"] < NYQUIST_CALIBRATED_MINIMUM == 1.6e-5
+    assert gate["amplitude"] < NYQUIST_CALIBRATED_MINIMUM == 1.55e-5
     assert gate["calibrated_minimum"] == NYQUIST_CALIBRATED_MINIMUM
-    assert "at least 1.6e-5" in gate["calibration"]
+    assert "at least 1.55e-5" in gate["calibration"]
     assert limitation["reason"] == (
         "error bound of a file sampled once per pixel outside its calibration"
     )
