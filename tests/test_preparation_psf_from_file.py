@@ -17,9 +17,10 @@ cube with the exact effective PSF at every sub-pixel phase. They check:
   orientation, the refusals of files and declarations, and the warning on
   the light beyond the support; every product passes the centring of its
   phases;
-- the wings from the profile of the stars, the identity, and the reading of
-  the resampling of an image from its opening, whose reading ``"unknown"``
-  the route refuses until the caller declares the resampling.
+- the wings from the profile of the stars, with the flux that setting a
+  negative ring of it to zero adds, the identity, and the reading of the
+  resampling of an image from its opening, whose reading ``"unknown"`` the
+  route refuses until the caller declares the resampling.
 
 The files sample the same periodic PSF as the exact cubes, whose period is
 256 pixels for the supports used here: a shorter period folds a different
@@ -1549,6 +1550,71 @@ def test_wings_from_stars_is_public_and_rebuilds_the_wings(
 
     with pytest.raises(PSFStageError, match="No ring of the stars"):
         wings_from_stars(np.array(exact), profile, footprint_radius=9.0)
+
+
+def test_a_negative_ring_of_the_stars_is_recorded_with_the_wings(
+    psf_reference, truths
+) -> None:
+    """A ring of the profile of the stars below zero, beyond the reach of the file.
+
+    The exact Moffat of 2.34 px is the converted cube, and its own profile, in
+    rings of 1 px from 8 to 31 px, that of the stars; the file reaches r_in =
+    20.8 px, so beyond r_in both weights of the blend are 1 and the zero phase
+    is the profile of the stars times the window flux. The ring from 23 to
+    24 px is made negative: setting it to zero changes neither the cube nor
+    the ratio of the stars to the file, fitted inside r_in, so only the record
+    shows it. Independent answer: the flux that setting it to zero adds to the
+    zero phase is minus its value times the window flux times the sum over the
+    pixels of its weight in the linear interpolation in radius, over the sum
+    of the zero phase before the normalisation; 0 without a negative ring.
+    Tolerance: 1e-12 relative.
+    """
+    exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
+    edges = np.arange(8.0, 32.0)
+    profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
+    ring = 15
+    changed = {}
+
+    for name, value in (("negative", -profile.value[ring]), ("zero", 0.0)):
+        values = profile.value.copy()
+        values[ring] = value
+        changed[name] = StarProfile(
+            radius=profile.radius,
+            value=values,
+            error=profile.error,
+            window_half_size=profile.window_half_size,
+            correlation_factor=profile.correlation_factor,
+            n_stars=profile.n_stars,
+            inner=profile.inner,
+            outer=profile.outer,
+        )
+
+    cube, record = wings_from_stars(exact, changed["negative"], footprint_radius=20.8)
+    same, zeroed = wings_from_stars(exact, changed["zero"], footprint_radius=20.8)
+    _, plain = wings_from_stars(exact, profile, footprint_radius=20.8)
+
+    half = exact.shape[-1] // 2
+    offsets = np.arange(exact.shape[-1]) - half
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    unit = np.zeros(len(profile.radius))
+    unit[ring] = 1.0
+    weight = np.interp(distance, profile.radius, unit)
+    window = slice(half - 13, half + 14)
+    expected = (
+        profile.value[ring]
+        * exact[5, 5][window, window].sum()
+        * weight.sum()
+        / record["kernel_sum_before_normalisation"]
+    )
+
+    assert (profile.inner[ring], profile.outer[ring]) == (23.0, 24.0)
+    assert profile.radius[ring - 1] > 20.8 and profile.radius[ring + 1] < 31.0
+    assert np.array_equal(cube, same)
+    assert record["ratio"] == zeroed["ratio"]
+    assert record["negative_rings_flux"] == pytest.approx(expected, rel=1e-12)
+    assert expected > 0.0
+    assert zeroed["negative_rings_flux"] == 0.0
+    assert plain["negative_rings_flux"] == 0.0
 
 
 # --- The identity and the resampling --------------------------------------------------

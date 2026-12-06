@@ -17,12 +17,15 @@ the light through a gain. They check:
   variance and its correlation to the check;
 - the comparison with the stars: the kernel without a star in closed form
   equals the regression solved again without it, and blends its wings as
-  the way from the stars does; a star equal to its model reads no mode; with
-  the right PSF the modes rarely fail, for both ways; a kernel too large, a
-  shear and a deficit of the wings fail; the decision on the three states; a
-  mode that no star measures has no mean; the slope of the sizes of the
-  stars on the sizes of the models; the correlated noise in the fit; the
-  product and the arguments;
+  the way from the stars does; the share of each phase of a kernel made
+  from the stars that setting its negative values to zero removes is
+  recorded, with a warning above its level, and so is the clip of the
+  kernels without a star and of the dilations of a model; a star equal to
+  its model reads no mode; with the right PSF the modes rarely fail, for
+  both ways; a kernel too large, a shear and a deficit of the wings fail;
+  the decision on the three states; a mode that no star measures has no
+  mean; the slope of the sizes of the stars on the sizes of the models; the
+  correlated noise in the fit; the product and the arguments;
 - the PSF at the target: the coverage of the interval of the intrinsic
   scatter, the variance of the plane at the target, the size systematic of
   each way, the gradient term from the effective position of the kernel to
@@ -44,6 +47,7 @@ import pytest
 from scipy import ndimage, stats
 from scipy.special import erf
 
+import baymorph.preparation.psf.builder as builder
 import baymorph.preparation.psf.checks as checks
 import baymorph.preparation.psf.domain as domain
 from baymorph.pipeline.empirical_psf_builder import BuilderSettings, subpixel_kernels
@@ -992,6 +996,165 @@ def test_the_kernel_without_a_star_blends_its_wings_as_the_builder_does(
                 values, _ = kernel.wing(shift, dx, dy)
 
                 assert np.abs(values - cube[j, i]).max() <= 1.0e-12
+
+
+def test_the_clip_of_the_negative_values_of_a_kernel_from_the_stars_is_recorded(
+    exact,
+) -> None:
+    """The share of each phase that setting its negative values to zero removes.
+
+    The 16 stars of the tile, seed 2021, built with the default bounds of the
+    regression: the phase quadratic of the core falls below zero near the
+    blend radius at the extreme phases, and setting those values to zero
+    removes 2.73e-2 of the sum of the worst phase (measured), more than the
+    warning level of 0.005, so the build warns once and goes on. Independent
+    answer: the kernels of the 121 phases before the clip, rebuilt here from
+    the state of the fit as ``subpixel_kernels`` of the empirical PSF builder
+    blends them (the core normalised on the footprint, the profile of the
+    stars zero where negative, the blend from 6 to 8 px), whose clip and
+    normalisation give the cube of the PSF, and their share removed and
+    lowest value over the peak at every phase. Tolerance: 1e-12, rounding.
+    A variant of the build records its own clip by the same rule.
+    """
+    image, labels, excluded, stars = _field(
+        exact["evaluator"], TILE, np.random.default_rng(2021)
+    )
+    bounds = ("max_leverage", "max_vif", "min_effective_stars", "min_phase_spread")
+    build = build_psf_from_stars(
+        image,
+        StarSelection(stars=tuple(stars), record={}, warnings=()),
+        labels=labels,
+        excluded=excluded,
+        settings=StarsBuildSettings(
+            **{key: value for key, value in OPEN.items() if key not in bounds}
+        ),
+    )
+    fit = build.fit
+    count, side = fit.windows.shape[0], fit.windows.shape[-1]
+    images = np.einsum(
+        "mik,ik->mk",
+        fit.coefficients.reshape(6, count, side * side),
+        fit.windows.reshape(count, side * side),
+    ).reshape(6, side, side)
+    support = build.psf.cube.shape[-1]
+    half = support // 2
+    start = half - side // 2
+    offsets = np.arange(support) - half
+    profile = np.clip(fit.profile.value, 0.0, None)
+    shares = np.empty((SUBPIXEL_FACTOR, SUBPIXEL_FACTOR))
+    lowest = np.empty_like(shares)
+
+    for j, py in enumerate(PHASES):
+        for i, px in enumerate(PHASES):
+            quadratic = (
+                images[0]
+                + px * images[1]
+                + py * images[2]
+                + px**2 * images[3]
+                + px * py * images[4]
+                + py**2 * images[5]
+            )
+            core = np.zeros((support, support))
+            core[start : start + side, start : start + side] = (
+                quadratic / quadratic.sum()
+            )
+            distance = np.hypot(offsets[None, :] + px, offsets[:, None] + py)
+            wings = np.where(
+                distance < fit.ring_edges[-1],
+                np.interp(distance, fit.profile.radius, profile),
+                0.0,
+            )
+            blend = np.clip((distance - 6.0) / 2.0, 0.0, 1.0)
+            kernel = (1.0 - blend) * core + blend * wings
+            shares[j, i] = np.where(kernel < 0.0, -kernel, 0.0).sum() / kernel.sum()
+            lowest[j, i] = kernel.min() / kernel.max()
+            kept = np.clip(kernel, 0.0, None)
+
+            assert np.abs(kept / kept.sum() - build.psf.cube[j, i]).max() <= 1.0e-12
+
+    section = build.psf.record["negatives"]
+    warned = [
+        text
+        for text in build.psf.warnings
+        if "negative values of the kernels to zero" in text
+    ]
+
+    assert np.abs(np.array(section["clipped_share"]) - shares).max() <= 1.0e-12
+    assert np.abs(np.array(section["lowest"]) - lowest).max() <= 1.0e-12
+    assert abs(section["largest_clipped_share"] - shares.max()) <= 1.0e-12
+    assert abs(section["most_negative"] - lowest.min()) <= 1.0e-12
+    assert shares.max() > section["warning_limit"] == 0.005
+    assert len(warned) == 1 and f"{section['largest_clipped_share']:.2e}" in warned[0]
+
+    variant = next(psf_variants(build))
+    own = variant.record["negatives"]
+
+    assert own["largest_clipped_share"] == max(map(max, own["clipped_share"]))
+    assert own["most_negative"] == min(map(min, own["lowest"]))
+    assert (own["largest_clipped_share"] > 0.005) is any(
+        "negative values of the kernels of the variant" in text
+        for text in variant.warnings
+    )
+
+
+def test_the_clips_of_the_kernels_without_a_star_and_of_the_dilations_are_recorded(
+    exact,
+) -> None:
+    # The comparison records with the wing of each star the share of the sum
+    # of the kernel without the star that setting its negative values to zero
+    # removes, the same share as the kernels of the way from the stars at the
+    # 121 phases (a parity check), and None for a model from a file, read
+    # without a clip; the dilations of a model record the clip of their
+    # interpolation, nothing for the exact model.
+    field = _field(exact["evaluator"], TILE, np.random.default_rng(2001))
+    image, labels, excluded, stars = field
+    build = _build(field)
+    record = _compare(field, build=build)
+    shares = [star["wing_detail"]["kernel_clipped_share"] for star in record["stars"]]
+    inputs, _, _ = checks._inputs_from_build(
+        build, None, stars, GAIN, None, RING, StarCheckSettings(), {}
+    )
+
+    assert all(0.0 <= share < 1.0 for share in shares) and max(shares) > 0.0
+
+    for item in inputs:
+        kernel = item["kernel"]
+        wings = {"radius": kernel.radius, "value": kernel.value}
+        section, _ = builder._clip_record(
+            builder._unclipped_kernels(kernel.images, wings, RING), "the kernels"
+        )
+
+        for j, py in enumerate(PHASES):
+            for i, px in enumerate(PHASES):
+                shift = (px - item["phase"][0], py - item["phase"][1])
+
+                assert abs(
+                    kernel.clipped_share(shift) - section["clipped_share"][j][i]
+                ) <= 1.0e-12
+
+    model = exact["model"]
+    check = check_psf_against_stars(
+        image,
+        stars,
+        psf=model,
+        models=_models(model),
+        labels=labels,
+        excluded=excluded,
+        sky=RING,
+        gain=GAIN,
+        noise_correlation=None,
+        settings=DECLARED,
+    )
+
+    for star in check.record["stars"]:
+        assert star["wing_detail"]["kernel_clipped_share"] is None
+
+    for dilated in psf_variants(model, check=check):
+        negatives = dilated.record["negatives"]
+
+        assert negatives["largest_clipped_share"] == 0.0
+        assert negatives["most_negative"] > 0.0
+        assert "recorded" in dilated.record["variant"]["rule"]
 
 
 def test_a_star_equal_to_its_model_reads_no_mode(exact) -> None:

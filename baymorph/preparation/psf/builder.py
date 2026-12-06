@@ -42,7 +42,9 @@ that :func:`~baymorph.preparation.psf.stars.select_psf_stars` selected, with
    the footprint, blended into the azimuthal profile of the stars between 6
    and 8 pixels from the displaced centre, negative values set to zero, each
    phase normalised, as the ``subpixel_kernels`` function of the empirical
-   PSF builder does;
+   PSF builder does; the share of the sum of each phase that setting its
+   negative values to zero removes, and its lowest value over its peak, are
+   recorded, with a warning when a share exceeds ``CLIPPED_WARNING``;
 7. the azimuthal profile of the stars (:func:`star_profile`), with its
    azimuthal modes, the uncertainty of its encircled energy and the flux that
    setting its negative rings to zero adds;
@@ -180,6 +182,11 @@ measured: enough to separate the cosine and the sine of the highest mode."""
 NEGATIVE_RINGS_LIMIT = 1.0e-3
 """Share of the flux that setting the negative rings of the profile of the
 stars to zero may add without a warning."""
+
+CLIPPED_WARNING = 5.0e-3
+"""Share of the sum of a phase that setting the negative values of its kernel
+to zero may remove without a warning. The level is interim, the tolerance of
+the wing mode of the comparison with the stars; no share stops the build."""
 
 PRACTICAL_MINIMUM = (
     "at least 16 stars of similar weight, 20-24 with skewed weights: with fewer, "
@@ -566,6 +573,7 @@ def rule() -> dict[str, Any]:
         "mode_reach": MODE_REACH,
         "mode_minimum_pixels": MODE_MINIMUM_PIXELS,
         "negative_rings_limit": NEGATIVE_RINGS_LIMIT,
+        "clipped_warning": CLIPPED_WARNING,
         "encircled_radii": list(ENCIRCLED_RADII),
         "stars": (
             "the window of 2 half + 1 pixels about the pixel nearest the window "
@@ -633,7 +641,10 @@ def rule() -> dict[str, Any]:
             "blended into the profile of the stars interpolated at the distance "
             "from the displaced centre with the weight clip((d - wing_start) / "
             "wing_blend, 0, 1), negative values set to zero, normalised; the "
-            "profile is set to zero where negative and beyond the last ring edge"
+            "share of the sum of each phase before the clip that the zero "
+            "removes and its lowest value over its peak recorded, with a "
+            "warning when a share exceeds clipped_warning; the profile is set "
+            "to zero where negative and beyond the last ring edge"
         ),
         "profile": (
             "the sigma-clipped mean of each ring of each star over its flux F, the "
@@ -2237,6 +2248,112 @@ def _profile_diagnostics(
     )
 
 
+def _unclipped_kernels(
+    images: FloatArray, wings: Mapping[str, Any], radii: BuilderSettings
+) -> FloatArray:
+    """Return the kernels of the 121 phases before their negative values are zeroed.
+
+    The blend of ``subpixel_kernels`` of the empirical PSF builder, which makes
+    the cube from the same coefficient images ``(6, S, S)`` and the same
+    profile: at each phase the phase quadratic of the core, normalised on the
+    footprint, blended into the profile of the stars, zero where negative and
+    beyond the last ring edge, with the weight ``clip((d - WING_START) /
+    WING_BLEND, 0, 1)`` at the distance ``d`` from the displaced centre.
+    ``subpixel_kernels`` then sets the negative values of each phase to zero
+    and normalises it. Called once ``subpixel_kernels`` has made the cube, so
+    that the quadratic has a positive sum at every phase.
+    """
+    core_side = images.shape[-1]
+    core_half = core_side // 2
+    half = int(radii.support_half_size)
+    side = 2 * half + 1
+    start = half - core_half
+    yy, xx = np.indices((side, side), dtype=float)
+    ring_radius = wings["radius"]
+    ring_value = np.clip(wings["value"], 0.0, None)
+    end = radii.ring_edges[-1]
+    kernels = np.empty((_FACTOR, _FACTOR, side, side))
+
+    for j in range(_FACTOR):
+        dy = (j - _CENTRE) / _FACTOR
+
+        for i in range(_FACTOR):
+            dx = (i - _CENTRE) / _FACTOR
+            quadratic = (
+                images[0]
+                + dx * images[1]
+                + dy * images[2]
+                + dx**2 * images[3]
+                + dx * dy * images[4]
+                + dy**2 * images[5]
+            )
+            core = np.zeros((side, side))
+            core[start : start + core_side, start : start + core_side] = (
+                quadratic / quadratic.sum()
+            )
+            distance = np.hypot(xx - half + dx, yy - half + dy)
+            profile = np.where(
+                distance < end, np.interp(distance, ring_radius, ring_value), 0.0
+            )
+            blend = np.clip((distance - WING_START) / WING_BLEND, 0.0, 1.0)
+            kernels[j, i] = (1.0 - blend) * core + blend * profile
+
+    return kernels
+
+
+def _clip_record(kernels: FloatArray, what: str) -> tuple[dict[str, Any], list[str]]:
+    """Return the record of setting the negative values of the kernels to zero.
+
+    ``kernels`` are the 121 phases before the clip, ``(11, 11, S, S)``. Per
+    phase ``[j][i]``: ``clipped_share``, the share of its sum that setting its
+    negative values to zero removes, and ``lowest``, its lowest value over its
+    peak, as the way from a file records its own clip; their extremes,
+    ``largest_clipped_share`` and ``most_negative``; and a warning when the
+    largest share exceeds :data:`CLIPPED_WARNING`. ``what`` names the kernels
+    in the messages.
+
+    Raises
+    ------
+    ValueError
+        If a phase has no positive peak or sum: it is not a kernel.
+    """
+    peaks = kernels.max(axis=(-2, -1))
+    sums = kernels.sum(axis=(-2, -1))
+
+    if not (np.all(peaks > 0.0) and np.all(sums > 0.0)):
+        raise ValueError(
+            f"A phase of {what} has no positive peak or sum before its negative "
+            "values are set to zero."
+        )
+
+    share = np.where(kernels < 0.0, -kernels, 0.0).sum(axis=(-2, -1)) / sums
+    depth = kernels.min(axis=(-2, -1)) / peaks
+    largest = float(share.max())
+    warnings = []
+
+    if largest > CLIPPED_WARNING:
+        warnings.append(
+            f"Setting the negative values of {what} to zero removes up to "
+            f"{largest:.2e} of the sum of a phase, more than {CLIPPED_WARNING:g}; "
+            "the record holds the share and the lowest value of every phase."
+        )
+
+    return (
+        {
+            "lowest": depth.tolist(),
+            "clipped_share": share.tolist(),
+            "most_negative": float(depth.min()),
+            "largest_clipped_share": largest,
+            "warning_limit": CLIPPED_WARNING,
+            "unit": (
+                "lowest value over the peak of its phase; clipped share of the sum "
+                "of the phase before the clipping; per phase [j][i]"
+            ),
+        },
+        warnings,
+    )
+
+
 # --- The route ------------------------------------------------------------------
 
 
@@ -2261,7 +2378,9 @@ def build_psf_from_stars(
     the effective
     number of stars, the spread of the phases, the inflation of the variance
     and the standard deviation of the kernel at the 121 phases; the
-    footprint; the profile of the stars with its azimuthal modes and the
+    footprint; the share of the sum of every phase that setting its negative
+    values to zero removed, with its lowest value over its peak
+    (``negatives``); the profile of the stars with its azimuthal modes and the
     uncertainty of its encircled energy; the gain and its source, or the
     declaration; and the noise correlation by its sum and digest.
 
@@ -2524,6 +2643,9 @@ def build_psf_from_stars(
 
     try:
         cube = subpixel_kernels(images, wings, radii)
+        negatives, clip_warnings = _clip_record(
+            _unclipped_kernels(images, wings, radii), "the kernels"
+        )
     except ValueError as error:
         raise PSFStageError(
             f"The kernels of the phases cannot be made: {error} The stars do not "
@@ -2532,6 +2654,8 @@ def build_psf_from_stars(
             record=record,
         ) from error
 
+    record["negatives"] = negatives
+    warnings.extend(clip_warnings)
     kernel_variance = _kernel_variance(
         per_pixel, step.variances, images, cube, record
     )

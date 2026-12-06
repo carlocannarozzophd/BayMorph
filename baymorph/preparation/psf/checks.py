@@ -90,11 +90,13 @@ from baymorph.preparation.psf.builder import (
     StarsBuild,
     StarsFit,
     _arrays,
+    _clip_record,
     _coefficients,
     _design,
     _extract,
     _phase_coverage,
     _stars,
+    _unclipped_kernels,
 )
 from baymorph.preparation.psf.builder import (
     _kernel_variance as _builder_kernel_variance,
@@ -1571,15 +1573,9 @@ class _DeletedKernel:
 
         return kernel, along_x, along_y
 
-    def wing(
-        self, shift: Sequence[float], dx: NDArray[np.intp], dy: NDArray[np.intp]
-    ) -> tuple[FloatArray, float]:
-        """Return the kernel of unit sum at pixel offsets, and its scale.
-
-        The scale is the sum of the core on the footprint times the sum of
-        the blended kernel before its normalisation: the flux of the whole
-        kernel in the units in which the core was fitted.
-        """
+    def _blended(self, shift: Sequence[float]) -> tuple[FloatArray, float]:
+        """Return the kernel on the support before its negative values are
+        zeroed, and the sum of the core on the footprint."""
         px, py = self.phase[0] + shift[0], self.phase[1] + shift[1]
         quadratic, _, _ = self.core(shift)
         total = float(quadratic.sum())
@@ -1604,10 +1600,36 @@ class _DeletedKernel:
             distance < self.end, np.interp(distance, self.radius, self.value), 0.0
         )
         blend = np.clip((distance - WING_START) / WING_BLEND, 0.0, 1.0)
-        kernel = np.clip((1.0 - blend) * core + blend * wings, 0.0, None)
+
+        return (1.0 - blend) * core + blend * wings, total
+
+    def wing(
+        self, shift: Sequence[float], dx: NDArray[np.intp], dy: NDArray[np.intp]
+    ) -> tuple[FloatArray, float]:
+        """Return the kernel of unit sum at pixel offsets, and its scale.
+
+        The scale is the sum of the core on the footprint times the sum of
+        the blended kernel before its normalisation: the flux of the whole
+        kernel in the units in which the core was fitted.
+        """
+        blended, total = self._blended(shift)
+        kernel = np.clip(blended, 0.0, None)
         scale = float(kernel.sum())
+        half = self.support_half
 
         return kernel[dy + half, dx + half] / scale, total * scale
+
+    def clipped_share(self, shift: Sequence[float]) -> float | None:
+        """Return the share of the sum of the kernel that setting its negative
+        values to zero removes, at the phase moved by ``shift``; None when the
+        kernel has no positive sum before the clip."""
+        blended, _ = self._blended(shift)
+        whole = float(blended.sum())
+
+        if not whole > 0.0:
+            return None
+
+        return float(np.where(blended < 0.0, -blended, 0.0).sum() / whole)
 
 
 class _ModelKernel:
@@ -1643,6 +1665,10 @@ class _ModelKernel:
         px, py = self.phase[0] + shift[0], self.phase[1] + shift[1]
 
         return self.evaluator(dx + px, dy + py), 1.0
+
+    def clipped_share(self, shift: Sequence[float]) -> None:
+        """Return None: the model is read as it is, without a clip."""
+        return None
 
 
 def check_psf_against_stars(
@@ -1710,7 +1736,10 @@ def check_psf_against_stars(
        kernel's wings are, for a PSF made from the stars, the profile of the
        other stars, and for a PSF from a file the model's own (made from the
        other stars when the caller built the models with ``wings:
-       "stars"``);
+       "stars"``). The share of the sum of the kernel without the star that
+       setting its negative values to zero removes is recorded with the
+       wing, ``kernel_clipped_share``: None for a model, read without a
+       clip;
     4. the reduced chi-square of the fit of each star, with a flag at a
        family-wise level of 5 per cent over the stars (Sidak): an outlier
        diagnostic, never a test;
@@ -2765,6 +2794,7 @@ def _wing_mode(
         "pruned_pixels": pruned,
         "pruned_flux_share": excess,
         "centre": [float(xc), float(yc)],
+        "kernel_clipped_share": star["kernel"].clipped_share(shift),
     }
 
 
@@ -3542,8 +3572,9 @@ def psf_variants(
       Each variant solves the phase regression again on its stars with the
       weights and the clipped pixels of the fit, takes the profile of its
       stars, makes the kernels of the phases as the way from the stars does,
-      and ends in :func:`~baymorph.preparation.psf.product.assemble_psf`, the
-      centring checked with its own variance. Variants are perturbations, not
+      with the record and the warning of their clip, and ends in
+      :func:`~baymorph.preparation.psf.product.assemble_psf`, the centring
+      checked with its own variance. Variants are perturbations, not
       PSFs: they skip the bounds of the build on the leverage and on the
       inflation of the variance, and record the inflation of their phases;
       a centring that fails, or a width outside the domain, is recorded as
@@ -3551,8 +3582,9 @@ def psf_variants(
     - A PSF from a file (``source`` an ImagePSF of that way, with ``check``
       its comparison with the stars): the model dilated by ``exp(+SE)`` and
       by ``exp(-SE)``, ``SE`` the standard error of the size mode, about the
-      window centroid of each phase, as the size template dilates it, each
-      phase of unit sum.
+      window centroid of each phase, as the size template dilates it, the
+      negative values of the interpolation set to zero and recorded as for
+      the kernels from the stars, each phase of unit sum.
 
     Every variant keeps the declaration of the domain of the PSF it comes
     from. A variant whose centring fails or whose width lies outside the
@@ -3732,9 +3764,12 @@ def _variant(
         ]
     )
 
+    wings = {"radius": profile["radius"], "value": profile["value"]}
+
     try:
-        cube = subpixel_kernels(
-            images, {"radius": profile["radius"], "value": profile["value"]}, radii
+        cube = subpixel_kernels(images, wings, radii)
+        negatives, warnings = _clip_record(
+            _unclipped_kernels(images, wings, radii), "the kernels of the variant"
         )
     except ValueError as error:
         raise PSFStageError(
@@ -3742,6 +3777,7 @@ def _variant(
             record=record,
         ) from error
 
+    record["negatives"] = negatives
     variance = _builder_kernel_variance(per_pixel, variances, images, cube, record)
     identity = stage_identity(
         stage=PSF_STAGE,
@@ -3764,6 +3800,7 @@ def _variant(
         identity=identity,
         record=record,
         accept=bool(made["accept_outside_domain"]),
+        warnings=tuple(warnings),
         kernel_variance=variance,
         noise_correlation=fit.noise_correlation,
     )
@@ -3776,6 +3813,7 @@ def _variant_psf(
     identity: str,
     record: dict[str, Any],
     accept: bool,
+    warnings: tuple[str, ...] = (),
     kernel_variance: FloatArray | None = None,
     noise_correlation: FloatArray | None = None,
 ) -> ImagePSF:
@@ -3787,6 +3825,7 @@ def _variant_psf(
     the bounds on the leverage and on the inflation of the variance are
     skipped. A variant whose structure fails, or whose centring or width
     cannot be measured, is not a kernel, and stops with its record.
+    ``warnings`` are those of the making of the variant.
     """
     native = cube[_CENTRE, _CENTRE]
 
@@ -3797,6 +3836,7 @@ def _variant_psf(
             route=route,
             identity=identity,
             record=record,
+            warnings=warnings,
             accept_outside_domain=accept,
             kernel_variance=kernel_variance,
             noise_correlation=noise_correlation,
@@ -3808,7 +3848,7 @@ def _variant_psf(
             raise
 
         stops: dict[str, str] = {}
-        warnings = list(built["warnings"])
+        every = list(built["warnings"])
 
         if "domain" in built:
             # The centring passed and the domain stopped: a width outside the
@@ -3830,7 +3870,7 @@ def _variant_psf(
                 built["domain"], domain_warnings = check_domain(
                     half_maximum_width(cube), accept_outside_domain=accept
                 )
-                warnings.extend(domain_warnings)
+                every.extend(domain_warnings)
             except PSFStageError as outside:
                 if "width" not in outside.record:
                     raise PSFStageError(
@@ -3840,13 +3880,13 @@ def _variant_psf(
                 built["domain"] = dict(outside.record)
                 stops["domain"] = built["domain"]["state"]
 
-        warnings.extend(
+        every.extend(
             f"The {check} of the variant is {state}, which would stop a PSF; the "
             "variant is a perturbation of one, so its state is recorded and it is "
             "kept."
             for check, state in stops.items()
         )
-        built["warnings"] = warnings
+        built["warnings"] = every
         built["variant"] = {**built["variant"], "recorded_stop": stops}
 
         return ImagePSF(
@@ -3877,11 +3917,22 @@ def _variants_from_model(psf: ImagePSF, check: PSFCheck) -> Iterator[ImagePSF]:
 
     for sign in (1.0, -1.0):
         scale = math.exp(sign * se)
+        unclipped = np.empty(psf.cube.shape)
         cube = np.empty(psf.cube.shape)
 
         for index, (px, py) in enumerate(_GRID):
             j, i = divmod(index, _FACTOR)
-            cube[j, i] = _dilated(evaluator, psf.cube[j, i], (px, py), half, scale)
+            unclipped[j, i] = _dilated(evaluator, psf.cube[j, i], (px, py), half, scale)
+            kept = np.clip(unclipped[j, i], 0.0, None)
+            cube[j, i] = kept / kept.sum()
+
+        try:
+            negatives, warnings = _clip_record(unclipped, "the kernels of the variant")
+        except ValueError as error:
+            raise PSFStageError(
+                f"The dilation of the model by {scale:.6f} cannot be made: {error}",
+                record={},
+            ) from error
 
         identity = stage_identity(
             stage=PSF_STAGE,
@@ -3908,13 +3959,16 @@ def _variants_from_model(psf: ImagePSF, check: PSFCheck) -> Iterator[ImagePSF]:
                     "check": check.identity,
                     "rule": (
                         "the model dilated by exp(+/-SE) about the window centroid of "
-                        "each phase, SE the standard error of the size mode, each "
-                        "phase of unit sum; the light beyond the support is zero"
+                        "each phase, SE the standard error of the size mode, its "
+                        "negative values set to zero and recorded, each phase of "
+                        "unit sum; the light beyond the support is zero"
                     ),
                 },
+                "negatives": negatives,
                 "identity": identity,
             },
             accept=accept,
+            warnings=tuple(warnings),
         )
 
 
@@ -3925,7 +3979,12 @@ def _dilated(
     half: int,
     scale: float,
 ) -> FloatArray:
-    """Return a phase dilated about its window centroid, of unit sum."""
+    """Return a phase dilated about its window centroid, before the clip.
+
+    The values of the cubic spline of the model, which may dip below zero,
+    over ``scale**2``; the caller sets the negative values to zero, records
+    the share of the sum that removes, and normalises the phase.
+    """
     px, py = phase
     side = 2 * half + 1
 
@@ -3946,9 +4005,8 @@ def _dilated(
     inside = (np.abs(xs) <= reach) & (np.abs(ys) <= reach)
     values = np.zeros(xs.shape)
     values[inside] = evaluator(xs[inside], ys[inside])
-    values = np.clip(values, 0.0, None) / scale**2
 
-    return values / values.sum()
+    return values / scale**2
 
 
 def jackknife_sd(values: ArrayLike, kind: str, n: int, d: int | None = None) -> float:

@@ -63,21 +63,22 @@ and the project follows Semantic Versioning in spirit.
   sub-pixel phase, with a floor for the scatter of the stars about it,
   bounds on the leverage of a star and on the coverage of the phases, a
   robust clipping of outlying pixels such as cosmic rays, and wings from the
-  azimuthal profile of the stars. Both ways end in the same checks: the
-  structure of the kernel; the centring of every phase within 0.05 px,
-  where an offset that the noise of a kernel made from the stars explains
-  warns instead of stopping; and the half-maximum width against the domain
-  in which the rendering was validated. A PSF is then compared with the
-  stars of the image (`check_psf_against_stars`) by its size, two shears and
-  the light of its wings, each mode passing, failing or inconclusive;
-  `psf_at_target` gives the uncertainty of its size at the target, from the
-  scatter of the sizes of the stars, a plane through them across the field
-  and, for a PSF made from the stars, the change of that plane from the
-  effective position of its kernel to the target, and `psf_variants` with
-  `jackknife_sd` give the spread that the PSF carries into a result. The
-  products of the stage have version 1
-  (`PSF_VERSION`): no earlier version made a PSF product, so none is
-  invalidated. `psf_from_product` refuses a stored product whose record
+  azimuthal profile of the stars; the share of each phase that setting its
+  negative values to zero removes is recorded, with a warning above 0.005.
+  Both ways end in the same checks: the structure of the kernel; the
+  centring of every phase within 0.05 px, where an offset that the noise of
+  a kernel made from the stars explains warns instead of stopping; and the
+  half-maximum width against the domain in which the rendering was
+  validated. A PSF is then compared with the stars of the image
+  (`check_psf_against_stars`) by its size, two shears and the light of its
+  wings, each mode passing, failing or inconclusive; `psf_at_target` gives
+  the uncertainty of its size at the target, from the scatter of the sizes
+  of the stars, a plane through them across the field and, for a PSF made
+  from the stars, the change of that plane from the effective position of
+  its kernel to the target, and `psf_variants` with `jackknife_sd` give the
+  spread that the PSF carries into a result. The products of the stage have
+  version 1 (`PSF_VERSION`): no earlier version made a PSF product, so none
+  is invalidated. `psf_from_product` refuses a stored product whose record
   lacks its identity or the centring of its phases. `image_resampling`
   returns `"unknown"` where the header of an image does not tell whether it
   was resampled, and `psf_from_file` refuses such an image until its

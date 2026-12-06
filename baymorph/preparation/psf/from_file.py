@@ -2192,8 +2192,9 @@ def wings_from_stars(
     record : dict
         The rings used, the raw ratios and their errors, ``c0``, ``c1``, their
         covariance and the chi-square, the blend radii, the flux the profile
-        of the stars adds beyond ``r_in`` and the encircled energy of the zero
-        phase at :data:`ENCIRCLED_RADII`.
+        of the stars adds beyond ``r_in``, the flux that setting its negative
+        rings to zero adds to the zero phase, ``negative_rings_flux``, and the
+        encircled energy of the zero phase at :data:`ENCIRCLED_RADII`.
 
     Raises
     ------
@@ -2367,6 +2368,14 @@ def wings_from_stars(
             if i == _CENTRE and j == _CENTRE:
                 added = float((core * beyond * stars)[distance >= radius_in].sum())
                 section["kernel_sum_before_normalisation"] = float(blended.sum())
+                raw = np.where(
+                    distance < last,
+                    np.interp(distance, star_profile.radius, star_profile.value),
+                    0.0,
+                ) * float(kernel[window, window].sum())
+                section["negative_rings_flux"] = float(
+                    (core * beyond * (stars - raw)).sum() / blended.sum()
+                )
 
             result[j, i] = blended / blended.sum()
 
@@ -2381,7 +2390,10 @@ def wings_from_stars(
     }
     section["unit"] = (
         "pixels for radii; the flux added as a share of the flux of the file's "
-        "zero phase before the final normalisation"
+        "zero phase before the final normalisation; negative_rings_flux, the "
+        "flux that setting the negative rings of the profile of the stars to "
+        "zero adds to the zero phase, as a share of its sum before the final "
+        "normalisation"
     )
 
     return result, section

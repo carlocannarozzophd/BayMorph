@@ -6,8 +6,8 @@ in star fields, or cut them directly into the windows of the regression, with
 Gaussian noise of the sky and of the light through a gain. They check:
 
 - without noise, the cube equals the exact cube within the error of the
-  quadratic model in the phase, and the empirical PSF builder gives the same
-  cube for the same stars;
+  quadratic model in the phase, its kernels hold no negative value to set to
+  zero, and the empirical PSF builder gives the same cube for the same stars;
 - the geometries of the phases that leave the phase quadratic undetermined
   are refused by the inflation of the variance or the spread of the phases;
   the inflation of an ideal uniform design has its known values, and the
@@ -432,6 +432,43 @@ def test_noise_free_stars_give_the_exact_cube_within_the_phase_model_error(
     assert all(star["clipped"] == [] for star in record["stars"])
     assert weights.max() / weights.min() - 1.0 < 1.0e-3
     assert error <= 0.02
+
+
+def test_noise_free_stars_leave_no_negative_value_to_clip(grid_light) -> None:
+    """The 25 stars without noise of the test above, with its settings.
+
+    Independent answer: the stars are the exact effective Moffat profile,
+    positive over the support, without noise, so their kernels hold no
+    negative value: setting the negative values to zero removes nothing, a
+    share of exactly 0 at every phase, without a warning, and the lowest
+    value of every phase is positive (4.4e-6 of its peak, measured).
+    Tolerance: none, the share is exactly 0. The rule of the kernels says
+    that the clip is recorded.
+    """
+    image, labels, excluded = _grid_field(
+        grid_light, flux=1.0e5, ring_noise=1.0e-3, seed=5
+    )
+    selection = _select(image, labels, excluded, scale=1.0)
+    settings = StarsBuildSettings(
+        support=SUPPORT,
+        gain=1.0e-5,
+        gain_source="declared above the error of the phase model",
+        floor_bootstrap=0,
+        **RING,
+    )
+
+    build = build_psf_from_stars(
+        image, selection, labels=labels, excluded=excluded, settings=settings
+    )
+
+    section = build.psf.record["negatives"]
+
+    assert np.all(np.array(section["clipped_share"]) == 0.0)
+    assert section["largest_clipped_share"] == 0.0
+    assert section["most_negative"] > 0.0
+    assert not any("negative values" in text for text in build.psf.warnings)
+    assert builder.rule()["clipped_warning"] == builder.CLIPPED_WARNING == 0.005
+    assert "recorded" in builder.rule()["kernels"]
 
 
 def test_the_old_builder_gives_the_same_cube(grid_light) -> None:
