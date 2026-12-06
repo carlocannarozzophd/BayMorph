@@ -204,6 +204,8 @@ stage's result says what it measured and decided, and `product()` returns
 it for the product store; the `warnings` of the cutout, the excluded
 pixels, the sky and the fitting mask say what to check before a fit.
 
+## The PSF stage of the new preparation
+
 The PSF stage, `baymorph.preparation.psf`, makes the effective PSF of an
 image, the optical PSF seen through its pixels, at the 11 × 11 sub-pixel
 phases that the fit reads: an `ImagePSF`, whose `cube` holds the kernel at
