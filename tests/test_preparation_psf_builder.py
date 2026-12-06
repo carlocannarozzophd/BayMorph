@@ -586,7 +586,8 @@ def test_the_inflation_of_an_ideal_uniform_design_has_its_known_values() -> None
 
     assert coverage["vif"][60] == pytest.approx(3.50, abs=0.005)
     assert coverage["vif"][120] == pytest.approx(17.58, abs=0.005)
-    assert coverage["vif_max"] == coverage["vif"][120]
+    assert coverage["vif_max"] == max(coverage["vif"])
+    assert coverage["vif_max"] == pytest.approx(coverage["vif"][120], rel=1e-12)
 
 
 def test_the_variance_of_the_kernel_summed_over_the_core_is_its_sigma_k(
