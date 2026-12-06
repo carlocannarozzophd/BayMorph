@@ -96,6 +96,32 @@ and the project follows Semantic Versioning in spirit.
   phases. `image_resampling` returns `"unknown"` where the header of an
   image does not tell whether it was resampled, and `psf_from_file` refuses
   such an image until its resampling is declared.
+* The way from a file of the PSF stage takes three new declarations of
+  `PSFFile`. `reach` is the radius out to which a file padded with zeros
+  beyond its model holds the PSF: the ratio of the profile of the stars to
+  the file is fitted only inside it, and the profile of the stars is
+  blended in at it. Without it, a file that holds a sample exactly equal to
+  zero where the stars are compared with it stops the stage, since the
+  comparison would reach into its padding. `far_wing` continues the PSF
+  beyond the reach of the stars from a published encircled energy that the
+  caller declares, with its source, its effective wavelength and the radius
+  where the far wing starts; the package holds no table. The far wing is
+  the surface brightness `EE'(r) / (2 pi r)` of a monotone interpolation of
+  the table, its amplitude set so that the kernel holds the encircled energy
+  of the table within that radius, and the profile of the stars is used
+  only out to it, so that a kernel of 257 px can take the profile measured
+  with the settings of the 129 px kernel. The record keeps the surface
+  brightness of the kernel and of the far wing where they meet, with a
+  warning when they differ by more than a quarter, and the light beyond the
+  support, with a warning above 0.005; an alternative table gives its share
+  of the flux beside the first. Every product of the stage records its flux
+  convention, `flux_convention`: with a far wing, the share of the flux in
+  the reference aperture of the table that falls within the support, by
+  which the fitted flux is divided in the reporting; with a declared
+  `flux_reference`, that declaration; otherwise, as for the way from the
+  stars, the fitted flux is the flux within the support. The rules of the
+  wings, which enter the identities of the products of both ways, change
+  with them.
 
 ### Changed
 

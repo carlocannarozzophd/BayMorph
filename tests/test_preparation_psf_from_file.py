@@ -21,7 +21,14 @@ cube with the exact effective PSF at every sub-pixel phase. They check:
   negative rings of it to zero adds and the warning when it exceeds 1e-3, the
   identity, and the reading of the resampling of an image from its opening,
   whose reading ``"unknown"`` the route refuses until the caller declares the
-  resampling.
+  resampling;
+- the reach of a file padded with zeros, which moves the band of the ratio of
+  the stars to the file and the blend into their profile, and without which
+  such a file stops; a far wing from a table of encircled energy beyond the
+  reach of the stars, against the closed form of the encircled energy of a
+  Gaussian core with a Moffat wing on a support of 257 px, its record, its
+  warnings, its alternative table and its refusals; and the flux convention
+  of every product.
 
 The files sample the same periodic PSF as the exact cubes, whose period is
 256 pixels for the supports used here: a shorter period folds a different
@@ -45,10 +52,13 @@ from astropy.io import fits
 import baymorph.preparation.opening as opening
 import baymorph.preparation.psf.domain as domain
 import baymorph.preparation.psf.from_file as from_file
-from baymorph.pipeline.empirical_psf_builder import window_centroid
+from baymorph.pipeline.empirical_psf_builder import BuilderSettings, window_centroid
 from baymorph.preparation.opening import open_image
 from baymorph.preparation.psf.from_file import (
     CLIPPED_LIMIT,
+    FAR_WING_BLEND,
+    FAR_WING_MISMATCH_LIMIT,
+    FAR_WING_RING,
     GUARD_LIMIT,
     MISSING_LIGHT_LIMIT,
     NYQUIST_BOUND_FACTOR,
@@ -1677,6 +1687,703 @@ def test_negative_rings_of_the_stars_above_their_limit_warn(
     assert "with a warning above negative_rings_limit" in rule()["wings"]
 
 
+# --- The reach of a file and its far wing ---------------------------------------------
+
+
+FAR_SCALE = 0.03
+"""Pixel scale, arcsec per pixel, of the images of the tests of the reach and
+of the far wing."""
+
+FAR_N = 4
+"""Samples per image pixel of the padded file of those tests."""
+
+CORE = (0.75, 2.5)
+"""Share of the flux and FWHM, in pixels, of the Gaussian core of their PSF."""
+
+WING = (0.25, 10.0)
+"""Share of the flux and FWHM, in pixels, of its Moffat wing of index 2.5."""
+
+PADDED = (16.0, 22.0, 26.0)
+"""The padded file: the radius out to which it holds the PSF exactly, the
+radius where its taper to zero ends, and the half-side of its array, in image
+pixels."""
+
+FAR_START = 20.0
+"""Start ``r_far`` of the far wing of these tests, in image pixels: 0.6
+arcsec."""
+
+FAR_SOURCE = "the closed form of the encircled energy of the tests"
+"""Source of the tables of these tests."""
+
+
+def _core_and_wing(r):
+    """Return the PSF of the far-wing tests at ``r`` pixels from its centre,
+    per square pixel: a Gaussian core and a Moffat wing of index 2.5, of unit
+    total flux, the profiles of ``psf_reference.gaussian`` and
+    ``psf_reference.moffat``."""
+    (core, core_fwhm), (wing, wing_fwhm) = CORE, WING
+    sigma = core_fwhm / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+    alpha = wing_fwhm / (2.0 * math.sqrt(2.0 ** (1.0 / 2.5) - 1.0))
+
+    return core * np.exp(-(r**2) / (2.0 * sigma**2)) / (
+        2.0 * math.pi * sigma**2
+    ) + wing * 1.5 / (math.pi * alpha**2) * (1.0 + (r / alpha) ** 2) ** -2.5
+
+
+def _core_and_wing_energy(r):
+    """Return the share of the flux of that PSF within ``r`` pixels: the
+    closed form ``a (1 - exp(-r^2 / 2 sigma^2)) + b (1 - (1 + r^2 /
+    alpha^2)^-1.5)``."""
+    (core, core_fwhm), (wing, wing_fwhm) = CORE, WING
+    sigma = core_fwhm / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+    alpha = wing_fwhm / (2.0 * math.sqrt(2.0 ** (1.0 / 2.5) - 1.0))
+
+    return core * (1.0 - np.exp(-(r**2) / (2.0 * sigma**2))) + wing * (
+        1.0 - (1.0 + (r / alpha) ** 2) ** -1.5
+    )
+
+
+def _core_and_wing_transfer(psf_reference):
+    """Return the transfer function of that PSF."""
+    (core, core_fwhm), (wing, wing_fwhm) = CORE, WING
+
+    return _mixture(
+        [
+            (core, psf_reference.gaussian(core_fwhm)),
+            (wing, psf_reference.moffat(wing_fwhm)),
+        ]
+    )
+
+
+def _smooth_step(x):
+    """Return a step from 0 at ``x <= 0`` to 1 at ``x >= 1``, smooth to every
+    order: ``e^(-1/x) / (e^(-1/x) + e^(-1/(1 - x)))`` between."""
+    x = np.clip(x, 0.0, 1.0)
+    step = (x >= 1.0).astype(float)
+    inside = (x > 0.0) & (x < 1.0)
+    rising = np.exp(-1.0 / x[inside])
+    step[inside] = rising / (rising + np.exp(-1.0 / (1.0 - x[inside])))
+
+    return step
+
+
+def _padded_values():
+    """Return the padded file: point samples of the PSF of the far-wing tests,
+    ``FAR_N`` per pixel, exact out to 16 px, tapered smoothly to zero at 22
+    px and zero out to the edge of its array, 26 px from its centre; each
+    sample times the area of a sample."""
+    reach, end, array = PADDED
+    side = 2 * math.ceil(array * FAR_N) + 1
+    offsets = (np.arange(side) - side // 2) / FAR_N
+    radius = np.hypot(*np.meshgrid(offsets, offsets))
+    taper = 1.0 - _smooth_step((radius - reach) / (end - reach))
+
+    return _core_and_wing(radius) * taper / FAR_N**2
+
+
+@pytest.fixture(scope="module")
+def far_stars(psf_reference):
+    """Return the profile of stars equal to the PSF of the far-wing tests: the
+    exact effective PSF on the rings of the empirical PSF builder from 8 px to
+    the edge of its 129 px kernel, 64 px, with errors of 1 %."""
+    exact = _exact_samples(
+        psf_reference, _core_and_wing_transfer(psf_reference), 129, [(0.0, 0.0)]
+    )[0]
+    edges = BuilderSettings().ring_edges
+    edges = edges[edges >= 8.0]
+
+    return _star_profile(exact, edges[:-1], edges[1:])
+
+
+def _far_table(wing=1.0):
+    """Return the radii, 0.1 to 5.5 arcsec in steps of 0.1 arcsec, and the
+    encircled energy of the PSF of the far-wing tests there, normalised at 5.5
+    arcsec, with the light beyond each radius multiplied by ``wing``."""
+    radius = np.round(0.1 * np.arange(1, 56), 10)
+    energy = _core_and_wing_energy(radius / FAR_SCALE) / _core_and_wing_energy(
+        5.5 / FAR_SCALE
+    )
+    energy = 1.0 - wing * (1.0 - energy)
+    energy[-1] = 1.0
+
+    return radius.tolist(), energy.tolist()
+
+
+def _far_wing(wing=1.0, **changes):
+    """Return the declaration of the far wing of these tests."""
+    radius, energy = _far_table(wing)
+    declaration = {
+        "radius_arcsec": radius,
+        "encircled_energy": energy,
+        "normalised_at_arcsec": 5.5,
+        "source": FAR_SOURCE,
+        "wavelength_nm": None,
+        "start_px": FAR_START,
+    }
+    declaration.update(changes)
+
+    return declaration
+
+
+def _alternative(wing):
+    """Return an alternative table of the far wing of these tests."""
+    radius, energy = _far_table(wing)
+
+    return {
+        "radius_arcsec": radius,
+        "encircled_energy": energy,
+        "normalised_at_arcsec": 5.5,
+        "source": f"{FAR_SOURCE}, its wing times {wing:g}",
+    }
+
+
+def _padded_declare(path: Path, **changes) -> PSFFile:
+    """Return the declarations of the padded file, with the wings of the stars
+    and its reach of 16 px."""
+    declarations = {
+        "wings": "stars",
+        "pixel_scale": FAR_SCALE / FAR_N,
+        "reach": PADDED[0],
+    }
+    declarations.update(changes)
+
+    return _declare(path, FAR_N, **declarations)
+
+
+def _padded_run(declarations: PSFFile, folder: Path, profile, support=65):
+    """Run the route on the padded file at the pixel scale of these tests."""
+    return _run(
+        declarations,
+        folder,
+        image_pixel_scale=FAR_SCALE,
+        star_profile=profile,
+        support=support,
+    )
+
+
+def test_a_padded_file_stops_without_its_reach_and_passes_with_it(
+    tmp_path, far_stars
+) -> None:
+    """The padded file, its PSF exact out to 16 px and zero from 21.85 px to
+    the edge of its array, 26.125 px from its centre.
+
+    Without a reach, the band of the ratio of the stars to the file runs from
+    8 px to r_in - 2 = 24.125 px, into the padding: the stage stops before the
+    wings, naming the file's reach. Independent answers: the count of the
+    samples exactly equal to zero at 8 to 24.125 px from the centre, 5232,
+    and the nearest of them, from the samples of the file. With its reach
+    declared, 16 px, the band ends at 14 px and holds the six rings of 1 px
+    from 8 px, on which the stars and the exact file agree (c0 = 0.99994 and
+    c1 = 2.4e-7, within three standard errors of 1 and 0); the profile of the
+    stars is blended in from 14 to 16 px; and the reach enters the
+    declarations and the identity.
+    """
+    values = _padded_values()
+    path = _write(tmp_path, values)
+    side = values.shape[0]
+    offsets = (np.arange(side) - side // 2) / FAR_N
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    footprint = (side // 2 + 0.5) / FAR_N
+    zeros = (distance >= 8.0) & (distance <= footprint - 2.0) & (values == 0.0)
+
+    with pytest.raises(PSFStageError, match="Declare the file's reach") as stop:
+        _padded_run(_padded_declare(path, reach=None), tmp_path, far_stars)
+
+    found = stop.value.record["reach"]
+
+    assert footprint == 26.125
+    assert found["source"] == "array" and found["value"] == footprint
+    assert found["band"] == [8.0, footprint - 2.0]
+    assert found["zero_samples_in_band"] == np.count_nonzero(zeros) > 0
+    assert found["nearest_zero"] == pytest.approx(distance[zeros].min(), abs=1e-12)
+    assert "wings" not in stop.value.record
+
+    psf = _padded_run(_padded_declare(path), tmp_path, far_stars)
+    other = _padded_run(_padded_declare(path, reach=15.0), tmp_path, far_stars)
+    reach = psf.record["reach"]
+    wings = psf.record["wings"]
+    ratio = wings["ratio"]
+    errors = np.sqrt(np.diag(ratio["covariance"]))
+
+    assert reach["source"] == "declared" and reach["value"] == 16.0
+    assert reach["footprint_radius"] == footprint
+    assert reach["band"] == [8.0, 14.0]
+    assert reach["zero_samples_in_band"] == 0 and reach["nearest_zero"] is None
+    assert wings["reach"] == 16.0 and wings["reach_source"] == "declared"
+    assert wings["footprint_radius"] == footprint and wings["profile_end"] is None
+    assert wings["band"] == [8.0, 14.0]
+    assert wings["blend_radii"]["footprint"] == [14.0, 16.0]
+    assert ratio["rings"] == 6 and ratio["radius"][-1] < 14.0
+    assert abs(ratio["c0"] - 1.0) <= 3.0 * errors[0]
+    assert abs(ratio["c1"]) <= 3.0 * errors[1]
+    assert psf.record["declarations"]["reach"] == 16.0
+    assert psf.record["settings"]["declarations"]["reach"] == 16.0
+    assert psf.record["far_wing"] is None
+    assert other.record["wings"]["band"] == [8.0, 13.0]
+    assert other.identity != psf.identity
+
+
+def test_the_band_and_the_blend_move_with_the_reach(psf_reference, truths) -> None:
+    """``wings_from_stars`` on the exact cube of a Moffat profile of 2.34 px,
+    given a footprint of 40 px, with the profile of the stars in rings of 1
+    px from 8 to 31 px.
+
+    With the reach declared at 14 and at 20 px, the band of the ratio ends at
+    12 and 18 px and holds the rings that end within it, and the profile of
+    the stars is blended in from 12 to 14 and from 18 to 20 px. Independent
+    answers: the edges of the rings, and, from the reach on, the zero phase
+    equal to the profile of the stars interpolated linearly in radius, zero
+    beyond its last ring, times the window flux, over the recorded sum before
+    the normalisation, within 1e-12 relative. Without a reach the band ends
+    at 38 px and nothing is blended at 40 px, beyond the half-side of the
+    support.
+    """
+    exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
+    edges = np.arange(8.0, 32.0)
+    profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
+    half = exact.shape[-1] // 2
+    offsets = np.arange(exact.shape[-1]) - half
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    window = slice(half - 13, half + 14)
+    stars = np.where(
+        distance < 31.0, np.interp(distance, profile.radius, profile.value), 0.0
+    ) * float(exact[5, 5][window, window].sum())
+
+    for reach in (14.0, 20.0):
+        cube, record = wings_from_stars(
+            exact, profile, footprint_radius=40.0, reach=reach
+        )
+        beyond = distance >= reach
+        expected = stars[beyond] / record["kernel_sum_before_normalisation"]
+
+        assert record["reach"] == reach and record["reach_source"] == "declared"
+        assert record["footprint_radius"] == 40.0
+        assert record["band"] == [8.0, reach - 2.0]
+        assert record["blend_radii"]["footprint"] == [reach - 2.0, reach]
+        assert record["rings_used"] == np.flatnonzero(
+            profile.outer <= reach - 2.0
+        ).tolist()
+        assert np.allclose(cube[5, 5][beyond], expected, rtol=1e-12, atol=0.0)
+
+    _, plain = wings_from_stars(exact, profile, footprint_radius=40.0)
+
+    assert plain["reach"] == 40.0 and plain["reach_source"] == "array"
+    assert plain["band"] == [8.0, 38.0]
+    assert plain["blend_radii"]["footprint"] is None
+    assert plain["rings_used"] == list(range(len(edges) - 1))
+
+
+def test_a_reach_is_refused_outside_its_range(
+    tmp_path, psf_reference, far_stars, truths
+) -> None:
+    # The reach must exceed 8 + 2 = 10 px, where the band of the ratio has a
+    # positive width, apply to the wings of the stars, and lie within the
+    # array of the file and the footprint given to wings_from_stars.
+    path = _write(tmp_path, _padded_values())
+
+    with pytest.raises(ValueError, match="must exceed .* = 10 px"):
+        _padded_declare(path, reach=10.0)
+
+    with pytest.raises(ValueError, match="finite"):
+        _padded_declare(path, reach=math.nan)
+
+    with pytest.raises(ValueError, match='only with wings: "stars"'):
+        _padded_declare(path, wings="file")
+
+    assert _padded_declare(path, reach=10.5).reach == 10.5
+
+    with pytest.raises(PSFStageError, match="beyond r_in") as stop:
+        _padded_run(_padded_declare(path, reach=26.5), tmp_path, far_stars)
+
+    assert stop.value.record["reach"]["value"] == 26.5
+    assert stop.value.record["reach"]["footprint_radius"] == 26.125
+
+    exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
+    profile = _star_profile(exact[5, 5], np.arange(8.0, 31.0), np.arange(9.0, 32.0))
+
+    for reach in (10.0, 40.5):
+        with pytest.raises(ValueError, match="reach of the file must exceed"):
+            wings_from_stars(exact, profile, footprint_radius=40.0, reach=reach)
+
+
+def test_a_far_wing_holds_the_encircled_energy_of_its_table(
+    tmp_path, far_stars
+) -> None:
+    """A far wing from the closed form of the encircled energy of a Gaussian
+    core of 2.5 px and a Moffat wing of index 2.5 and 10 px, holding 0.75 and
+    0.25 of the flux, on a support of 257 px at 0.03 arcsec per pixel.
+
+    The padded file holds the PSF exactly out to its declared reach, 16 px;
+    the stars give it from 8 to 64 px, the reach of a profile measured with
+    the settings of the 129 px kernel; the far wing starts at 20 px, 0.6
+    arcsec, beyond which lies 1.65 % of the flux within 5.5 arcsec, and
+    comes from the table of the encircled energy on 0.1 to 5.5 arcsec,
+    normalised there. Independent answers, from the closed form:
+
+    - the encircled energy of the zero phase times the recorded f, its unit
+      the flux within 5.5 arcsec, at 1, 2 and 3 arcsec, within 1e-3; it
+      differs by +2.1e-5, -3.1e-6 and -3.2e-6;
+    - f, the share of that flux within the support, against the encircled
+      energy within the radius of the disc of the area of the support,
+      257 / sqrt(pi) px. The tolerance is the sum of two terms the test
+      computes. The corners of the square beyond that disc and the segments
+      of the disc beyond the square have the same area, 5980 px^2, and lie
+      beyond 128.5 px, so the light of each, and their difference, is at
+      most that area times the profile at 128.5 px: 1.4e-5. The pixel sums
+      of the far wing beyond the disc of 20 px, within which the kernel
+      holds the encircled energy at 20 px, differ from its integral by the
+      lattice discrepancy of that disc, N(20) - 400 pi = 0.363 px, times the
+      profile there, 6.0e-6, at first order. It differs by -7.6e-6.
+    """
+    path = _write(tmp_path, _padded_values())
+    support = 257
+    psf = _padded_run(
+        _padded_declare(path, far_wing=_far_wing()), tmp_path, far_stars, support
+    )
+    factor = psf.record["far_wing"]["factor"]["zero_phase"]
+    zero = psf.cube[5, 5]
+    offsets = np.arange(support) - support // 2
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    reference = _core_and_wing_energy(5.5 / FAR_SCALE)
+
+    for arcsec in (1.0, 2.0, 3.0):
+        radius = arcsec / FAR_SCALE
+        analytic = _core_and_wing_energy(radius) / reference
+
+        assert abs(factor * zero[distance <= radius].sum() - analytic) <= 1e-3, arcsec
+
+    side = support / 2.0
+    equal = support / math.sqrt(math.pi)
+    segments = 4.0 * (
+        equal**2 * math.acos(side / equal) - side * math.sqrt(equal**2 - side**2)
+    )
+    shape = segments * _core_and_wing(side) / reference
+    lattice = abs(np.count_nonzero(distance <= FAR_START) - math.pi * FAR_START**2)
+    pixels = lattice * _core_and_wing(FAR_START) / reference
+    analytic = _core_and_wing_energy(equal) / reference
+
+    assert 1.0 - _core_and_wing_energy(FAR_START) / reference > 0.016
+    assert abs(factor - analytic) <= shape + pixels
+
+
+def test_the_far_wing_is_recorded_and_warns_where_it_disagrees(
+    tmp_path, far_stars
+) -> None:
+    """The padded file with the far wing of its own encircled energy, and with
+    a table whose light beyond each radius is twice as large, on a support of
+    65 px.
+
+    Independent answers: the encircled energy of the table at 0.6 arcsec, a
+    radius of the table, which the kernel holds within 20 px in units of the
+    reference flux (f times the sum of the zero phase there), within 1e-12;
+    the far wing beyond 20 px, the zero phase times f, against the closed
+    form of the profile within 3 %: PCHIP's derivative of the table, sampled
+    every 0.1 arcsec, puts it 1.4 % below to 0.7 % above there. Its own table
+    meets the kernel inside its start within the limit of 0.25 (mismatch
+    +0.028), and the light beyond the support, 1 - f = 3.4e-3, stays below
+    0.005: no warning. The table of twice the light meets it at half its
+    surface brightness (mismatch -0.496) and puts 6.8e-3 beyond the support:
+    two warnings, with the numbers, and one limitation.
+    """
+    path = _write(tmp_path, _padded_values())
+    psf = _padded_run(_padded_declare(path, far_wing=_far_wing()), tmp_path, far_stars)
+    record = psf.record["far_wing"]
+    factor = record["factor"]["zero_phase"]
+    half = 32
+    offsets = np.arange(2 * half + 1) - half
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    zero = psf.cube[5, 5]
+    radius, energy = _far_table()
+    far = (distance > FAR_START) & (distance <= half)
+    reference = _core_and_wing_energy(5.5 / FAR_SCALE)
+    profile = _core_and_wing(distance[far]) / reference
+
+    assert record["declaration"] == psf.record["declarations"]["far_wing"]
+    assert record["start"] == FAR_START and record["image_pixel_scale"] == FAR_SCALE
+    assert record["blend"]["start"] == FAR_START - FAR_WING_BLEND
+    assert record["blend"]["width"] == FAR_WING_BLEND == 2.0
+    assert radius[5] == 0.6
+    assert record["encircled_energy_at_start"] == pytest.approx(energy[5], abs=1e-15)
+    assert factor * zero[distance <= FAR_START].sum() == pytest.approx(
+        energy[5], abs=1e-12
+    )
+    assert np.abs(factor * zero[far] / profile - 1.0).max() <= 0.03
+    assert record["amplitudes"]["ring"] == [
+        FAR_START - FAR_WING_RING,
+        FAR_START + FAR_WING_RING,
+    ]
+    assert record["mismatch"] == pytest.approx(
+        record["amplitudes"]["inner"] / record["amplitudes"]["far"] - 1.0
+    )
+    assert abs(record["mismatch"]) <= FAR_WING_MISMATCH_LIMIT == 0.25
+    assert (
+        record["factor"]["smallest"] <= factor <= record["factor"]["largest"]
+    )
+    assert record["alpha"]["smallest"] > 0.0
+    assert record["light_beyond_support"] == pytest.approx(1.0 - factor, abs=1e-15)
+    assert 0.0 < record["light_beyond_support"] < MISSING_LIGHT_LIMIT
+    assert sorted(record["encircled_energy"]) == ["20", "64", "8"]
+    assert record["encircled_energy"]["64"] == pytest.approx(1.0, abs=1e-12)
+    assert record["alternative"] is None
+    assert psf.record["wings"]["profile_end"] == FAR_START + FAR_WING_RING
+    assert psf.warnings == () and psf.record["limitations"] == []
+
+    doubled = _padded_run(
+        _padded_declare(path, far_wing=_far_wing(2.0)), tmp_path, far_stars
+    )
+    record = doubled.record["far_wing"]
+    mismatch, beyond = record["mismatch"], record["light_beyond_support"]
+    (limitation,) = doubled.record["limitations"]
+
+    assert -0.6 < mismatch < -FAR_WING_MISMATCH_LIMIT
+    assert beyond > MISSING_LIGHT_LIMIT
+    assert len(doubled.warnings) == 2
+    assert f"{mismatch:+.3f}" in doubled.warnings[0]
+    assert f"{beyond:.2e}" in doubled.warnings[1]
+    assert limitation["reason"] == "light beyond the support"
+    assert limitation["light_beyond_support"] == beyond
+    assert limitation["far_wing_factor"] == record["factor"]["zero_phase"]
+
+
+def test_the_alternative_table_is_recorded_beside_the_far_wing(
+    tmp_path, far_stars
+) -> None:
+    """The padded file with the far wing of its own encircled energy and, as
+    an alternative, the table of twice the light beyond each radius.
+
+    Independent answers: the product made with the alternative table as its
+    far wing. The alternative changes the record and the identity, not the
+    cube nor the warnings; its factor, alpha, amplitudes, mismatch and
+    encircled energy equal those of that product; the flux convention keeps
+    the factor of each table.
+    """
+    path = _write(tmp_path, _padded_values())
+    alternative = _alternative(2.0)
+    both = _padded_run(
+        _padded_declare(path, far_wing=_far_wing(alternative=alternative)),
+        tmp_path,
+        far_stars,
+    )
+    alone = _padded_run(
+        _padded_declare(path, far_wing=_far_wing()), tmp_path, far_stars
+    )
+    other = _padded_run(
+        _padded_declare(path, far_wing=_far_wing(2.0)), tmp_path, far_stars
+    )
+    recorded = both.record["far_wing"]["alternative"]
+    expected = other.record["far_wing"]
+    convention = both.record["flux_convention"]
+
+    assert np.array_equal(both.cube, alone.cube)
+    assert both.warnings == alone.warnings
+    assert both.identity != alone.identity
+    assert recorded["source"] == alternative["source"]
+
+    for key in (
+        "factor",
+        "alpha",
+        "amplitudes",
+        "mismatch",
+        "encircled_energy",
+        "encircled_energy_at_start",
+    ):
+        assert recorded[key] == expected[key], key
+
+    assert convention["factor"] == alone.record["far_wing"]["factor"]["zero_phase"]
+    assert convention["factor_alternative"] == expected["factor"]["zero_phase"]
+    assert alone.record["flux_convention"]["factor_alternative"] is None
+
+
+def test_a_far_wing_is_refused_where_it_cannot_be_built(
+    tmp_path, psf_reference, far_stars
+) -> None:
+    # A far wing needs the wings of the stars, no declared reference of the
+    # flux, a table that is a share of the flux in its reference aperture,
+    # a start beyond the band of the ratio and inside the support, a profile
+    # of the stars that reaches 0.5 px beyond it, and a table that covers its
+    # blend and ends beyond it.
+    path = _write(tmp_path, _padded_values())
+    reference = {"aperture_arcsec": 5.5, "share_within_support": 0.99, "source": "x"}
+    radius, energy = _far_table()
+    declared = {
+        'only with wings: "stars"': {"wings": "file", "reach": None},
+        "declared together": {"flux_reference": reference},
+    }
+
+    for words, changes in declared.items():
+        with pytest.raises(ValueError, match=words):
+            _padded_declare(path, far_wing=_far_wing(), **changes)
+
+    elsewhere = {
+        "radius_arcsec": radius[:-1],
+        "encircled_energy": [value / energy[-2] for value in energy[:-1]],
+        "normalised_at_arcsec": radius[-2],
+        "source": FAR_SOURCE,
+    }
+    tables = {
+        "increase strictly": {"radius_arcsec": [0.2, 0.1, *radius[2:]]},
+        r"lie in \(0, 1\]": {"encircled_energy": [1.2, *energy[1:]]},
+        "must not decrease": {"encircled_energy": [energy[1], energy[0], *energy[2:]]},
+        "exactly 1": {"normalised_at_arcsec": radius[-2]},
+        "holds 2 values": {"encircled_energy": energy[:2]},
+        "unknown fields": {"radius_px": [1.0]},
+        "same reference aperture": {"alternative": elsewhere},
+        "not beyond the outer edge": {"start_px": 14.0},
+        "must not be empty": {"source": " "},
+    }
+
+    assert elsewhere["encircled_energy"][-1] == 1.0
+
+    for words, changes in tables.items():
+        with pytest.raises(ValueError, match=words):
+            _padded_declare(path, far_wing=_far_wing(**changes))
+
+    missing = _far_wing()
+    del missing["wavelength_nm"]
+
+    with pytest.raises(ValueError, match="lacks the fields"):
+        _padded_declare(path, far_wing=missing)
+
+    with pytest.raises(TypeError, match="mapping"):
+        _padded_declare(path, far_wing=[radius, energy])
+
+    # The first twelve rings of the stars end at 20 px, short of the ring of
+    # the amplitudes, 20.5 px.
+    short = StarProfile(
+        radius=far_stars.radius[:12],
+        value=far_stars.value[:12],
+        error=far_stars.error[:12],
+        window_half_size=far_stars.window_half_size,
+        correlation_factor=far_stars.correlation_factor,
+        n_stars=far_stars.n_stars,
+        inner=far_stars.inner[:12],
+        outer=far_stars.outer[:12],
+    )
+    arguments = {
+        "not inside the half-side of the support": ({}, far_stars, 41),
+        r"before 20 \+ 0.5 px": ({}, short, 65),
+        "would be extrapolated": (
+            {"radius_arcsec": radius[5:], "encircled_energy": energy[5:]},
+            far_stars,
+            65,
+        ),
+        "not inside the reference aperture": (
+            {
+                "radius_arcsec": [0.1, 0.5],
+                "encircled_energy": [0.9, 1.0],
+                "normalised_at_arcsec": 0.5,
+            },
+            far_stars,
+            65,
+        ),
+    }
+
+    assert short.outer[-1] == 20.0 and radius[5] == 0.6
+
+    for words, (changes, profile, support) in arguments.items():
+        with pytest.raises(ValueError, match=words):
+            _padded_run(
+                _padded_declare(path, far_wing=_far_wing(**changes)),
+                tmp_path,
+                profile,
+                support,
+            )
+
+    # Without a reach, the band of a file whose array reaches 33.125 px ends at
+    # 31.125 px, beyond a start of 25 px: the stage stops.
+    effective = psf_reference.with_pixel(psf_reference.moffat(2.34))
+    moffat = _write(tmp_path, _file(psf_reference, effective, 4, 33.0), "moffat.fits")
+    exact = _exact_samples(psf_reference, psf_reference.moffat(2.34), 129, [(0, 0)])
+    edges = np.arange(8.0, 33.0)
+    stars = _star_profile(exact[0], edges[:-1], edges[1:])
+
+    with pytest.raises(PSFStageError, match="not beyond the outer edge") as stop:
+        _run(
+            _declare(
+                moffat,
+                4,
+                pixel_response="box",
+                wings="stars",
+                far_wing=_far_wing(start_px=25.0),
+            ),
+            tmp_path,
+            star_profile=stars,
+            support=65,
+        )
+
+    assert stop.value.record["reach"]["band"] == [8.0, 31.125]
+
+
+# --- The flux convention --------------------------------------------------------------
+
+
+NO_REFERENCE = {
+    "factor": None,
+    "applied": (
+        "none: the fitted flux is the flux within the support; no reference "
+        "aperture was declared"
+    ),
+}
+"""The flux convention of a product without a declared reference aperture."""
+
+
+def test_the_flux_convention_of_a_product_is_recorded(
+    tmp_path, psf_reference, far_stars
+) -> None:
+    # Without a declaration the fitted flux is the flux within the support; a
+    # declared reference aperture is recorded as declared, checked first; a
+    # far wing gives the share of the flux in its reference aperture within
+    # the support at the zero phase, and how it is applied.
+    path = _write(tmp_path, _small_gaussian(psf_reference))
+    reference = {
+        "aperture_arcsec": 5.0,
+        "share_within_support": 0.99,
+        "source": "the reference aperture of the tests",
+    }
+    plain = _run(_declare(path, 2), tmp_path)
+    declared = _run(_declare(path, 2, flux_reference=reference), tmp_path)
+
+    assert plain.record["flux_convention"] == NO_REFERENCE
+    assert declared.record["flux_convention"] == reference
+    assert declared.record["declarations"]["flux_reference"] == reference
+    assert declared.identity != plain.identity
+    assert np.array_equal(declared.cube, plain.cube)
+
+    refused = {
+        r"lie in \(0, 1\]": [
+            {"share_within_support": 0.0},
+            {"share_within_support": 1.01},
+        ],
+        "must not be empty": [{"source": ""}],
+        "positive finite": [{"aperture_arcsec": -1.0}],
+        "unknown fields": [{"radius": 1.0}],
+    }
+
+    for words, cases in refused.items():
+        for changes in cases:
+            with pytest.raises(ValueError, match=words):
+                _declare(path, 2, flux_reference={**reference, **changes})
+
+    with pytest.raises(TypeError, match="mapping"):
+        _declare(path, 2, flux_reference=0.99)
+
+    padded = _write(tmp_path, _padded_values(), "padded.fits")
+    far = _padded_run(
+        _padded_declare(padded, far_wing=_far_wing()), tmp_path, far_stars
+    )
+
+    assert far.record["flux_convention"] == {
+        "reference_aperture_arcsec": 5.5,
+        "source": FAR_SOURCE,
+        "factor": far.record["far_wing"]["factor"]["zero_phase"],
+        "factor_alternative": None,
+        "applied": (
+            "in the reporting: the flux at the reference aperture is the fitted "
+            "flux divided by factor"
+        ),
+    }
+
+
 # --- The identity and the resampling --------------------------------------------------
 
 
@@ -1806,6 +2513,11 @@ RULE_ENTRIES = (
     "drizzle_kernel_convention",
     "drizzle_kernel_responses",
     "encircled_radii",
+    "far_wing",
+    "far_wing_blend",
+    "far_wing_mismatch_limit",
+    "far_wing_ring",
+    "flux_convention",
     "footprint_margin",
     "guard_error_factor",
     "guard_fraction",
@@ -1827,6 +2539,7 @@ RULE_ENTRIES = (
     "nyquist_spline_floor",
     "ratio_inner_radius",
     "ratio_minimum_rings",
+    "reach",
     "recentring",
     "recentring_iterations",
     "recentring_limit",
@@ -1881,3 +2594,12 @@ def test_the_rule_is_json_and_names_its_limits() -> None:
     assert "plus the file's flux outside the support exceeds" in words["support"]
     assert words["clipped_limit"] == CLIPPED_LIMIT
     assert words["wing_start"] == 6.0 and words["wing_blend"] == 2.0
+    assert words["far_wing_blend"] == FAR_WING_BLEND == 2.0
+    assert words["far_wing_ring"] == FAR_WING_RING == 0.5
+    assert words["far_wing_mismatch_limit"] == FAR_WING_MISMATCH_LIMIT == 0.25
+    assert "reach - footprint_margin" in words["wings"]
+    assert "from profile_end on" in words["wings"]
+    assert "exactly equal to zero" in words["reach"]
+    assert "S(d) = EE'(d) / (2 pi d)" in words["far_wing"]
+    assert "alpha = (EE(r_far) - sum_{d <= r_far} b S)" in words["far_wing"]
+    assert "the fitted flux divided by factor" in words["flux_convention"]

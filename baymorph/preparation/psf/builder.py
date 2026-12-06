@@ -116,6 +116,7 @@ from baymorph.preparation.psf.from_file import (
 )
 from baymorph.preparation.psf.product import (
     DEFAULT_SUPPORT,
+    FLUX_WITHIN_SUPPORT,
     PSF_STAGE,
     PSF_VERSION,
     ImagePSF,
@@ -2572,7 +2573,10 @@ def build_psf_from_stars(
     values to zero removed, with its lowest value over its peak
     (``negatives``); the profile of the stars with its azimuthal modes and the
     uncertainty of its encircled energy; the gain and its source, or the
-    declaration; and the noise correlation by its sum and digest.
+    declaration; the noise correlation by its sum and digest; and the flux
+    convention, ``flux_convention``, which declares no reference aperture
+    (:data:`~baymorph.preparation.psf.product.FLUX_WITHIN_SUPPORT`): the
+    flux of a fit is the flux within the support.
 
     Parameters
     ----------
@@ -2866,6 +2870,9 @@ def build_psf_from_stars(
             "resolves in a ring, with fewer than 2 m + 1 pixels, is None"
         ),
     }
+    # The way from the stars declares no reference aperture of the flux: the
+    # flux of a fit with this kernel is the flux within the support.
+    record["flux_convention"] = dict(FLUX_WITHIN_SUPPORT)
 
     # 9. The identity.
     identity_settings = {

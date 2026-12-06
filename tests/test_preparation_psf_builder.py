@@ -1189,6 +1189,14 @@ def test_the_record_holds_every_star_and_the_bootstrap_interval(noisy_field) -> 
     assert record["regression"]["practical_minimum"].startswith("at least 16 stars")
     assert record["noise"]["gain"] == GAIN
     assert record["noise"]["correlation"] is None
+    # The way from the stars declares no reference aperture of the flux.
+    assert record["flux_convention"] == {
+        "factor": None,
+        "applied": (
+            "none: the fitted flux is the flux within the support; no reference "
+            "aperture was declared"
+        ),
+    }
     assert build.psf.route == "stars"
     assert build.psf.cube.shape == (11, 11, SUPPORT, SUPPORT)
     assert not build.fit.windows.flags.writeable

@@ -66,6 +66,22 @@ PSF_VERSION = 1
 DEFAULT_SUPPORT = 129
 """Side, in pixels, of the native kernel and of every phase of the cube, odd."""
 
+FLUX_WITHIN_SUPPORT: Mapping[str, Any] = MappingProxyType(
+    {
+        "factor": None,
+        "applied": (
+            "none: the fitted flux is the flux within the support; no reference "
+            "aperture was declared"
+        ),
+    }
+)
+"""The flux convention of a product whose way declares no reference aperture
+of the flux: every phase of the kernel has unit sum over the support, so the
+flux of a fit is the flux within the support. Both ways write a
+``flux_convention`` section in the record of their product; the way from the
+stars always writes this one, and the way from a file writes it unless a far
+wing or a reference aperture of the flux is declared."""
+
 _ROUTES = ("stars", "file")
 """How a PSF is made: from the stars of the image, or from a file."""
 
@@ -1161,6 +1177,7 @@ def _width(value: Any) -> float:
 
 __all__ = [
     "DEFAULT_SUPPORT",
+    "FLUX_WITHIN_SUPPORT",
     "PSF_STAGE",
     "PSF_VERSION",
     "ImagePSF",
