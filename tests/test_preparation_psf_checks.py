@@ -20,21 +20,25 @@ the light through a gain. They check:
   the way from the stars does; the share of each phase of a kernel made
   from the stars that setting its negative values to zero removes is
   recorded, with a warning above its level, and so is the clip of the
-  kernels without a star and of the dilations of a model; a phase without a
-  positive sum before the clip stops the build, a variant and a dilation; a
-  star equal to its model reads no mode; with the right PSF the modes rarely
-  fail, for both ways; a kernel too large, a shear and a deficit of the
-  wings fail; the decision on the three states; a mode that no star
-  measures has no mean; the slope of the sizes of the stars on the sizes of
-  the models; the correlated noise in the fit; the product and the
-  arguments;
+  kernels without a star and of the dilations of a model, and the flux that
+  setting the negative rings of the profile of the other stars to zero adds;
+  a phase without a positive sum before the clip, or with a value that is
+  not finite, stops the build, a variant and a dilation, the dilation with
+  what it measured; a star equal to its model reads no mode; with the right
+  PSF the modes rarely fail, for both ways; a kernel too large, a shear and
+  a deficit of the wings fail; only the size mode stops, and an
+  inconclusive one only a PSF from a file; a mode that no star measures has
+  no mean; the slope of the sizes of the stars on the sizes of the models;
+  the correlated noise in the fit; the product and the arguments;
 - the PSF at the target: the coverage of the interval of the intrinsic
-  scatter, the variance of the plane at the target, the size systematic of
-  each way, the gradient term from the effective position of the kernel to
-  the target, which recovers a known gradient and does not take the offset
-  of the reference from an elliptical PSF for one, the jackknife, the
-  variants with the checks they would fail and the variants that cannot be
-  made, and the witnesses of a coadd.
+  scatter, the carried bound of the scatter, its closed form, its exact
+  level and the coverage of the size at the target that it gives, the
+  variance of the plane at the target, the size systematic of each way, the
+  gradient term from the effective position of the kernel to the target,
+  which recovers a known gradient, keeps its power and does not take the
+  offset of the reference from an elliptical PSF for one, the jackknife,
+  the variants with the checks they would fail and the variants that cannot
+  be made, and the witnesses of a coadd.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ import hashlib
 import inspect
 import json
 import math
+import re
 
 import numpy as np
 import pytest
@@ -121,6 +126,7 @@ OPEN = {
     "support": 45,
     "gain": GAIN,
     "gain_source": "the tests",
+    "noise_correlation": None,
     "floor_bootstrap": 0,
     "max_leverage": 1.0,
     "max_vif": 1.0e12,
@@ -893,7 +899,7 @@ def test_the_build_gives_the_check_its_variance_and_its_correlation(exact) -> No
         StarSelection(stars=tuple(stars), record={}, warnings=()),
         labels=labels,
         excluded=excluded,
-        settings=StarsBuildSettings(**OPEN, noise_correlation=correlation),
+        settings=StarsBuildSettings(**{**OPEN, "noise_correlation": correlation}),
     )
     section = correlated.psf.record["centring"]
 
@@ -971,9 +977,10 @@ def test_the_kernel_without_a_star_blends_its_wings_as_the_builder_does(
     the quadratic of its core into the profile of the other stars at any
     phase, as the comparison reads it at the fitted centre of the star. A
     field of the tile's stars, each star held out in turn. Independent
-    answer: ``subpixel_kernels`` of the empirical PSF builder, which the way
-    from the stars uses, on the same coefficient images and the same profile
-    at the 121 phases of the cube. Tolerance: 1e-12, rounding.
+    answer: ``subpixel_kernels`` of the empirical PSF builder, whose blend
+    the way from the stars reproduces to the last bit, on the same
+    coefficient images and the same profile at the 121 phases of the cube.
+    Tolerance: 1e-12, rounding.
     """
     field = _field(exact["evaluator"], TILE, np.random.default_rng(2001))
     build = _build(field)
@@ -1159,24 +1166,115 @@ def test_the_clips_of_the_kernels_without_a_star_and_of_the_dilations_are_record
         assert "recorded" in dilated.record["variant"]["rule"]
 
 
+def test_the_negative_rings_of_the_kernels_without_a_star_are_recorded(exact) -> None:
+    """The flux that zeroing the negative rings of the other stars' profile adds.
+
+    The 16 stars of the tile, seed 2001, built with the bounds of the
+    geometry open, each held out in turn. Independent answer: the definition
+    of the build, written out here: the profile of the other stars, the
+    inverse-variance mean of their ring profiles over the rings that one of
+    them measures, interpolated linearly at the distance ``d`` from the
+    centre of the zero phase and zero beyond the last ring edge, enters with
+    the weight ``b = clip((d - 6) / 2, 0, 1)``; the flux that setting its
+    negative rings to zero adds, ``sum b (W_+ - W)``, over the sum of the zero
+    phase made with ``W_+``, the profile zero where negative, its negative
+    values set to zero, the core the constant image of the regression
+    without the star (whose closed form a test above checks), normalised on
+    the footprint. Tolerance: 1e-12 relative, rounding; here the shares run
+    from 1.5e-4 to 7.9e-4. The comparison with the stars records it with
+    each star, and the variants without one star, which solve the regression
+    again, record it within 1e-12 relative (5e-16 here).
+    """
+    field = _field(exact["evaluator"], TILE, np.random.default_rng(2001))
+    build = _build(field)
+    fit = build.fit
+    inputs, _, _ = checks._inputs_from_build(
+        build, None, field[3], GAIN, None, RING, StarCheckSettings(), {}
+    )
+    compared = {star["label"]: star for star in _compare(field, build=build)["stars"]}
+    variants = {
+        variant.record["variant"]["left_out"][0]: variant
+        for _, variant in zip(range(4), psf_variants(build))
+    }
+    support = build.psf.cube.shape[-1]
+    half = support // 2
+    offsets = np.arange(support) - half
+    distance = np.hypot(offsets[None, :], offsets[:, None])
+    blend = np.clip((distance - 6.0) / 2.0, 0.0, 1.0)
+    inside = distance < fit.ring_edges[-1]
+    labels = [int(label) for label in fit.labels]
+    found = []
+
+    for item in inputs:
+        others = [j for j in range(len(labels)) if labels[j] != item["label"]]
+        value = fit.ring_value[others]
+        measured = np.isfinite(value)
+        weight = np.where(measured, fit.ring_error[others], np.inf) ** -2.0
+        total = weight.sum(axis=0)
+        rings = total > 0.0
+        mean = (weight * np.where(measured, value, 0.0)).sum(axis=0)[rings]
+        radius = (weight * np.where(measured, fit.ring_radius[others], 0.0)).sum(
+            axis=0
+        )[rings]
+        mean, radius = mean / total[rings], radius / total[rings]
+        positive = np.clip(mean, 0.0, None)
+        raw = np.where(inside, np.interp(distance, radius, mean), 0.0)
+        kept = np.where(inside, np.interp(distance, radius, positive), 0.0)
+        image = item["kernel"].images[0]
+        start = half - image.shape[-1] // 2
+        core = np.zeros((support, support))
+        core[start : start + image.shape[-1], start : start + image.shape[-1]] = (
+            image / image.sum()
+        )
+        zero = np.clip((1.0 - blend) * core + blend * kept, 0.0, None)
+        expected = float((blend * (kept - raw)).sum() / zero.sum())
+        recorded = item["kernel"].negative_rings_flux
+        found.append(expected)
+
+        assert recorded == pytest.approx(expected, rel=1.0e-12, abs=1.0e-300)
+        assert compared[item["label"]]["kernel_negative_rings_flux"] == recorded
+
+        if item["label"] in variants:
+            own = variants[item["label"]].record["profile"]["negative_rings_flux"]
+
+            assert own == pytest.approx(recorded, rel=1.0e-12, abs=1.0e-300)
+
+    assert len(variants) == 4
+    assert max(found) > 0.0
+
+
 def test_a_phase_without_a_positive_sum_before_the_clip_stops(
     exact, monkeypatch
 ) -> None:
     # A phase with no positive peak or sum before its negative values are set
     # to zero, or with a value that is not finite, is not a kernel: the record
-    # of the clip refuses it, and the build, a variant and a dilation stop with
-    # the error of the stage instead of passing a renormalised kernel on.
+    # of the clip refuses it, a value that is not finite with its own cause,
+    # and the build, a variant and a dilation stop with the error of the stage
+    # instead of passing a renormalised kernel on; the stop of a dilation
+    # carries what it measured.
     good = np.ones((SUBPIXEL_FACTOR, SUBPIXEL_FACTOR, 5, 5))
     negative = good.copy()
     negative[3, 4] = -1.0
     missing = good.copy()
     missing[2, 2, 2, 2] = np.nan
+    infinite = good.copy()
+    infinite[7, 1, 0, 3] = np.inf
+    infinite[8, 8, 4, 4] = -np.inf
 
     assert builder._clip_record(good, "the kernels")[0]["largest_clipped_share"] == 0
 
-    for cube in (negative, missing):
-        with pytest.raises(ValueError, match="no positive peak or sum"):
+    with pytest.raises(ValueError, match="no positive peak or sum"):
+        builder._clip_record(negative, "the kernels")
+
+    for cube, count, phase in (
+        (missing, 1, r"\(-0\.273, -0\.273\)"),
+        (infinite, 2, r"\(-0\.364, \+0\.182\)"),
+    ):
+        with pytest.raises(ValueError, match="not finite") as refused:
             builder._clip_record(cube, "the kernels")
+
+        assert f"{count} of the 121 phases" in str(refused.value)
+        assert re.search(phase, str(refused.value))
 
     field = _field(exact["evaluator"], TILE, np.random.default_rng(2001))
     image, labels, excluded, stars = field
@@ -1219,11 +1317,54 @@ def test_a_phase_without_a_positive_sum_before_the_clip_stops(
 
     with monkeypatch.context() as patch:
         patch.setattr(
-            checks, "_dilated", lambda evaluator, kernel, *_: -np.ones(kernel.shape)
+            checks,
+            "_dilated",
+            lambda evaluator, kernel, *_: (-np.ones(kernel.shape), (2.5, 2.5)),
         )
 
-        with pytest.raises(PSFStageError, match="dilation of the model by"):
+        with pytest.raises(PSFStageError, match="dilation of the model by") as stop:
             next(psf_variants(model, check=check))
+
+    record = stop.value.record
+    half = model.cube.shape[-1] // 2
+
+    assert record["variant"]["kind"] == "size_dilation"
+    assert record["variant"]["check"] == check.identity
+    assert len(record["centroids"]["offsets"]) == SUBPIXEL_FACTOR**2
+    # The offset of the window centroid from where the phase puts the centre,
+    # h - p, at the first phase.
+    assert record["centroids"]["offsets"][0] == pytest.approx(
+        [2.5 - (half - PHASES[0]), 2.5 - (half - PHASES[0])]
+    )
+    assert record["phases"]["sum"][3][4] == -float(model.cube.shape[-1] ** 2)
+    assert record["phases"]["peak"][3][4] == -1.0
+    assert all(all(row) for row in record["phases"]["finite"])
+
+    # A window centroid that cannot be found at the fifth phase of the first
+    # dilation stops it with the centroids of the four phases before.
+    original = checks.window_centroid
+    calls = []
+
+    def stopping(*args, **kwargs):
+        calls.append(None)
+
+        if len(calls) == 5:
+            raise ValueError("The window does not settle on a centre.")
+
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checks, "window_centroid", stopping)
+
+        with pytest.raises(PSFStageError, match="cannot be found") as stop:
+            next(psf_variants(model, check=check))
+
+    centroids = stop.value.record["centroids"]
+
+    assert stop.value.record["variant"]["ln_scale"] == check.modes["size"]["se"]
+    assert len(centroids["offsets"]) == 4
+    assert centroids["stopped_at"] == [float(PHASES[4]), float(PHASES[0])]
+    assert max(abs(value) for row in centroids["offsets"] for value in row) < 0.05
 
 
 def test_a_star_equal_to_its_model_reads_no_mode(exact) -> None:
@@ -1714,13 +1855,131 @@ def test_an_inconclusive_mode_stops_unless_declared_and_a_fail_always_stops(
     assert stop.value.record["modes"]["size"]["state"] == "fail"
 
 
+def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
+    # The shears and the wing mode never stop: a shear of 0.02 along x against
+    # the right model fails e1, and a model short of 2 per cent of its wings
+    # fails the wing mode, without a declaration of either; an inconclusive
+    # size mode of a PSF made from stars whose sizes scatter by 2 per cent
+    # stops neither, and adds nothing to the size systematic at the target,
+    # which records its mean and its standard error. Each mode in a state
+    # other than pass is named in a warning with its state, its mean and its
+    # standard error, and kept as a limitation; a size mode that fails still
+    # stops a PSF made from the stars, declared or not.
+    short = _model(_wing_deficit(exact["cube"]), "a kernel short of wings")
+    size_only = StarCheckSettings(accept_inconclusive=("size",))
+
+    for model, shear, seed, mode in (
+        (exact["model"], (0.02, 0.0), 4400, "e1"),
+        (short, None, 4500, "wing"),
+    ):
+        image, labels, excluded, stars = _field(
+            exact["evaluator"], TILE, np.random.default_rng(seed), shear=shear
+        )
+        check = check_psf_against_stars(
+            image,
+            stars,
+            psf=model,
+            models=_models(model),
+            labels=labels,
+            excluded=excluded,
+            sky=RING,
+            gain=GAIN,
+            noise_correlation=None,
+            settings=size_only,
+        )
+        summary = check.modes[mode]
+        limitation = next(
+            item for item in check.record["limitations"] if item.get("mode") == mode
+        )
+        warned = [text for text in check.warnings if f"The {mode} mode" in text]
+
+        assert summary["state"] == "fail"
+        assert check.decision == "pass_with_limitations"
+        assert limitation["declaration"] is None and limitation["state"] == "fail"
+        assert limitation["mean"] == summary["mean"]
+        assert limitation["se"] == summary["se"]
+        assert len(warned) == 1
+        assert "stars fails" in warned[0] and "tolerances are interim" in warned[0]
+        assert f"{summary['mean']:+.4g}" in warned[0]
+        assert f"{summary['se']:.3g}" in warned[0]
+
+    number = 3000
+
+    while True:
+        field = _field(
+            exact["evaluator"], TILE, np.random.default_rng(number), tau=0.02
+        )
+        number += 1
+
+        try:
+            build = _build(field)
+        except PSFStageError:
+            continue
+
+        break
+
+    image, labels, excluded, stars = field
+    arguments = {
+        "build": build,
+        "labels": labels,
+        "excluded": excluded,
+        "sky": RING,
+        "gain": GAIN,
+        "noise_correlation": None,
+    }
+    check = check_psf_against_stars(
+        image, stars, settings=StarCheckSettings(), **arguments
+    )
+    size = check.modes["size"]
+    limitation = next(
+        item for item in check.record["limitations"] if item.get("mode") == "size"
+    )
+    result = psf_at_target(check, target=(150.0, 150.0))
+    terms = result["systematic"]
+
+    assert size["state"] == "inconclusive"
+    assert limitation["declaration"] is None
+    assert any("does not stop a PSF made from the stars" in t for t in check.warnings)
+    assert terms["size_mode"]["term"] == 0.0
+    assert terms["size_mode"]["mean"] == size["mean"]
+    assert terms["size_mode"]["se"] == size["se"]
+    assert "no term for its size mode" in terms["size_mode"]["reason"]
+    assert "twice" not in terms["size_mode"]["reason"]
+    assert result["declared"] == {}
+    assert terms["variance"] == pytest.approx(
+        terms["tau_field2"]
+        + terms["tau_rest2"] / terms["n_effective"]
+        + terms["plane2"]
+        + terms["gradient2"]
+    )
+
+    original = checks._mode_summary
+
+    def failing(results, mode, tolerance):
+        summary = original(results, mode, tolerance)
+
+        if mode == "size":
+            summary = {**summary, "state": "fail", "reason": "set to fail here"}
+
+        return summary
+
+    monkeypatch.setattr(checks, "_mode_summary", failing)
+
+    for settings in (StarCheckSettings(), DECLARED):
+        with pytest.raises(PSFStageError, match="size fail") as stop:
+            check_psf_against_stars(image, stars, settings=settings, **arguments)
+
+        assert stop.value.record["decision"] == "stop"
+
+
 def test_a_mode_that_no_star_measures_has_no_mean(exact, monkeypatch) -> None:
     """The wing mode when no star has an annulus that can be read.
 
-    A mode without a measured star has no mean, not a mean of zero: the stop
-    of an undeclared mode and the warning of a declared one say that it was
-    not measured, and the PSF at the target carries no offset for it, nor
-    for a mode measured by one star, whose mean has no standard error.
+    A mode without a measured star has no mean, not a mean of zero: the
+    warning and the limitation of the wing mode, which does not stop, say
+    that it was not measured, declared or not, and the PSF at the target
+    carries no offset for it, nor for a mode measured by one star, whose
+    mean has no standard error.
     """
     monkeypatch.setattr(
         checks,
@@ -1744,20 +2003,26 @@ def test_a_mode_that_no_star_measures_has_no_mean(exact, monkeypatch) -> None:
         "noise_correlation": None,
     }
 
-    with pytest.raises(PSFStageError, match="wing inconclusive: mean not measured"):
-        check_psf_against_stars(image, stars, settings=StarCheckSettings(), **arguments)
-
+    undeclared = check_psf_against_stars(
+        image, stars, settings=StarCheckSettings(), **arguments
+    )
     check = check_psf_against_stars(image, stars, settings=DECLARED, **arguments)
     wing = check.modes["wing"]
-    declared = next(
-        item for item in check.record["limitations"] if item.get("mode") == "wing"
-    )
+
+    for result, declaration in ((undeclared, None), (check, "accept_inconclusive")):
+        limitation = next(
+            item for item in result.record["limitations"] if item.get("mode") == "wing"
+        )
+
+        assert result.decision == "pass_with_limitations"
+        assert limitation["declaration"] == declaration
+        assert limitation["mean"] is None and limitation["state"] == "inconclusive"
+        assert any(
+            "wing mode" in text and "mean not measured" in text
+            for text in result.warnings
+        )
 
     assert wing["mean"] is None and wing["se"] is None and wing["n_stars"] == 0
-    assert declared["mean"] is None
-    assert any(
-        "wing mode" in text and "mean not measured" in text for text in check.warnings
-    )
 
     result = psf_at_target(check, target=(150.0, 150.0))
 
@@ -2140,9 +2405,16 @@ def test_the_size_systematic_follows_each_way() -> None:
     target = (150.0, 150.0)
 
     stars = psf_at_target(_synthetic_check("stars", sizes, ERRORS, x, y), target=target)
-    tau2 = stars["scatter"]["tau2"]
+    tau2 = stars["scatter"]["tau2_carried"]
     plane = stars["plane"]
     gradient = stars["systematic"]["gradient"]
+
+    # The size systematic carries the one-sided 80 per cent bound of the
+    # scatter, not the Paule-Mandel estimate, which weighs the plane.
+    assert tau2 > stars["scatter"]["tau2"] > 0.0
+    assert stars["systematic"]["tau2_carried"] == tau2
+    assert stars["scatter"]["carried_level"] == 0.8
+    assert "Paule-Mandel" in plane["weights"]
     # The variance of the plane at the target always enters; the gradient
     # term, the change of the plane from the effective position of the kernel
     # to the target, enters as d**2 beyond twice its standard deviation, which
@@ -2194,14 +2466,21 @@ def test_the_size_systematic_follows_each_way() -> None:
         target=target,
     )
 
-    # A declared inconclusive size mode is recorded with its offset, and adds
-    # nothing for a PSF made from the stars: the scatter is in tau and the
-    # plane.
-    assert declared["declared"]["size"]["carried"] == pytest.approx(
-        math.hypot(0.02, 0.006)
+    # A PSF made from the stars carries no term for its size mode, declared
+    # or not: the mode is recorded with its mean and its standard error, and
+    # its declaration carries nothing either.
+    size_mode = declared["systematic"]["size_mode"]
+
+    assert declared["declared"]["size"]["carried"] is None
+    assert declared["declared"]["size"]["reason"] == size_mode["reason"]
+    assert (size_mode["mean"], size_mode["se"], size_mode["term"]) == (
+        -0.02,
+        0.006,
+        0.0,
     )
-    assert declared["systematic"]["declared_size2"] == 0.0
-    assert "twice" in declared["systematic"]["declared_size_reason"]
+    assert size_mode["state"] == "inconclusive"
+    assert "no term for its size mode" in size_mode["reason"]
+    assert "twice" not in size_mode["reason"]
     assert declared["systematic"]["variance"] == pytest.approx(tau2 + plane2)
 
     model = _synthetic_check(
@@ -2221,10 +2500,15 @@ def test_the_size_systematic_follows_each_way() -> None:
     )
     assert with_stars["systematic"]["colour"] == colour
 
-    # A size systematic above 0.01 warns, as with the scatter of the stars
-    # about the models here, 0.0102; below it, 0.0090 from the stars and
-    # 0.0054 without the scatter, it does not.
-    for result, warned in ((with_stars, True), (declared, False), (without, False)):
+    # A size systematic above 0.01 warns, as with the carried bound of the
+    # scatter here, 0.0116 from the stars and 0.0125 with the scatter of the
+    # stars about the models; below it, 0.0054 without that scatter, it does
+    # not.
+    assert with_stars["systematic"]["scatter2"] == tau2
+    assert without["systematic"]["scatter2"] == 0.0
+    assert without["systematic"]["tau2_carried"] == tau2
+
+    for result, warned in ((with_stars, True), (declared, True), (without, False)):
         assert (result["systematic"]["sigma"] > 0.01) is warned
         assert any("above 0.01" in text for text in result["warnings"]) is warned
     json.dumps([stars, shared, declared, with_stars, without], allow_nan=False)
@@ -2276,11 +2560,12 @@ def test_a_gradient_at_the_target_enters_the_size_systematic() -> None:
     0.016. Tolerance: 1e-8 relative, rounding, for ``d`` and ``sigma_d``, and
     0.005 for ``d`` against the true change. There ``d`` lies beyond twice
     ``sigma_d``: the kernel does not follow the gradient, so ``d**2`` enters
-    the size systematic beside ``sigma_plane**2``, recorded with the reason.
-    At the position of the kernel the term vanishes. An offset common to
-    every star, as that of the reference from the PSF, moves the value of
-    the plane and leaves ``d`` and ``sigma_d`` as they are, to 1e-8
-    relative. Without a plane there is no term, recorded.
+    the size systematic beside ``sigma_plane**2`` and the carried bound of
+    the scatter, recorded with the reason. At the position of the kernel the
+    term vanishes. An offset common to every star, as that of the reference
+    from the PSF, moves the value of the plane and leaves ``d`` and
+    ``sigma_d`` as they are, to 1e-8 relative. Without a plane there is no
+    term, recorded.
     """
     rng = np.random.default_rng(5250)
     x, y = rng.uniform(0.0, 300.0, (2, len(ERRORS)))
@@ -2309,7 +2594,9 @@ def test_a_gradient_at_the_target_enters_the_size_systematic() -> None:
     assert terms["plane2"] == pytest.approx(edge["plane"]["variance"])
     assert terms["gradient2"] == pytest.approx(gradient["value"] ** 2)
     assert terms["variance"] == pytest.approx(
-        tau2 + edge["plane"]["variance"] + gradient["value"] ** 2
+        edge["scatter"]["tau2_carried"]
+        + edge["plane"]["variance"]
+        + gradient["value"] ** 2
     )
 
     at_kernel = psf_at_target(check, target=kernel)["systematic"]
@@ -2463,6 +2750,203 @@ def test_a_known_gradient_is_recovered_from_the_kernel_to_the_target(exact) -> N
 
     assert len(found) == 10, stopped
     assert sum(found) >= 9, found
+
+
+def test_the_carried_scatter_has_its_closed_form_with_equal_errors() -> None:
+    """The one-sided 80 per cent bound of the scatter, with equal errors.
+
+    With equal errors ``sigma`` the weighted mean is the plain mean and the Q
+    statistic is ``S / (sigma**2 + tau**2)``, ``S`` the sum of the squares of
+    the size modes about their mean, so the bound has a closed form. 20 sets
+    of 3 to 30 stars at random positions, errors from 0.002 to 0.02 and a
+    scatter of 0, 1 or 3 per cent, through the size systematic of both ways.
+    Independent answer: ``tau_+**2 = max(0, S / chi2_(N-1)(0.20) -
+    sigma**2)``. Tolerance: the larger of 1e-12 relative and 2e-15 absolute,
+    the tolerances of the root that the stage finds being 1e-12 relative and
+    1e-15 absolute; here 8.6e-16 at most; zero when the closed form is zero,
+    in 1 of the 20 sets. Only the bound enters the size systematic.
+    """
+    rng = np.random.default_rng(5800)
+    zeros = 0
+
+    assert checks.CARRIED_SCATTER_LEVEL == 0.8
+
+    for _ in range(20):
+        count = int(rng.integers(3, 31))
+        sigma = float(rng.uniform(0.002, 0.02))
+        tau = float(rng.choice([0.0, 0.01, 0.03]))
+        sizes = rng.normal(0.0, tau, count) + rng.normal(0.0, sigma, count)
+        x, y = rng.uniform(0.0, 300.0, (2, count))
+        errors = np.full(count, sigma)
+        level = float(stats.chi2.ppf(1.0 - checks.CARRIED_SCATTER_LEVEL, count - 1))
+        closed = max(0.0, float(np.sum((sizes - sizes.mean()) ** 2)) / level - sigma**2)
+        zeros += closed == 0.0
+        stars = psf_at_target(
+            _synthetic_check("stars", sizes, errors, x, y), target=(150.0, 150.0)
+        )
+        model = psf_at_target(
+            _synthetic_check("file", sizes, errors, x, y), target=(150.0, 150.0)
+        )
+
+        for result in (stars, model):
+            carried = result["scatter"]["tau2_carried"]
+
+            assert carried == pytest.approx(closed, rel=1.0e-12, abs=2.0e-15)
+            assert (carried == 0.0) is (closed == 0.0)
+            assert result["scatter"]["tau_carried"] == math.sqrt(carried)
+            assert result["systematic"]["tau2_carried"] == carried
+
+        assert stars["systematic"]["tau_field2"] == stars["scatter"]["tau2_carried"]
+        assert model["systematic"]["scatter2"] == model["scatter"]["tau2_carried"]
+
+    assert 0 < zeros < 20
+
+
+def test_the_carried_scatter_is_an_exact_80_per_cent_bound() -> None:
+    """The share of the sets whose carried bound reaches the true scatter.
+
+    4000 sets of the size modes of 16 stars with the errors of the tile's
+    stars and a scatter of 1 per cent, through the size systematic of a PSF
+    from a file. Independent answer: at the true ``tau**2`` the Q statistic
+    follows chi-square with 15 degrees of freedom, so the bound, the
+    ``tau**2`` at which ``Q`` equals its 20 per cent quantile, lies at or
+    above the true one with probability 0.80 exactly, whatever the errors.
+    Tolerance: three binomial standard errors of 4000 sets, 0.019, so the
+    share lies in [0.78, 0.82]; here 0.7895.
+    """
+    rng = np.random.default_rng(5810)
+    x, y = rng.uniform(0.0, 300.0, (2, len(ERRORS)))
+    held = 0
+
+    for _ in range(4000):
+        sizes = rng.normal(0.0, np.sqrt(ERRORS**2 + 0.01**2))
+        result = psf_at_target(
+            _synthetic_check("file", sizes, ERRORS, x, y), target=(150.0, 150.0)
+        )
+        held += result["scatter"]["tau2_carried"] >= 0.01**2
+
+    assert 0.78 <= held / 4000 <= 0.82, held
+
+
+def test_the_size_systematic_covers_the_size_at_the_target() -> None:
+    """The error of the size of the PSF at the target against the systematic.
+
+    2000 synthetic sets each way, the size modes drawn directly. A PSF made
+    from the stars: 16 stars uniform over 300 x 300 px with the errors of the
+    tile's stars and a scatter of 1 per cent; the kernel the mean of the
+    noisy stars with the weights ``1 / sigma_i**2``, at their weighted mean
+    position; the target at (150, 150), one more draw of the scatter. A PSF
+    from a file: 10 stars with the first 10 of those errors and a scatter of
+    0.5 per cent; the size mode and its standard error those of the
+    comparison, the inverse-variance mean and its jackknife; the model right
+    on average, the target one more draw. Independent answer: the drawn sizes
+    and the error ``e`` of the size of the kernel or of the model at the
+    target, which a normal error within twice its standard deviation holds
+    with probability 0.954. Tolerance: the share of the sets with ``|e| <= 2
+    sigma_sys`` in [0.945, 0.985], 0.945 the nominal less two binomial
+    standard errors of 2000 sets; here 0.9685 from the stars and 0.9710 from
+    a file. The Paule-Mandel estimate in place of the bound falls below it in
+    both ways, 0.9225 and 0.9175 here.
+    """
+    rng = np.random.default_rng(5820)
+    shares = ERRORS**-2 / np.sum(ERRORS**-2)
+    covered = {"stars": [0, 0], "file": [0, 0]}
+
+    for _ in range(2000):
+        positions = rng.uniform(0.0, 300.0, (len(ERRORS), 2))
+        measured = rng.normal(0.0, 0.01, len(ERRORS)) + rng.normal(0.0, ERRORS)
+        error = rng.normal(0.0, 0.01) - shares @ measured
+        check = _synthetic_check(
+            "stars",
+            measured,
+            ERRORS,
+            positions[:, 0],
+            positions[:, 1],
+            kernel=tuple(shares @ positions),
+        )
+        result = psf_at_target(check, target=(150.0, 150.0))
+        terms = result["systematic"]
+        estimate = result["scatter"]["tau2"] + terms["plane2"] + terms["gradient2"]
+        covered["stars"][0] += abs(error) <= 2.0 * terms["sigma"]
+        covered["stars"][1] += abs(error) <= 2.0 * math.sqrt(estimate)
+
+    errors = ERRORS[:10]
+
+    for _ in range(2000):
+        positions = rng.uniform(0.0, 300.0, (len(errors), 2))
+        measured = rng.normal(0.0, 0.005, len(errors)) + rng.normal(0.0, errors)
+        error = rng.normal(0.0, 0.005)
+        size = checks._mode_summary(
+            [
+                {"size": float(value), "size_error": float(sigma)}
+                for value, sigma in zip(measured, errors, strict=True)
+            ],
+            "size",
+            0.01,
+        )
+        check = _synthetic_check(
+            "file",
+            measured,
+            errors,
+            positions[:, 0],
+            positions[:, 1],
+            size={"mean": size["mean"], "se": size["se"]},
+        )
+        result = psf_at_target(check, target=(150.0, 150.0))
+        terms = result["systematic"]
+        estimate = terms["mean2"] + terms["se2"] + result["scatter"]["tau2"]
+        covered["file"][0] += abs(error) <= 2.0 * terms["sigma"]
+        covered["file"][1] += abs(error) <= 2.0 * math.sqrt(estimate)
+
+    for carried, estimated in covered.values():
+        assert 0.945 <= carried / 2000 <= 0.985, covered
+        assert estimated / 2000 < 0.945, covered
+
+
+def test_the_gradient_term_keeps_the_weights_of_paule_mandel() -> None:
+    """The gradient term at the edge of the field with ten stars.
+
+    400 sets of 10 stars uniform over 300 x 300 px with errors uniform in
+    [0.002, 0.01] and size modes ``1e-3 (x - 150)`` plus their noise, a
+    gradient of 0.3 in ``ln s`` across the field; the target at (300, 150),
+    the effective position of the kernel at the mean position of the stars.
+    Independent answer: the scatter about the weighted mean takes in the
+    gradient, so ``d / sigma_d`` cannot exceed ``sqrt(N - 1) = 3`` with the
+    Paule-Mandel weights, but can exceed twice: the gradient term is carried;
+    with the carried bound in the weights the ceiling would be
+    ``sqrt(chi2_9(0.20)) = 2.32``. Tolerance: the term carried in at least
+    95 per cent of the sets; here in 389 of the 400, against 326 with the
+    bound in the weights. The variance of the plane at the target is that of
+    the plane with the Paule-Mandel weights within 1e-12 relative.
+    """
+    rng = np.random.default_rng(5830)
+    carried = 0
+
+    for _ in range(400):
+        positions = rng.uniform(0.0, 300.0, (10, 2))
+        errors = rng.uniform(0.002, 0.01, 10)
+        sizes = 1.0e-3 * (positions[:, 0] - 150.0) + rng.normal(0.0, errors)
+        check = _synthetic_check(
+            "stars",
+            sizes,
+            errors,
+            positions[:, 0],
+            positions[:, 1],
+            kernel=tuple(positions.mean(axis=0)),
+        )
+        result = psf_at_target(check, target=(300.0, 150.0))
+        tau2 = result["scatter"]["tau2"]
+        plane = checks._plane(
+            sizes, errors**2 + tau2, positions[:, 0] - 300.0, positions[:, 1] - 150.0
+        )
+        carried += result["systematic"]["gradient"]["carried"]
+
+        assert result["scatter"]["tau2_carried"] >= tau2
+        assert result["plane"]["variance"] == pytest.approx(
+            plane["variance"], rel=1.0e-12
+        )
+
+    assert carried >= 380, carried
 
 
 def test_the_jackknife_scales_the_spread_of_the_variants() -> None:

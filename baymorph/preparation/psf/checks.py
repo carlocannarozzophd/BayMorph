@@ -21,11 +21,13 @@ structure and of the rendering domain, this module holds three checks:
   share of its light between 8 and 20 px, its wing; the mean of each mode
   over the stars, with a standard error from the scatter between the stars,
   is in one of three states, pass, fail or inconclusive, against its
-  tolerance (:class:`StarCheckSettings`, :class:`PSFCheck`);
+  tolerance (:class:`StarCheckSettings`, :class:`PSFCheck`); only the size
+  mode stops a PSF, while the tolerances of the others are interim;
 - the uncertainty of the size of the PSF at the target
   (:func:`psf_at_target`): the intrinsic scatter of the sizes of the stars,
   measured against one common reference (for a PSF made from the stars, its
-  smooth model), a plane in the position, for a PSF made from the stars the
+  smooth model) and carried as its one-sided 80 per cent upper bound, a
+  plane in the position, for a PSF made from the stars the
   change of that plane from the effective position of its kernel to the
   target, and the size systematic of each way, with the variants of the PSF
   for the spread of a result (:func:`psf_variants`, :func:`jackknife_sd`).
@@ -71,7 +73,6 @@ from baymorph.pipeline.empirical_psf_builder import (
     BuilderSettings,
     combine_profiles,
     other_sources,
-    subpixel_kernels,
     window_centroid,
 )
 from baymorph.preparation.identity import (
@@ -91,9 +92,11 @@ from baymorph.preparation.psf.builder import (
     StarsFit,
     _arrays,
     _clip_record,
+    _clipped_cube,
     _coefficients,
     _design,
     _extract,
+    _negative_rings,
     _phase_coverage,
     _stars,
     _unclipped_kernels,
@@ -206,6 +209,26 @@ HALF_SPLITS = 50
 
 SCATTER_LEVEL = 0.90
 """Level of the interval of the intrinsic scatter of the sizes of the stars."""
+
+CARRIED_SCATTER_LEVEL = 0.80
+"""Level of the one-sided upper bound of the intrinsic scatter of the sizes of
+the stars that the size systematic at the target carries, ``tau_+**2``: the
+``tau**2`` at which the Q statistic equals the 0.20 quantile of chi-square
+with ``N - 1`` degrees of freedom, zero when ``Q(0)`` is not above it, the
+upper end of the two-sided 60 per cent Q-profile interval. It is an exact
+bound, ``P(tau_+**2 >= tau**2) = 0.80``, since ``Q`` at the true ``tau**2``
+follows chi-square with ``N - 1`` degrees of freedom. On synthetic size modes
+of 8 to 30 stars uniform over 300 px with the errors of the stars of a
+drizzled tile, an intrinsic scatter of 0.5 to 2.4 per cent, no gradient and
+the target at the centre of the field, the size systematic held the error of
+the size of the kernel at the target within twice itself in 95.3 to 97.2 per
+cent of 4000 sets with this bound, the nominal 95.4 per cent within their
+noise, and in 85.5 to 94.2 per cent with the Paule-Mandel estimate, often
+zero. The plane and the gradient term keep the Paule-Mandel weights: with
+the bound in its weights, ``d / sigma_d`` could not exceed
+``sqrt(chi2_(N-1)(0.20))``, 1.955 with 8 stars, below
+:data:`PLANE_SIGNIFICANCE`, and the gradient term would never be carried
+there."""
 
 TARGET_SCATTER_LIMIT = 0.01
 """Size systematic at the target, in ``ln s``, above which a warning is
@@ -1354,9 +1377,14 @@ class StarCheckSettings:
         pixels from the fitted centre of the star.
     accept_inconclusive : tuple of str, default=()
         The modes, among ``"size"``, ``"e1"``, ``"e2"`` and ``"wing"``, whose
-        inconclusive state the user declares: each is then recorded as a
-        limitation, and its uncertainty enters the PSF at the target, instead
-        of stopping.
+        inconclusive state the user declares, recorded with the limitation
+        of the mode. Only the size mode stops a PSF, so only the size mode of
+        a PSF from a file needs it: declared, an inconclusive size mode is
+        kept as a limitation instead of stopping, and its offset and
+        standard error enter the size systematic at the target. The shears
+        and the wing mode, while their tolerances are interim, and the size
+        mode of a PSF made from the stars when it is inconclusive never
+        stop, declared or not.
     models_fitted_on_these_stars : bool, default=False
         Declare that the models of a PSF from a file were fitted on these
         same stars, as the PSF model of a survey frame may be: the comparison
@@ -1522,8 +1550,9 @@ class PSFCheck:
 
     @property
     def decision(self) -> str:
-        """``"pass"``, or ``"pass_with_limitations"`` when a declared
-        inconclusive mode was accepted."""
+        """``"pass"`` when every mode passes, or ``"pass_with_limitations"``
+        when a mode in another state did not stop the PSF and is kept as a
+        limitation."""
         return self.record["decision"]
 
     def product(self) -> StageProduct:
@@ -1541,9 +1570,12 @@ class _DeletedKernel:
 
     ``images`` are the coefficient images of the phase quadratic without the
     star, ``(6, S, S)``, so the kernel is continuous in the phase. Its wings
-    are the profile of the other stars, blended as the way from the stars
-    blends them (``subpixel_kernels`` of the empirical PSF builder), at any
-    phase.
+    are the profile of the other stars, set to zero where negative and
+    blended as the way from the stars blends them, at any phase.
+    ``negative_rings_flux`` is the flux that setting the negative rings of
+    that profile to zero adds to the zero phase of the kernel, as a share of
+    its sum, as the build records it; None when the zero phase has no
+    positive sum.
     """
 
     def __init__(
@@ -1557,9 +1589,12 @@ class _DeletedKernel:
         self.images = images
         self.phase = phase
         self.radius = np.asarray(profile["radius"], dtype=np.float64)
-        self.value = np.clip(np.asarray(profile["value"], dtype=np.float64), 0.0, None)
+        measured = np.asarray(profile["value"], dtype=np.float64)
+        self.value = np.clip(measured, 0.0, None)
         self.support_half = support_half
         self.end = end
+        rings = _negative_rings(images, self.radius, measured, support_half, end)
+        self.negative_rings_flux = None if rings is None else rings[0]
 
     def core(self, shift: Sequence[float]) -> tuple[FloatArray, FloatArray, FloatArray]:
         """Return the kernel and its derivatives in the phase, on the footprint."""
@@ -1633,7 +1668,13 @@ class _DeletedKernel:
 
 
 class _ModelKernel:
-    """The kernel of a model of the PSF at the position of a star."""
+    """The kernel of a model of the PSF at the position of a star.
+
+    The model is read as it is: it has no profile of its own whose negative
+    rings it would set to zero, so ``negative_rings_flux`` is None.
+    """
+
+    negative_rings_flux = None
 
     def __init__(
         self, evaluator: EffectiveEvaluator, phase: tuple[float, float], half: int
@@ -1738,8 +1779,10 @@ def check_psf_against_stars(
        other stars when the caller built the models with ``wings:
        "stars"``). The share of the sum of the kernel without the star that
        setting its negative values to zero removes is recorded with the
-       wing, ``kernel_clipped_share``: None for a model, read without a
-       clip;
+       wing, ``kernel_clipped_share``, and with the star the flux that
+       setting the negative rings of the profile of the other stars to zero
+       adds to the zero phase of that kernel, ``kernel_negative_rings_flux``,
+       as the build records its own: both None for a model, read as it is;
     4. the reduced chi-square of the fit of each star, with a flag at a
        family-wise level of 5 per cent over the stars (Sidak): an outlier
        diagnostic, never a test;
@@ -1764,9 +1807,16 @@ def check_psf_against_stars(
     standard error from the jackknife over the stars,
     ``sqrt((N - 1) / N sum (m_(-i) - m)**2)``, and ``nu = N_eff - 1`` with
     Kish's number of the weights, give the state of :func:`three_states`
-    against the mode's tolerance. A mode that fails stops; an inconclusive
-    mode stops unless it is declared in ``accept_inconclusive``, when it is
-    recorded as a limitation; a mode that passes goes on. For a PSF from a
+    against the mode's tolerance. Only the size mode stops: a size mode
+    that fails stops; an inconclusive one stops a PSF from a file unless it
+    is declared in ``accept_inconclusive``, and never stops a PSF made from
+    the stars. The shears and the wing mode never stop while their
+    tolerances are interim, until a calibration of the comparison on
+    synthetic fields refers them to the target. Every mode in a state other
+    than pass that does not stop gives a warning that names the mode, its
+    state, its mean and its standard error, and is recorded as a limitation
+    with its declaration, if any; the decision is then
+    ``"pass_with_limitations"``. For a PSF from a
     file, the slope of the sizes of the stars on the size that each model
     predicts at its star, ``ln(F_half_i / F_half_target)``, is recorded with
     its standard error: 0 if the image follows the pattern of the models, -1
@@ -1813,7 +1863,7 @@ def check_psf_against_stars(
     Returns
     -------
     PSFCheck
-        The comparison, when every mode passes or is declared.
+        The comparison, when the size mode does not stop.
 
     Raises
     ------
@@ -1824,9 +1874,10 @@ def check_psf_against_stars(
         build, or a model is missing, or the support of a kernel does not
         reach the outer wing radius.
     PSFStageError
-        If a mode fails, an undeclared mode is inconclusive, no star can be
-        compared, or a cutout of a star holds excluded pixels; its record
-        holds the record built so far, with every star and mode measured.
+        If the size mode fails, the size mode of a PSF from a file is
+        inconclusive and not declared, no star can be compared, or a cutout
+        of a star holds excluded pixels; its record holds the record built
+        so far, with every star and mode measured.
     """
     if not isinstance(settings, StarCheckSettings):
         raise TypeError(
@@ -1969,30 +2020,36 @@ def check_psf_against_stars(
     for mode, summary in modes.items():
         state = summary["state"]
 
-        if state == "fail" or (
-            state == "inconclusive" and mode not in settings.accept_inconclusive
-        ):
-            stops.append(
-                f"{mode} {state}: mean {_maybe(summary['mean'], '+.4g')}, standard "
-                f"error {_maybe(summary.get('se'))}, {summary['reason']}"
-            )
-        elif state == "inconclusive":
-            limitations.append(
-                {
-                    "declaration": "accept_inconclusive",
-                    "reason": f"the {mode} mode is inconclusive",
-                    "mode": mode,
-                    "mean": summary["mean"],
-                    "se": summary.get("se"),
-                    "tolerance": summary["tolerance"],
-                }
-            )
-            warnings.append(
-                f"The {mode} mode of the comparison with the stars is inconclusive "
-                f"(mean {_maybe(summary['mean'], '+.4g')}, standard error "
-                f"{_maybe(summary.get('se'))}, tolerance {summary['tolerance']:g}); "
-                "accept_inconclusive was declared."
-            )
+        if state == "pass":
+            continue
+
+        shown = (
+            f"mean {_maybe(summary['mean'], '+.4g')}, standard error "
+            f"{_maybe(summary.get('se'))}"
+        )
+
+        if _stops(mode, state, route, settings):
+            stops.append(f"{mode} {state}: {shown}, {summary['reason']}")
+            continue
+
+        declared = state == "inconclusive" and mode in settings.accept_inconclusive
+        kept = _kept_words(mode, route, declared)
+        verb = "fails" if state == "fail" else "is inconclusive"
+        limitations.append(
+            {
+                "declaration": "accept_inconclusive" if declared else None,
+                "reason": f"the {mode} mode {verb}: {kept}",
+                "mode": mode,
+                "state": state,
+                "mean": summary["mean"],
+                "se": summary.get("se"),
+                "tolerance": summary["tolerance"],
+            }
+        )
+        warnings.append(
+            f"The {mode} mode of the comparison with the stars {verb} "
+            f"({shown}, tolerance {summary['tolerance']:g}): {kept}."
+        )
 
     record["warnings"] = list(warnings)
 
@@ -2001,15 +2058,16 @@ def check_psf_against_stars(
         raise PSFStageError(
             "The PSF does not agree with the stars of the image: "
             + "; ".join(stops)
-            + ". A mode that fails stops; an inconclusive mode stops unless it is "
-            "declared in accept_inconclusive, which the record keeps as a "
-            "limitation. Check the PSF, or declare the inconclusive modes.",
+            + ". Only the size mode stops: a size mode that fails, or, for a PSF "
+            "from a file, an inconclusive one that accept_inconclusive does not "
+            "declare. Check the PSF; an inconclusive size mode of a PSF from a "
+            "file may be declared, which the record keeps as a limitation.",
             record=record,
         )
 
     record["decision"] = (
         "pass_with_limitations"
-        if any(item["declaration"] == "accept_inconclusive" for item in limitations)
+        if any("mode" in item for item in limitations)
         else "pass"
     )
     identity = stage_identity(
@@ -2583,6 +2641,7 @@ def _compare_star(
     result["wing"] = wing.pop("value")
     result["wing_error"] = wing.pop("se")
     result["wing_detail"] = wing
+    result["kernel_negative_rings_flux"] = star["kernel"].negative_rings_flux
 
     return result
 
@@ -2864,6 +2923,42 @@ def _mode_summary(
     return summary
 
 
+def _stops(mode: str, state: str, route: str, settings: StarCheckSettings) -> bool:
+    """Return whether a mode in a state other than pass stops the PSF.
+
+    Only the size mode stops: when it fails, and, for a PSF from a file, when
+    it is inconclusive and not declared in ``accept_inconclusive``. The
+    shears and the wing mode never stop while their tolerances are interim,
+    and an inconclusive size mode never stops a PSF made from the stars.
+    """
+    if mode != "size":
+        return False
+
+    if state == "fail":
+        return True
+
+    return route == "file" and mode not in settings.accept_inconclusive
+
+
+def _kept_words(mode: str, route: str, declared: bool) -> str:
+    """Return why a mode in a state other than pass does not stop, in words."""
+    if mode != "size":
+        words = (
+            "the shears and the wing mode do not stop a PSF while their tolerances "
+            "are interim, until a calibration of the comparison on synthetic fields "
+            "refers them to the target"
+        )
+    elif route == "stars":
+        words = (
+            "an inconclusive size mode does not stop a PSF made from the stars, "
+            "and adds nothing to the size systematic at the target"
+        )
+    else:
+        return "accept_inconclusive was declared"
+
+    return words + ("; accept_inconclusive was declared" if declared else "")
+
+
 def _size_pattern(results: list[dict[str, Any]]) -> dict[str, Any]:
     """Return the slope of the sizes of the stars on the sizes the models predict."""
     chosen = [
@@ -2951,6 +3046,16 @@ ROUTE_F_TARGET_SCATTERS = ("stars", "none")
 its standard error: the intrinsic scatter of the stars about the models,
 ``"stars"``, or nothing, ``"none"``."""
 
+_SIZE_MODE_WORDS = (
+    "a PSF made from the stars carries no term for its size mode, whatever its "
+    "state: the scatter of the stars reaches the target through tau and the "
+    "plane, and the mean of the mode, an offset common to the kernels without "
+    "each star that they do not hold, is recorded with its standard error, not "
+    "carried"
+)
+"""Why the size systematic of a PSF made from the stars has no term for its
+size mode, in words."""
+
 
 def psf_at_target(
     check: PSFCheck,
@@ -2978,24 +3083,32 @@ def psf_at_target(
       scatter, with the 90 per cent interval of the Q-profile method
       (Viechtbauer, 2007): the values of ``tau**2`` at which ``Q`` equals the
       5 and 95 per cent quantiles of chi-square with ``N - 1`` degrees of
-      freedom, each truncated at zero. ``tau`` is measured about the weighted
-      mean, so a gradient across the field enters ``tau`` as well as ``G``:
-      ``sigma_sys`` counts it twice, most near the kernel, and ``d /
+      freedom, each truncated at zero;
+    - the scatter that the size systematic carries, ``tau_+**2``: the
+      one-sided upper bound of the Q profile at
+      :data:`CARRIED_SCATTER_LEVEL`, the ``tau**2`` at which ``Q`` equals the
+      20 per cent quantile of chi-square with ``N - 1`` degrees of freedom,
+      zero when ``Q(0)`` is not above it, an exact 80 per cent bound: the
+      Paule-Mandel estimate, often zero, leaves the size systematic below
+      its nominal coverage. ``tau`` and ``tau_+`` are measured about the
+      weighted mean, so a gradient across the field enters them as well as
+      ``G``: ``sigma_sys`` counts it twice, most near the kernel, and ``d /
       sigma_d`` cannot exceed ``sqrt(N - 1)``, so that with five stars or
       fewer the term is never carried;
     - a plane ``m = a + b x + c y`` through the size modes, weights
-      ``1 / (sigma_i**2 + tau**2)``, centred on the target, so that its
-      intercept is its value at the target and ``sigma_plane**2`` the
-      variance of that value, the uncertainty of the mean included; its
-      slopes, their errors, their covariance and their significance are
-      recorded;
+      ``1 / (sigma_i**2 + tau**2)`` with the Paule-Mandel ``tau**2``, not the
+      carried bound, centred on the target, so that its intercept is its
+      value at the target and ``sigma_plane**2`` the variance of that value,
+      the uncertainty of the mean included; its slopes, their errors, their
+      covariance and their significance are recorded;
     - for a PSF made from the stars, the size systematic
       ``sigma_sys**2 = tau_field**2 + tau_rest**2 / N_eff + sigma_plane**2 +
-      G``, ``N_eff`` the effective number of stars of the build: the target
-      is one more star, so the scatter it shares with the field enters
-      whole, and the part that belongs to each star alone, ``tau_rest``,
-      averages over the stars of the kernel. ``tau_field = tau`` unless a
-      star-level share of ``tau**2`` is declared. ``G`` is the gradient
+      G``, ``tau_field**2 + tau_rest**2 = tau_+**2`` and ``N_eff`` the
+      effective number of stars of the build: the target is one more star,
+      so the scatter it shares with the field enters whole, and the part
+      that belongs to each star alone, ``tau_rest``, averages over the stars
+      of the kernel. ``tau_field = tau_+`` unless a star-level share of
+      ``tau_+**2`` is declared. ``G`` is the gradient
       term: the kernel is an affine combination of the stars, so under the
       plane its size is the plane's at its effective position ``(x_K,
       y_K)``, which the comparison records, and ``d = b (x_t - x_K) + c (y_t
@@ -3007,8 +3120,13 @@ def psf_at_target(
       twice ``sigma_d``, a gradient that the kernel does not follow at the
       target, and 0 otherwise; ``d``, ``sigma_d``, ``(x_K, y_K)`` and the
       reason are recorded. When the positions of the stars do not determine
-      a plane, there is no gradient term, recorded;
-    - for a PSF from a file, ``sigma_sys**2 = m**2 + SE**2 + tau**2 +
+      a plane, there is no gradient term, recorded. A PSF made from the stars
+      carries no term for its size mode, whatever its state: the scatter of
+      the stars reaches the target through ``tau_+`` and the plane, and the
+      mean of the mode, an offset common to the kernels without each star
+      that they do not hold, is recorded with its standard error, not
+      carried;
+    - for a PSF from a file, ``sigma_sys**2 = m**2 + SE**2 + tau_+**2 +
       colour**2``, ``m`` and ``SE`` the mean size mode and its standard
       error: how well the stars confirm the size of the model, the scatter
       of the stars about it when ``route_f_target_scatter`` is ``"stars"``,
@@ -3017,11 +3135,9 @@ def psf_at_target(
       its offset as a bias, not its standard error alone, for the
       uncertainties of the results, or with None and the reason when fewer
       than two stars measured it, so that it has no mean or no standard
-      error; for a PSF from a file the size systematic
-      already holds it, ``m**2 + SE**2``, and for a PSF made from the stars a
-      declared size mode adds nothing to it, since the scatter of the sizes
-      reaches the target through ``tau`` and the plane, and its offset would
-      count it twice (recorded);
+      error; for a PSF from a file the size systematic already holds it,
+      ``m**2 + SE**2``; the size mode of a PSF made from the stars is
+      recorded with None and the rule above, as it enters no term;
     - a warning when ``sigma_sys`` exceeds 0.01;
     - the witnesses of a coadd: the slope of the size modes on the logarithm
       of the peak signal-to-noise ratio of the stars with its 95 per cent
@@ -3061,13 +3177,17 @@ def psf_at_target(
     Returns
     -------
     dict
-        JSON-compatible: ``route``; ``scatter``, ``tau``, ``tau2``, its
-        interval and the weighted mean; ``plane``, the value at the target,
-        ``sigma_plane``, the slopes with their errors, covariance and
-        significance; ``systematic``, ``sigma_sys`` with its terms, for a PSF
-        made from the stars the gradient term in ``gradient``; ``declared``,
-        the declared inconclusive modes with ``sqrt(m**2 + SE**2)``;
-        ``witnesses``; ``warnings``; and the words of the rule.
+        JSON-compatible: ``route``; ``scatter``, ``tau`` and ``tau2`` by
+        Paule-Mandel, its interval and the weighted mean, and the carried
+        bound, ``tau2_carried`` and ``tau_carried`` at ``carried_level``,
+        with its rule; ``plane``, the value at the target, ``sigma_plane``,
+        the slopes with their errors, covariance and significance, and its
+        ``weights``; ``systematic``, ``sigma_sys`` with its terms, the
+        carried ``tau2_carried`` among them, for a PSF made from the stars
+        the gradient term in ``gradient`` and the size mode, which enters no
+        term, in ``size_mode``; ``declared``, the declared inconclusive modes
+        with ``sqrt(m**2 + SE**2)``; ``witnesses``; ``warnings``; and the
+        words of the rule.
 
     Raises
     ------
@@ -3170,7 +3290,12 @@ def psf_at_target(
     y = np.array([star["y"] for star in chosen]) - ty
     tau2, mean = _paule_mandel(values, variances)
     low, high = _q_profile(values, variances, SCATTER_LEVEL)
+    carried = _carried_scatter(values, variances)
     plane = _plane(values, variances + tau2, x, y)
+    plane["weights"] = (
+        "1 / (sigma_i^2 + tau2), tau2 the Paule-Mandel estimate of the scatter, "
+        "not the carried bound"
+    )
     size = check.modes["size"]
     declared_modes = check.record["settings"]["accept_inconclusive"]
     declared: dict[str, Any] = {}
@@ -3182,7 +3307,9 @@ def psf_at_target(
             mode_mean, mode_se = summary.get("mean"), summary.get("se")
             entry: dict[str, Any] = {"mean": mode_mean, "se": mode_se}
 
-            if mode_mean is None or mode_se is None:
+            if route == "stars" and mode == "size":
+                entry.update(carried=None, reason=_SIZE_MODE_WORDS)
+            elif mode_mean is None or mode_se is None:
                 missing = "no mean" if mode_mean is None else "no standard error"
                 entry.update(
                     carried=None,
@@ -3196,13 +3323,13 @@ def psf_at_target(
 
             declared[mode] = entry
 
-    terms: dict[str, Any] = {}
+    terms: dict[str, Any] = {"tau2_carried": carried}
     gradient: dict[str, Any] | None = None
 
     if route == "stars":
         n_effective = float(check.record["build"]["n_effective"])
-        rest = (share or 0.0) * tau2
-        field_part = tau2 - rest
+        rest = (share or 0.0) * carried
+        field_part = carried - rest
         gradient = _gradient(plane, kernel, (tx, ty), len(chosen))
         gradient_term = gradient["value"] ** 2 if gradient["carried"] else 0.0
         terms.update(
@@ -3213,24 +3340,23 @@ def psf_at_target(
             gradient2=gradient_term,
             gradient=gradient,
             star_level_share=share,
+            size_mode={
+                "state": size["state"],
+                "mean": size.get("mean"),
+                "se": size.get("se"),
+                "term": 0.0,
+                "reason": _SIZE_MODE_WORDS,
+            },
         )
         variance = field_part + rest / n_effective + plane["variance"] + gradient_term
-
-        if "size" in declared:
-            terms["declared_size2"] = 0.0
-            terms["declared_size_reason"] = (
-                "the scatter of the sizes of the stars reaches the target through "
-                "tau and the plane, measured against the common reference; the "
-                "offset of the declared size mode would count it twice"
-            )
     else:
         se = size.get("se") or 0.0
-        scatter = tau2 if route_f_target_scatter == "stars" else 0.0
+        scatter = carried if route_f_target_scatter == "stars" else 0.0
         colour_value = 0.0 if colour is None else colour["value"]
         terms.update(
             mean2=size["mean"] ** 2,
             se2=se**2,
-            tau2=scatter,
+            scatter2=scatter,
             colour2=colour_value**2,
             route_f_target_scatter=route_f_target_scatter,
             colour=colour,
@@ -3257,6 +3383,16 @@ def psf_at_target(
             "interval_tau2": [low, high],
             "interval_tau": [math.sqrt(low), math.sqrt(high)],
             "level": SCATTER_LEVEL,
+            "tau2_carried": carried,
+            "tau_carried": math.sqrt(carried),
+            "carried_level": CARRIED_SCATTER_LEVEL,
+            "carried_rule": (
+                "tau2_carried, the scatter that the size systematic carries: the "
+                "one-sided carried_level upper bound of the Q profile, Q(tau^2) = "
+                "chi2_(N-1)(1 - carried_level), 0 when Q(0) is not above it; tau2, "
+                "the Paule-Mandel estimate, weighs the plane, the gradient term and "
+                "the witnesses"
+            ),
             "mean": mean,
             "n_stars": len(chosen),
             "sizes": source,
@@ -3336,6 +3472,19 @@ def _q_profile(
     high = _tau2_at(values, variances, float(stats.chi2.ppf(tail, degrees)))
 
     return low, high
+
+
+def _carried_scatter(values: FloatArray, variances: FloatArray) -> float:
+    """Return ``tau_+**2``, the scatter that the size systematic carries.
+
+    The one-sided upper bound of the Q profile at
+    :data:`CARRIED_SCATTER_LEVEL`: the ``tau**2`` at which the Q statistic
+    equals the ``1 - CARRIED_SCATTER_LEVEL`` quantile of chi-square with
+    ``N - 1`` degrees of freedom, zero when ``Q(0)`` is not above it.
+    """
+    level = float(stats.chi2.ppf(1.0 - CARRIED_SCATTER_LEVEL, len(values) - 1))
+
+    return _tau2_at(values, variances, level)
 
 
 def _plane(
@@ -3572,7 +3721,9 @@ def psf_variants(
       Each variant solves the phase regression again on its stars with the
       weights and the clipped pixels of the fit, takes the profile of its
       stars, makes the kernels of the phases as the way from the stars does,
-      with the record and the warning of their clip, and ends in
+      with the record and the warning of their clip and the record of the
+      flux that setting the negative rings of its profile to zero adds
+      (``record["profile"]``), and ends in
       :func:`~baymorph.preparation.psf.product.assemble_psf`, the centring
       checked with its own variance. Variants are perturbations, not
       PSFs: they skip the bounds of the build on the leverage and on the
@@ -3591,7 +3742,10 @@ def psf_variants(
     domain, or both, is yielded with the state of each in its record
     (``record["variant"]["recorded_stop"]``) and a warning for each; a
     variant whose structure fails, whose centring or width cannot be
-    measured, or which cannot be made, stops with its record.
+    measured, or which cannot be made, stops with its record: a dilation
+    that cannot be made stops with what it measured, the window centroids
+    of the phases dilated before the stop or the peak and the sum of every
+    phase before the clip.
 
     Parameters
     ----------
@@ -3767,17 +3921,31 @@ def _variant(
     wings = {"radius": profile["radius"], "value": profile["value"]}
 
     try:
-        cube = subpixel_kernels(images, wings, radii)
-        negatives, warnings = _clip_record(
-            _unclipped_kernels(images, wings, radii), "the kernels of the variant"
-        )
+        unclipped = _unclipped_kernels(images, wings, radii)
+        negatives, warnings = _clip_record(unclipped, "the kernels of the variant")
     except ValueError as error:
         raise PSFStageError(
             f"The kernels of the variant {number} ({kind}) cannot be made: {error}",
             record=record,
         ) from error
 
+    cube = _clipped_cube(unclipped)
     record["negatives"] = negatives
+    rings = _negative_rings(
+        images,
+        profile["radius"],
+        profile["value"],
+        int(radii.support_half_size),
+        float(radii.ring_edges[-1]),
+    )
+    record["profile"] = {
+        "negative_rings_flux": None if rings is None else rings[0],
+        "rule": (
+            "the flux that setting the negative rings of the profile of the kept "
+            "stars to zero adds to the zero phase, as a share of its sum, as the "
+            "build records it"
+        ),
+    }
     variance = _builder_kernel_variance(per_pixel, variances, images, cube, record)
     identity = stage_identity(
         stage=PSF_STAGE,
@@ -3917,27 +4085,57 @@ def _variants_from_model(psf: ImagePSF, check: PSFCheck) -> Iterator[ImagePSF]:
 
     for sign in (1.0, -1.0):
         scale = math.exp(sign * se)
+        variant = {
+            "kind": "size_dilation",
+            "of": psf.identity,
+            "scale": scale,
+            "ln_scale": sign * se,
+            "check": check.identity,
+            "rule": (
+                "the model dilated by exp(+/-SE) about the window centroid of "
+                "each phase, SE the standard error of the size mode, its "
+                "negative values set to zero and recorded, each phase of "
+                "unit sum; the light beyond the support is zero"
+            ),
+        }
         unclipped = np.empty(psf.cube.shape)
+        offsets: list[list[float]] = []
 
         for index, (px, py) in enumerate(_GRID):
             j, i = divmod(index, _FACTOR)
-            unclipped[j, i] = _dilated(evaluator, psf.cube[j, i], (px, py), half, scale)
+
+            try:
+                made = _dilated(evaluator, psf.cube[j, i], (px, py), half, scale)
+            except ValueError as error:
+                raise PSFStageError(
+                    f"The dilation of the model by {scale:.6f} cannot be made: "
+                    f"{error}",
+                    record={
+                        "variant": variant,
+                        "centroids": {
+                            "offsets": offsets,
+                            "stopped_at": [float(px), float(py)],
+                            "unit": _CENTROID_WORDS,
+                        },
+                    },
+                ) from error
+
+            unclipped[j, i], (cx, cy) = made
+            offsets.append([float(cx - (half - px)), float(cy - (half - py))])
 
         try:
             negatives, warnings = _clip_record(unclipped, "the kernels of the variant")
         except ValueError as error:
             raise PSFStageError(
                 f"The dilation of the model by {scale:.6f} cannot be made: {error}",
-                record={},
+                record={
+                    "variant": variant,
+                    "centroids": {"offsets": offsets, "unit": _CENTROID_WORDS},
+                    "phases": _phase_totals(unclipped),
+                },
             ) from error
 
-        cube = np.empty(psf.cube.shape)
-
-        for j in range(_FACTOR):
-            for i in range(_FACTOR):
-                kept = np.clip(unclipped[j, i], 0.0, None)
-                cube[j, i] = kept / kept.sum()
-
+        cube = _clipped_cube(unclipped)
         identity = stage_identity(
             stage=PSF_STAGE,
             version=PSF_VERSION,
@@ -3955,19 +4153,7 @@ def _variants_from_model(psf: ImagePSF, check: PSFCheck) -> Iterator[ImagePSF]:
             route="file",
             identity=identity,
             record={
-                "variant": {
-                    "kind": "size_dilation",
-                    "of": psf.identity,
-                    "scale": scale,
-                    "ln_scale": sign * se,
-                    "check": check.identity,
-                    "rule": (
-                        "the model dilated by exp(+/-SE) about the window centroid of "
-                        "each phase, SE the standard error of the size mode, its "
-                        "negative values set to zero and recorded, each phase of "
-                        "unit sum; the light beyond the support is zero"
-                    ),
-                },
+                "variant": variant,
                 "negatives": negatives,
                 "identity": identity,
             },
@@ -3976,18 +4162,62 @@ def _variants_from_model(psf: ImagePSF, check: PSFCheck) -> Iterator[ImagePSF]:
         )
 
 
+_CENTROID_WORDS = (
+    "offsets: per phase made, row by row of the cube (p_y outer, p_x inner), "
+    "the window centroid of the phase of the model less where the phase puts "
+    "the centre, [d_x, d_y] in pixels; stopped_at: the phase [p_x, p_y] whose "
+    "window centroid could not be found"
+)
+"""How the stop of a dilation lists the window centroids it measured."""
+
+
+def _phase_totals(kernels: FloatArray) -> dict[str, Any]:
+    """Return the peak and the sum of every phase before the clip, as recorded.
+
+    A value that is not finite is None, and ``finite`` says per phase whether
+    every value of the phase is finite.
+    """
+
+    def listed(values: FloatArray) -> list[list[float | None]]:
+        return [
+            [float(value) if math.isfinite(value) else None for value in row]
+            for row in values
+        ]
+
+    with np.errstate(invalid="ignore"):
+        peaks = kernels.max(axis=(-2, -1))
+        sums = kernels.sum(axis=(-2, -1))
+
+    return {
+        "peak": listed(peaks),
+        "sum": listed(sums),
+        "finite": np.isfinite(kernels).all(axis=(-2, -1)).tolist(),
+        "unit": (
+            "per phase [j][i], before its negative values are set to zero, in "
+            "the units of the model"
+        ),
+    }
+
+
 def _dilated(
     evaluator: EffectiveEvaluator,
     kernel: FloatArray,
     phase: tuple[float, float],
     half: int,
     scale: float,
-) -> FloatArray:
+) -> tuple[FloatArray, tuple[float, float]]:
     """Return a phase dilated about its window centroid, before the clip.
 
     The values of the cubic spline of the model, which may dip below zero,
-    over ``scale**2``; the caller sets the negative values to zero, records
-    the share of the sum that removes, and normalises the phase.
+    over ``scale**2``, and the window centroid ``(c_x, c_y)``, in pixels of
+    the support, about which the phase is dilated; the caller sets the
+    negative values to zero, records the share of the sum that removes, and
+    normalises the phase.
+
+    Raises
+    ------
+    ValueError
+        If the window centroid of the phase cannot be found.
     """
     px, py = phase
     side = 2 * half + 1
@@ -3995,10 +4225,9 @@ def _dilated(
     try:
         cx, cy = window_centroid(kernel, half - px, half - py, sigma=WINDOW_SIGMA)
     except (ValueError, RuntimeError) as error:
-        raise PSFStageError(
+        raise ValueError(
             f"The window centroid of the phase ({px:+.3f}, {py:+.3f}) cannot be "
-            f"found: {error}",
-            record={},
+            f"found: {error}"
         ) from error
 
     offsets = np.arange(side, dtype=np.float64)
@@ -4010,7 +4239,7 @@ def _dilated(
     values = np.zeros(xs.shape)
     values[inside] = evaluator(xs[inside], ys[inside])
 
-    return values / scale**2
+    return values / scale**2, (float(cx), float(cy))
 
 
 def jackknife_sd(values: ArrayLike, kind: str, n: int, d: int | None = None) -> float:
@@ -4161,18 +4390,25 @@ def rule() -> dict[str, Any]:
                 "its error the noise of the annulus times the correlation factor; "
                 "per mode the inverse-variance mean, its jackknife standard error "
                 "over the stars and nu = Kish - 1, in the three states against the "
-                "interim tolerances; a fail stops, an inconclusive mode stops unless "
-                "declared; for a PSF made from the stars, the size of every star "
-                "also against one common reference, its smooth model on the 121 "
-                "phases compared as a model from a file, without a state, and the "
-                "effective position of the kernel, sum_i abar_i (x_i, y_i), abar_i "
-                "the mean over the 121 phases of the weight x(p)^T A_i of star i in "
-                "the kernel at the phase p, A = (X^T W X)^-1 X^T W the coefficients "
-                "of the phase regression without the clipping"
+                "interim tolerances; only the size mode stops: a size fail, and an "
+                "inconclusive size mode of a PSF from a file unless declared; the "
+                "shears and the wing mode, until a calibration on synthetic fields "
+                "refers their tolerances to the target, and an inconclusive size "
+                "mode of a PSF made from the stars never stop: a state other than "
+                "pass that does not stop warns, naming the mode, its state, its mean "
+                "and its standard error, and is recorded as a limitation with its "
+                "declaration, if any; for a PSF made from the stars, the size of "
+                "every star also against one common reference, its smooth model on "
+                "the 121 phases compared as a model from a file, without a state, "
+                "and the effective position of the kernel, sum_i abar_i (x_i, y_i), "
+                "abar_i the mean over the 121 phases of the weight x(p)^T A_i of "
+                "star i in the kernel at the phase p, A = (X^T W X)^-1 X^T W the "
+                "coefficients of the phase regression without the clipping"
             ),
         },
         "target": {
             "scatter_level": SCATTER_LEVEL,
+            "carried_scatter_level": CARRIED_SCATTER_LEVEL,
             "target_scatter_limit": TARGET_SCATTER_LIMIT,
             "slope_warning": SLOPE_WARNING,
             "plane_significance": PLANE_SIGNIFICANCE,
@@ -4183,27 +4419,34 @@ def rule() -> dict[str, Any]:
                 "tau^2 by Paule-Mandel on the size modes, Q(tau^2) = N - 1, with the "
                 "Q-profile interval at scatter_level, the sizes against the model at "
                 "each star from a file and against the common smooth reference from "
-                "the stars; a plane a + b x + c y centred on the target, weights 1 / "
-                "(sigma_i^2 + tau^2), its intercept variance sigma_plane^2; from the "
-                "stars sigma_sys^2 = tau_field^2 + tau_rest^2 / N_eff + "
-                "sigma_plane^2 + G, G = d^2 when |d| exceeds plane_significance "
+                "the stars; the carried scatter tau_+^2, the one-sided "
+                "carried_scatter_level upper bound of the Q profile, Q(tau_+^2) = "
+                "chi2_(N-1)(1 - carried_scatter_level), 0 when Q(0) is not above "
+                "it; a plane a + b x + c y centred on the target, weights 1 / "
+                "(sigma_i^2 + tau^2) at the Paule-Mandel tau^2, its intercept "
+                "variance sigma_plane^2; from the stars sigma_sys^2 = tau_field^2 + "
+                "tau_rest^2 / N_eff + sigma_plane^2 + G, tau_field^2 + tau_rest^2 = "
+                "tau_+^2, G = d^2 when |d| exceeds plane_significance "
                 "sigma_d and 0 otherwise or without a plane, d = b (x_t - x_K) + c "
                 "(y_t - y_K) the change of the plane from the effective position of "
                 "the kernel (x_K, y_K) to the target, in which the intercept cancels, "
-                "sigma_d^2 = g^T Cov(b, c) g, g = (x_t - x_K, y_t - y_K); tau is "
-                "measured about the weighted mean, so a gradient across the field "
-                "enters tau as well as G: sigma_sys counts it twice, most near the "
-                "kernel, and d / sigma_d cannot exceed sqrt(N - 1), so that with "
-                "five stars or fewer the term is never carried; from a "
-                "file sigma_sys^2 = m^2 + SE^2 + tau^2 + colour^2, tau^2 only with "
-                "the scatter of the stars; a declared inconclusive mode is recorded "
-                "with sqrt(m^2 + SE^2), None without a mean or a standard error, "
-                "and adds nothing from the stars, whose "
-                "scatter enters through tau and the plane; a warning above "
-                "target_scatter_limit; variants: the kernels without one star below "
-                "leave_one_out_limit stars, else half_splits random halves, and the "
-                "model dilated by exp(+/-SE) for a file, a centring that fails or a "
-                "width outside the domain recorded as the state of the variant"
+                "sigma_d^2 = g^T Cov(b, c) g, g = (x_t - x_K, y_t - y_K); tau and "
+                "tau_+ are measured about the weighted mean, so a gradient across the "
+                "field enters them as well as G: sigma_sys counts it twice, most near "
+                "the kernel, and d / sigma_d cannot exceed sqrt(N - 1), so that with "
+                "five stars or fewer the term is never carried; from the stars no "
+                "term for the size mode, whatever its state, its mean and standard "
+                "error recorded; from a file sigma_sys^2 = m^2 + SE^2 + tau_+^2 + "
+                "colour^2, tau_+^2 only with the scatter of the stars; a declared "
+                "inconclusive mode is recorded with sqrt(m^2 + SE^2), None without a "
+                "mean or a standard error and for the size mode of a PSF made from "
+                "the stars; a warning above target_scatter_limit; variants: the "
+                "kernels without one star below leave_one_out_limit stars, else "
+                "half_splits random halves, and the model dilated by exp(+/-SE) for "
+                "a file, a centring that fails or a width outside the domain "
+                "recorded as the state of the variant; the kernels without one star "
+                "or of a half record the clip of their phases and the negative rings "
+                "of their profile as the build does"
             ),
         },
     }
@@ -4259,6 +4502,7 @@ def _pair(name: str, value: Any) -> tuple[float, float]:
 
 
 __all__ = [
+    "CARRIED_SCATTER_LEVEL",
     "CENTRING_LEVEL",
     "CENTRING_REACH",
     "CENTRING_TOLERANCE",

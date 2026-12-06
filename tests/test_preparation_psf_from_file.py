@@ -18,9 +18,10 @@ cube with the exact effective PSF at every sub-pixel phase. They check:
   the light beyond the support; every product passes the centring of its
   phases;
 - the wings from the profile of the stars, with the flux that setting the
-  negative rings of it to zero adds, the identity, and the reading of the
-  resampling of an image from its opening, whose reading ``"unknown"`` the
-  route refuses until the caller declares the resampling.
+  negative rings of it to zero adds and the warning when it exceeds 1e-3, the
+  identity, and the reading of the resampling of an image from its opening,
+  whose reading ``"unknown"`` the route refuses until the caller declares the
+  resampling.
 
 The files sample the same periodic PSF as the exact cubes, whose period is
 256 pixels for the supports used here: a shorter period folds a different
@@ -1621,6 +1622,61 @@ def test_the_negative_rings_of_the_stars_are_recorded_with_the_wings(
     assert plain["negative_rings_flux"] == 0.0
 
 
+def test_negative_rings_of_the_stars_above_their_limit_warn(
+    tmp_path, psf_reference
+) -> None:
+    # The truncated optical Moffat file of 1.7 px of the test above, whose wings
+    # beyond r_in = 20.8 px come from the stars, with the profile of the stars
+    # less 1e-6 of their window flux per pixel, a sky over-subtracted by that
+    # much: its rings beyond about 20 px fall below zero, and setting them to
+    # zero adds more than 1e-3 of the flux of the zero phase. The route warns,
+    # once, with that flux, as the way from the stars warns; with the profile
+    # as measured, nothing is added and it does not warn.
+    transfer = psf_reference.moffat(1.7)
+    odd = psf_reference.samples(
+        transfer,
+        step=0.2,
+        size=209,
+        shifts=[(0.1, 0.1)],
+        period=FILE_PERIOD * 5,
+    )[0]
+    path = _write(tmp_path, np.clip(odd[:-1, :-1], 0.0, None))
+    wide = _exact_samples(psf_reference, transfer, 129, [(0.0, 0.0)])[0]
+    edges = np.arange(8.0, 49.0)
+    profile = _star_profile(wide, edges[:-1], edges[1:])
+    lowered = StarProfile(
+        radius=profile.radius,
+        value=profile.value - 1.0e-6,
+        error=profile.error,
+        window_half_size=profile.window_half_size,
+        correlation_factor=profile.correlation_factor,
+        n_stars=profile.n_stars,
+        inner=profile.inner,
+        outer=profile.outer,
+    )
+    declarations = _declare(
+        path, 5, centre=(103.5, 103.5), wings="stars", accept_outside_domain=True
+    )
+    found = {}
+
+    for name, stars in (("lowered", lowered), ("measured", profile)):
+        psf = _run(declarations, tmp_path, support=65, star_profile=stars)
+        found[name] = (
+            psf.record["wings"]["negative_rings_flux"],
+            [text for text in psf.warnings if "negative rings" in text],
+        )
+
+    added, warned = found["lowered"]
+
+    assert np.any(lowered.value < 0.0) and np.all(profile.value > 0.0)
+    assert added > from_file.NEGATIVE_RINGS_LIMIT == 1.0e-3
+    assert len(warned) == 1 and f"{added:.2e}" in warned[0]
+    assert "overestimated" in warned[0]
+    assert found["measured"] == (0.0, [])
+    assert rule()["negative_rings_limit"] == from_file.NEGATIVE_RINGS_LIMIT
+    assert "with a warning above negative_rings_limit" in rule()["wings"]
+
+
 # --- The identity and the resampling --------------------------------------------------
 
 
@@ -1759,6 +1815,7 @@ RULE_ENTRIES = (
     "native_conversion",
     "native_padding",
     "negative_floor",
+    "negative_rings_limit",
     "negatives",
     "nyquist_bound_factor",
     "nyquist_calibrated_minimum",
@@ -1800,6 +1857,7 @@ def test_the_rule_is_json_and_names_its_limits() -> None:
     assert sorted(wings_rule()) == [
         "encircled_radii",
         "footprint_margin",
+        "negative_rings_limit",
         "ratio_inner_radius",
         "ratio_minimum_rings",
         "wing_blend",

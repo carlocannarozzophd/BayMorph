@@ -38,7 +38,9 @@ stage never guesses what the file holds. :func:`psf_from_file` is the route:
    the flux;
 10. optionally, the wings are rescaled to the azimuthal profile of the stars
     of the image, and replaced by it beyond the footprint of the file
-    (:func:`wings_from_stars`).
+    (:func:`wings_from_stars`); the stage warns when setting the negative
+    rings of that profile to zero adds more than 1e-3 of the flux, as the way
+    from the stars does.
 
 Positions in the file are 0-based pixel coordinates with ``x`` along the
 columns; a sample ``u`` of a file sampled ``n`` times per image pixel lies
@@ -330,6 +332,12 @@ ratio is a constant."""
 ENCIRCLED_RADII = (8.0, 20.0, 64.0)
 """Radii, in pixels, at which the encircled energy of the zero phase is
 recorded after the wings."""
+
+NEGATIVE_RINGS_LIMIT = 1.0e-3
+"""Share of the flux that setting the negative rings of the profile of the
+stars to zero may add to the zero phase without a warning, in both ways: the
+wings from the stars of a PSF from a file and the wings of a PSF made from
+the stars."""
 
 _FACTOR = SUBPIXEL_FACTOR
 _CENTRE = (SUBPIXEL_FACTOR - 1) // 2
@@ -662,7 +670,9 @@ def wings_rule() -> dict[str, Any]:
         ``footprint_margin`` and ``ratio_minimum_rings``, the rings of the
         ratio of the stars to a file and the blend at the edge of its
         footprint; ``encircled_radii``, the radii at which the encircled
-        energy is recorded; and ``wings``, the rule in words.
+        energy is recorded; ``negative_rings_limit``, the share of the flux
+        that setting the negative rings of the profile of the stars to zero
+        may add without a warning; and ``wings``, the rule in words.
     """
     return {
         "wing_start": WING_START,
@@ -671,6 +681,7 @@ def wings_rule() -> dict[str, Any]:
         "footprint_margin": FOOTPRINT_MARGIN,
         "ratio_minimum_rings": RATIO_MINIMUM_RINGS,
         "encircled_radii": list(ENCIRCLED_RADII),
+        "negative_rings_limit": NEGATIVE_RINGS_LIMIT,
         "wings": (
             "ratio rings: the rings of the stars between ratio_inner_radius and "
             "r_in - footprint_margin inside the support; ratio = stars / file, "
@@ -683,9 +694,26 @@ def wings_rule() -> dict[str, Any]:
             "the half-side of the support, W the profile of the stars "
             "interpolated linearly in radius, zero where negative and beyond its "
             "last ring, times the window flux of the kernel; each phase "
-            "normalised to unit sum"
+            "normalised to unit sum; the flux that setting the negative rings of "
+            "W to zero adds to the zero phase, as a share of its sum before the "
+            "normalisation, recorded, with a warning above negative_rings_limit"
         ),
     }
+
+
+def _negative_rings_warning(added: float) -> str:
+    """Return the warning of the flux that zeroing the negative rings adds.
+
+    Both ways give it above :data:`NEGATIVE_RINGS_LIMIT`. The profile of the
+    stars is their light less the sky of their far rings, so a ring falls
+    below zero when the sky subtracted there exceeds the light of the star.
+    """
+    return (
+        "Setting the negative rings of the profile of the stars to zero adds "
+        f"{added:.2e} of the flux of the zero phase, above {NEGATIVE_RINGS_LIMIT:g}: "
+        "the sky of the stars may be overestimated, or their wings are lost in "
+        "the noise."
+    )
 
 
 def rule() -> dict[str, Any]:
@@ -856,7 +884,9 @@ def psf_from_file(
         self-check, the negative values, the support and the missing light,
         the wings, the distance to the target, and, as limitations, every
         declaration that was needed and the light beyond the support above
-        :data:`MISSING_LIGHT_LIMIT`.
+        :data:`MISSING_LIGHT_LIMIT`. With ``wings: "stars"``, a warning when
+        setting the negative rings of the profile of the stars to zero adds
+        more than :data:`NEGATIVE_RINGS_LIMIT` of the flux of the zero phase.
 
     Raises
     ------
@@ -1076,6 +1106,11 @@ def psf_from_file(
             raise PSFStageError(
                 str(error), record={**record, "wings": dict(error.record)}
             ) from error
+
+        if record["wings"]["negative_rings_flux"] > NEGATIVE_RINGS_LIMIT:
+            warnings.append(
+                _negative_rings_warning(record["wings"]["negative_rings_flux"])
+            )
     else:
         record["wings"] = {"mode": "file"}
 
@@ -2486,6 +2521,7 @@ __all__ = [
     "MISSING_LIGHT_LIMIT",
     "NATIVE_PADDING",
     "NEGATIVE_FLOOR",
+    "NEGATIVE_RINGS_LIMIT",
     "NORMALISATIONS",
     "NYQUIST_BOUND_FACTOR",
     "NYQUIST_CALIBRATED_MINIMUM",

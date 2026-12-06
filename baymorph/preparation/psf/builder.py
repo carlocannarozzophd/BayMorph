@@ -29,7 +29,10 @@ that :func:`~baymorph.preparation.psf.stars.select_psf_stars` selected, with
    in each of at most six passes; at a pixel of the windows beyond the core,
    the star whose residual from the fitted kernel lies farthest beyond
    ``clip_sigma`` standard deviations, by the same exact variance, is
-   flagged, one star per pixel and pass as well; the flux of a star with
+   flagged, one star per pixel and pass as well; a pixel is tested only
+   where at least eight stars are left, two more than the coefficients of
+   the phase quadratic, and a residual whose standardised value is not
+   defined is not tested, both recorded; the flux of a star with
    clipped or flagged pixels is restored from the share of the kernel that
    its other pixels hold; the floor is solved again on the pixels left after
    each pass; a star with more than ``max_clipped_share`` of its core clipped
@@ -101,12 +104,16 @@ from baymorph.pipeline.empirical_psf_builder import (
     other_sources,
     ring_profile,
     star_window,
-    subpixel_kernels,
     window_holds,
 )
 from baymorph.preparation.identity import array_sha256, stage_identity
 from baymorph.preparation.psf import stars as selection_rules
-from baymorph.preparation.psf.from_file import ENCIRCLED_RADII, wings_rule
+from baymorph.preparation.psf.from_file import (
+    ENCIRCLED_RADII,
+    NEGATIVE_RINGS_LIMIT,
+    _negative_rings_warning,
+    wings_rule,
+)
 from baymorph.preparation.psf.product import (
     DEFAULT_SUPPORT,
     PSF_STAGE,
@@ -133,6 +140,16 @@ REGRESSION_TERMS = 6
 """Number of coefficients of the quadratic in the phase,
 ``(1, p_x, p_y, p_x**2, p_x p_y, p_y**2)``: the fewest stars that the
 regression needs."""
+
+TESTABLE_STARS = REGRESSION_TERMS + 2
+"""Fewest stars left at a pixel of the footprint at which their standardised
+residuals are tested for an outlier. With six stars the phase quadratic
+passes through every star, so their residuals are rounding; with seven, one
+degree of freedom, the residuals are one vector times a number, so every
+standardised residual has the same size and the outlier cannot be told from
+the other stars. A pixel with fewer stars left, and a residual whose
+standardised value is not defined, is not tested, and the record of the
+clipping lists it."""
 
 FLOOR_TOLERANCE = 1.0e-4
 """Change of the floor between two steps of the fixed point of the floor and
@@ -178,10 +195,6 @@ MODE_REACH = 30.0
 MODE_MINIMUM_PIXELS = 2 * MODES[-1] + 1
 """Fewest free pixels of a ring of one star in which its modes are
 measured: enough to separate the cosine and the sine of the highest mode."""
-
-NEGATIVE_RINGS_LIMIT = 1.0e-3
-"""Share of the flux that setting the negative rings of the profile of the
-stars to zero may add without a warning."""
 
 CLIPPED_WARNING = 5.0e-3
 """Share of the sum of a phase that setting the negative values of its kernel
@@ -231,7 +244,9 @@ class StarsBuildSettings:
 
     The defaults are interim values, to be calibrated on synthetic fields.
     ``gain`` has no default: declare it, or declare ``gain=None`` with
-    ``source_variance_absent=True``.
+    ``source_variance_absent=True``. ``noise_correlation`` has no default
+    either: declare the correlation of the noise of the image, or ``None``
+    for white noise.
 
     Parameters
     ----------
@@ -271,11 +286,16 @@ class StarsBuildSettings:
         the interval.
     seed : int or None, default=None
         Seed of the bootstrap; required when ``floor_bootstrap`` is positive.
-    noise_correlation : array-like or None, default=None
+    noise_correlation : array-like or None
         The stationary correlation of the noise of the image on a square grid
         of lags of odd side, 1 at its centre and symmetric under the
-        inversion of the lags, with a sum of at least 1. None declares white
-        noise. Its sum multiplies the variances of sums of pixels: the errors
+        inversion of the lags, with a sum of at least 1; ``None`` declares
+        white noise, which the record keeps. No default, as for the gain: the
+        noise of a resampled image, drizzled or interpolated, is correlated,
+        and taken as white it would make the errors that the stage derives
+        from the noise too small, those of the profile of the stars, of the
+        interval of the floor, of the centring and of the comparison with the
+        stars. Its sum multiplies the variances of sums of pixels: the errors
         of the profile of the stars are multiplied by its square root.
     accept_outside_domain : bool, default=False
         Accept a PSF whose width lies outside the domain where the rendering
@@ -307,9 +327,7 @@ class StarsBuildSettings:
     max_clipped_share: float = 0.01
     floor_bootstrap: int = 200
     seed: int | None = None
-    noise_correlation: tuple[tuple[float, ...], ...] | None = field(
-        default=None, repr=False
-    )
+    noise_correlation: tuple[tuple[float, ...], ...] | None = field(repr=False)
     accept_outside_domain: bool = False
     sky_inner_radius: float = 80.0
     sky_outer_radius: float = 160.0
@@ -569,6 +587,7 @@ def rule() -> dict[str, Any]:
         "floor_limit": FLOOR_LIMIT,
         "floor_interval": list(FLOOR_INTERVAL),
         "clip_passes": CLIP_PASSES,
+        "testable_stars": TESTABLE_STARS,
         "modes": list(MODES),
         "mode_reach": MODE_REACH,
         "mode_minimum_pixels": MODE_MINIMUM_PIXELS,
@@ -612,12 +631,15 @@ def rule() -> dict[str, Any]:
         "clip": (
             "z_ik = r_ik / sqrt(Var(r_ik)), r = (I - H) p and Var(r_ik) = sum_j "
             "((I - H)_ij)^2 V_jk(eps), with the hat matrix H of pixel k, at every "
-            "pixel of the footprint; in each pass, at each pixel k of the core, "
-            "only the star not yet clipped of the largest |z| beyond clip_sigma "
-            "leaves the fit at pixel k, where the coefficients are computed again "
-            "with w_i = 0, and stays out; at each pixel k of the windows beyond "
-            "the core, only the star not yet out of the largest |z| beyond "
-            "clip_sigma, by the same z, is flagged in a pass and stays out too; "
+            "pixel of the footprint; a pixel is tested only where at least "
+            "testable_stars stars are left, and a star there only where its z is "
+            "defined, the others listed as untested; in each pass, at each "
+            "tested pixel k of the core, only the star not yet clipped of the "
+            "largest |z| beyond clip_sigma leaves the fit at pixel k, where the "
+            "coefficients are computed again with w_i = 0, and stays out; at each "
+            "tested pixel k of the windows beyond the core, only the star not yet "
+            "out of the largest |z| beyond clip_sigma, by the same z, is flagged "
+            "in a pass and stays out too; "
             "then the flux of every star with clipped or flagged pixels is F_i = "
             "sum_(k kept) y_ik / (1 - sum_(k out) K_ik), K_i the fitted kernel at "
             "star i of unit sum on the window, fitted without those pixels, so "
@@ -1376,7 +1398,11 @@ class _Light:
 
 @dataclass
 class _Clipped:
-    """The state of the regression after the clipping."""
+    """The state of the regression after the clipping.
+
+    ``undefined`` marks the standardised residuals of the stars that were not
+    defined when their pixel was tested, ``(N, P)``.
+    """
 
     step: _Step
     clip: NDArray[np.bool_]
@@ -1385,6 +1411,7 @@ class _Clipped:
     sky: FloatArray
     poisson: FloatArray
     fluxes: FloatArray | None
+    undefined: NDArray[np.bool_]
 
 
 def _clip_passes(
@@ -1400,11 +1427,13 @@ def _clip_passes(
 ) -> _Clipped:
     """Clip the outlying pixels, solving the floor again after each pass.
 
-    In each pass, at each pixel of the core, only the star not yet clipped
+    In each pass, at each pixel of the core where at least
+    :data:`TESTABLE_STARS` stars are left, only the star not yet clipped
     whose standardised residual lies farthest beyond ``clip_sigma`` leaves
-    the fit there. With the windows in the units of the image, ``light``,
-    the pixels of the windows beyond the core whose standardised residual
-    lies beyond ``clip_sigma`` are flagged in the same way
+    the fit there; a residual that is not defined is not tested, and is
+    marked. With the windows in the units of the image, ``light``, the
+    pixels of the windows beyond the core whose standardised residual lies
+    beyond ``clip_sigma`` are flagged in the same way
     (:func:`_window_outliers`), and the flux of every star with clipped or
     flagged pixels is restored before the floor is solved again
     (:func:`_restored_fluxes`); without them, as in the bootstrap, the
@@ -1415,14 +1444,18 @@ def _clip_passes(
     kept.
     """
     clip = np.zeros(values.shape, dtype=bool)
+    undefined = np.zeros(values.shape, dtype=bool)
     fluxes = None if light is None else light.fluxes.copy()
 
     for number in range(1, CLIP_PASSES + 1):
-        new = _outliers(step, clip, core, settings)
-        flagged, deviation = _window_outliers(step, values, light, clip, core, settings)
+        new, unset = _outliers(step, clip, core, settings)
+        flagged, deviation, unflagged = _window_outliers(
+            step, values, light, clip, core, settings
+        )
+        undefined |= unset | unflagged
 
         if not (new.any() or flagged.any()):
-            return _Clipped(step, clip, True, values, sky, poisson, fluxes)
+            return _Clipped(step, clip, True, values, sky, poisson, fluxes, undefined)
 
         clip |= new | flagged
         current: dict[str, Any] = {"pass": number}
@@ -1463,10 +1496,21 @@ def _clip_passes(
         )
         current["floor"] = step.floor
 
-    left = _outliers(step, clip, core, settings).any()
-    left = left or _window_outliers(step, values, light, clip, core, settings)[0].any()
+    new, unset = _outliers(step, clip, core, settings)
+    flagged, _, unflagged = _window_outliers(step, values, light, clip, core, settings)
+    undefined |= unset | unflagged
+    left = bool(new.any() or flagged.any())
 
-    return _Clipped(step, clip, not left, values, sky, poisson, fluxes)
+    return _Clipped(step, clip, not left, values, sky, poisson, fluxes, undefined)
+
+
+def _testable(clip: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Return the pixels where at least :data:`TESTABLE_STARS` stars are left.
+
+    ``clip`` marks the pixels that left the fit of each star, ``(N, P)``; the
+    result is ``(P,)``.
+    """
+    return np.count_nonzero(~clip, axis=0) >= TESTABLE_STARS
 
 
 def _outliers(
@@ -1474,20 +1518,24 @@ def _outliers(
     clip: NDArray[np.bool_],
     core: NDArray[np.bool_],
     settings: StarsBuildSettings,
-) -> NDArray[np.bool_]:
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
     """Return, at each pixel of the core, the star to clip in this pass.
 
-    The star not yet clipped there whose standardised residual has the
-    largest size, when it exceeds ``clip_sigma``; no star elsewhere.
+    At each pixel of the core where at least :data:`TESTABLE_STARS` stars are
+    left, the star not yet clipped there whose standardised residual has the
+    largest size, when it exceeds ``clip_sigma``; no star elsewhere. A
+    residual whose standardised value is not defined is not tested, never
+    read as a residual of zero: the second array marks it.
     """
-    size = np.abs(np.nan_to_num(step.z))
-    size = np.where(clip | ~core[None, :], 0.0, size)
+    tested = core[None, :] & _testable(clip)[None, :] & ~clip
+    defined = np.isfinite(step.z)
+    size = np.where(tested & defined, np.abs(np.where(defined, step.z, 0.0)), 0.0)
     worst = np.argmax(size, axis=0)
     pixels = np.flatnonzero(size[worst, np.arange(size.shape[1])] > settings.clip_sigma)
     new = np.zeros(size.shape, dtype=bool)
     new[worst[pixels], pixels] = True
 
-    return new
+    return new, tested & ~defined
 
 
 def _window_outliers(
@@ -1497,43 +1545,51 @@ def _window_outliers(
     clip: NDArray[np.bool_],
     core: NDArray[np.bool_],
     settings: StarsBuildSettings,
-) -> tuple[NDArray[np.bool_], FloatArray]:
+) -> tuple[NDArray[np.bool_], FloatArray, NDArray[np.bool_]]:
     """Return the pixels of the windows beyond the core to flag, and their z.
 
-    A pixel ``k`` of star ``i`` beyond the core, not yet out, is tested by the
-    standardised residual of the core, ``z_ik = r_ik / sqrt(Var(r_ik))``:
-    ``r = p - H p`` the residual of the normalised window ``values`` from the
-    fitted kernel, ``step.fitted``, and ``Var(r_ik) = sum_j ((I - H)_ij)**2
-    V_jk`` its exact variance, with the hat matrix of the pixel. The weights
-    and the floor are measured on the core, but these pixels enter the flux
-    of the star. An outlier of one star enters the fitted kernel of every
-    other star at its pixel through the regression; the exact variance,
-    ``(1 - h_i)**2 V_ik + sum_(j != i) H_ij**2 V_jk``, holds that noise of
-    the kernel and the share of the star's own variance that its residual
-    keeps, so that the outlier stands out on its own star. As in the core,
-    only the star of the largest ``|z|`` beyond ``clip_sigma`` is flagged at
-    each pixel in a pass. ``z`` is zero where nothing is tested. Without the
-    windows in the units of the image, as in the bootstrap, nothing is
-    flagged.
+    A pixel ``k`` of star ``i`` beyond the core, not yet out, where at least
+    :data:`TESTABLE_STARS` stars are left, is tested by the standardised
+    residual of the core, ``z_ik = r_ik / sqrt(Var(r_ik))``: ``r = p - H p``
+    the residual of the normalised window ``values`` from the fitted kernel,
+    ``step.fitted``, and ``Var(r_ik) = sum_j ((I - H)_ij)**2 V_jk`` its exact
+    variance, with the hat matrix of the pixel. The weights and the floor
+    are measured on the core, but these pixels enter the flux of the star. An
+    outlier of one star enters the fitted kernel of every other star at its
+    pixel through the regression; the exact variance, ``(1 - h_i)**2 V_ik +
+    sum_(j != i) H_ij**2 V_jk``, holds that noise of the kernel and the share
+    of the star's own variance that its residual keeps, so that the outlier
+    stands out on its own star. As in the core, only the star of the largest
+    ``|z|`` beyond ``clip_sigma`` is flagged at each pixel in a pass. ``z``
+    is zero where nothing is tested; a ``z`` that is not defined is not
+    tested, and the third array marks it. Without the windows in the units
+    of the image, as in the bootstrap, nothing is flagged.
     """
     if light is None:
-        return np.zeros(clip.shape, dtype=bool), np.zeros(clip.shape)
+        nothing = np.zeros(clip.shape, dtype=bool)
+
+        return nothing, np.zeros(clip.shape), nothing
 
     beyond = ~core
-    tested = beyond[None, :] & ~clip
+    tested = beyond[None, :] & _testable(clip)[None, :] & ~clip
     spread = step.regression.residual_variance(step.variances, beyond)
-    deviation = np.where(
-        tested,
-        (values - step.fitted) / np.sqrt(np.where(tested, spread, 1.0)),
-        0.0,
-    )
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        deviation = np.where(
+            tested,
+            (values - step.fitted) / np.sqrt(np.where(tested, spread, 1.0)),
+            0.0,
+        )
+
+    undefined = tested & ~np.isfinite(deviation)
+    deviation = np.where(undefined, 0.0, deviation)
     size = np.abs(deviation)
     worst = np.argmax(size, axis=0)
     pixels = np.flatnonzero(size[worst, np.arange(size.shape[1])] > settings.clip_sigma)
     flagged = np.zeros(clip.shape, dtype=bool)
     flagged[worst[pixels], pixels] = True
 
-    return flagged, deviation
+    return flagged, deviation, undefined
 
 
 def _restored_fluxes(
@@ -1570,9 +1626,45 @@ _PIXEL_WORDS = (
     "a pixel of the footprint is (dx, dy), its offset in pixels from the central "
     "pixel of the footprint, dx along the columns: [dx, dy, z] in the clipped "
     "pixels of a star, [star, dx, dy, z] in the passes of the clipping, star the "
-    "position of the star among the stars of its run, z its standardised residual"
+    "position of the star among the stars of its run, z its standardised "
+    "residual; [dx, dy, stars left] and [star, dx, dy] in the pixels and the "
+    "residuals that the clipping did not test"
 )
 """How the record of the way from the stars lists a pixel, in words."""
+
+
+def _untested(clip: NDArray[np.bool_], undefined: NDArray[np.bool_]) -> dict[str, Any]:
+    """Return the record of the pixels and the residuals not tested.
+
+    ``clip`` marks the pixels out of the fit of each star at the end of the
+    clipping and ``undefined`` the standardised residuals that were not
+    defined when tested, both ``(N, P)``, the windows being footprints
+    flattened row by row. Since a pixel only loses stars, one with fewer than
+    :data:`TESTABLE_STARS` stars left at the end was not tested since it
+    fell below them.
+    """
+    side = math.isqrt(clip.shape[1])
+    half = side // 2
+    left = np.count_nonzero(~clip, axis=0)
+    stars, pixels = np.nonzero(undefined)
+
+    return {
+        "pixels": [
+            [int(pixel % side - half), int(pixel // side - half), int(left[pixel])]
+            for pixel in np.flatnonzero(left < TESTABLE_STARS)
+        ],
+        "residuals": [
+            [int(star), int(pixel % side - half), int(pixel // side - half)]
+            for star, pixel in zip(stars, pixels, strict=True)
+        ],
+        "testable_stars": TESTABLE_STARS,
+        "rule": (
+            "pixels: the pixels of the footprint where fewer than testable_stars "
+            "stars are left after the clipping, at which no outlier is tested any "
+            "more, with the stars left; residuals: the standardised residuals of "
+            "a star at a tested pixel that were not defined, never read as zero"
+        ),
+    }
 
 
 def _listed_pixels(
@@ -1829,6 +1921,7 @@ def _runs(
             fluxes_before=[float(value) for value in original],
             fluxes_after=[float(value) for value in restored],
             flagged=[int(value) for value in (clip & ~core[None, :]).sum(axis=1)],
+            untested=_untested(clip, clipped.undefined),
         )
         shares = clip[:, core].sum(axis=1) / core.sum()
         dropped = np.flatnonzero(shares > settings.max_clipped_share)
@@ -2182,23 +2275,16 @@ def _profile_diagnostics(
     blend = np.clip((distance - WING_START) / WING_BLEND, 0.0, 1.0)
     end = float(radii.ring_edges[-1])
     inside = distance < end
-    raw = np.where(inside, np.interp(distance, profile.radius, profile.value), 0.0)
-    clipped = np.where(
-        inside,
-        np.interp(distance, profile.radius, np.clip(profile.value, 0.0, None)),
-        0.0,
-    )
-    core_side = coefficients.shape[-1]
-    core_half = core_side // 2
-    quadratic = coefficients[0]
-    core = np.zeros((side, side))
-    start = half - core_half
-    core[start : start + core_side, start : start + core_side] = (
-        quadratic / quadratic.sum()
-    )
-    kernel = np.clip((1.0 - blend) * core + blend * clipped, 0.0, None)
-    total = float(kernel.sum())
-    added = float((blend * (clipped - raw)).sum()) / total
+    negative = _negative_rings(coefficients, profile.radius, profile.value, half, end)
+
+    if negative is None:
+        raise ValueError(
+            "The zero phase of the kernels has no positive sum, so the flux that "
+            "the negative rings of the profile of the stars hold cannot be "
+            "measured."
+        )
+
+    added, total = negative
     zero = cube[_CENTRE, _CENTRE]
     rings = len(profile.radius)
     weights = np.empty((rings, side, side))
@@ -2225,12 +2311,7 @@ def _profile_diagnostics(
     warnings = []
 
     if added > NEGATIVE_RINGS_LIMIT:
-        warnings.append(
-            "Setting the negative rings of the profile of the stars to zero adds "
-            f"{added:.2e} of the flux of the kernel, above {NEGATIVE_RINGS_LIMIT:g}: "
-            "the sky of the stars may be underestimated, or their wings are lost in "
-            "the noise."
-        )
+        warnings.append(_negative_rings_warning(added))
 
     return (
         {
@@ -2253,19 +2334,33 @@ def _unclipped_kernels(
 ) -> FloatArray:
     """Return the kernels of the 121 phases before their negative values are zeroed.
 
-    The blend of ``subpixel_kernels`` of the empirical PSF builder, which makes
-    the cube from the same coefficient images ``(6, S, S)`` and the same
-    profile: at each phase the phase quadratic of the core, normalised on the
+    The one blend of the way from the stars, from which the cube of a build
+    and of each of its variants is made (:func:`_clipped_cube`) and their
+    clip recorded (:func:`_clip_record`): from the coefficient images ``(6,
+    S, S)``, at each phase the phase quadratic of the core, normalised on the
     footprint, blended into the profile of the stars, zero where negative and
     beyond the last ring edge, with the weight ``clip((d - WING_START) /
-    WING_BLEND, 0, 1)`` at the distance ``d`` from the displaced centre.
-    ``subpixel_kernels`` then sets the negative values of each phase to zero
-    and normalises it. Called once ``subpixel_kernels`` has made the cube, so
-    that the quadratic has a positive sum at every phase.
+    WING_BLEND, 0, 1)`` at the distance ``d`` from the displaced centre. The
+    blend of ``subpixel_kernels`` of the empirical PSF builder, which the
+    earlier pipeline keeps: the same inputs, constants and order of the
+    operations, so that the cube is the same to the last bit.
+
+    Raises
+    ------
+    ValueError
+        If the footprint is larger than the support, or the quadratic of a
+        phase has no positive finite sum, as ``subpixel_kernels`` refuses
+        them.
     """
     core_side = images.shape[-1]
     core_half = core_side // 2
     half = int(radii.support_half_size)
+
+    if core_half > half:
+        raise ValueError(
+            "The common footprint of the stars exceeds the kernel support."
+        )
+
     side = 2 * half + 1
     start = half - core_half
     yy, xx = np.indices((side, side), dtype=float)
@@ -2287,9 +2382,17 @@ def _unclipped_kernels(
                 + dx * dy * images[4]
                 + dy**2 * images[5]
             )
+            total = quadratic.sum()
+
+            if not np.isfinite(total) or total <= 0.0:
+                raise ValueError(
+                    "The phase regression has no positive flux at phase "
+                    f"({dx:+.3f}, {dy:+.3f})."
+                )
+
             core = np.zeros((side, side))
             core[start : start + core_side, start : start + core_side] = (
-                quadratic / quadratic.sum()
+                quadratic / total
             )
             distance = np.hypot(xx - half + dx, yy - half + dy)
             profile = np.where(
@@ -2299,6 +2402,80 @@ def _unclipped_kernels(
             kernels[j, i] = (1.0 - blend) * core + blend * profile
 
     return kernels
+
+
+def _clipped_cube(kernels: FloatArray) -> FloatArray:
+    """Return the cube: each phase with its negative values set to zero, of unit sum.
+
+    Phase by phase, as ``subpixel_kernels`` of the empirical PSF builder does,
+    so that the cube made from :func:`_unclipped_kernels` is that of
+    ``subpixel_kernels`` to the last bit. ``kernels`` are the phases before
+    the clip, which :func:`_clip_record` has checked: every phase finite, with
+    a positive peak and sum.
+    """
+    cube = np.empty(kernels.shape)
+
+    for j in range(kernels.shape[0]):
+        for i in range(kernels.shape[1]):
+            kept = np.clip(kernels[j, i], 0.0, None)
+            cube[j, i] = kept / kept.sum()
+
+    return cube
+
+
+def _negative_rings(
+    images: FloatArray, radius: ArrayLike, value: ArrayLike, half: int, end: float
+) -> tuple[float, float] | None:
+    """Return the flux that setting the negative rings of a profile to zero adds.
+
+    At the zero phase of the blend of :func:`_unclipped_kernels`, on the
+    support of half-side ``half``: the core ``images[0]`` normalised on the
+    footprint, blended into the profile ``W`` interpolated linearly at the
+    distance ``d`` from the centre, with the weight ``b = clip((d -
+    WING_START) / WING_BLEND, 0, 1)``, zero beyond the last ring edge
+    ``end``. The flux that setting the negative rings of ``W`` to zero adds
+    is ``sum b (W_+ - W)``, ``W_+`` the profile set to zero where negative,
+    and its share the flux over the sum of the zero phase made with ``W_+``,
+    its negative values set to zero, before the normalisation. This is the
+    ``negative_rings_flux`` of a build, of its variants and of the kernels
+    without each star of the comparison with the stars, one definition.
+
+    Returns
+    -------
+    tuple of float or None
+        The share and that sum; None when the core or the zero phase has no
+        positive finite sum.
+    """
+    side = 2 * half + 1
+    offsets = np.arange(side, dtype=float) - half
+    distance = np.hypot(offsets[None, :], offsets[:, None])
+    blend = np.clip((distance - WING_START) / WING_BLEND, 0.0, 1.0)
+    inside = distance < end
+    radius = np.asarray(radius, dtype=np.float64)
+    value = np.asarray(value, dtype=np.float64)
+    raw = np.where(inside, np.interp(distance, radius, value), 0.0)
+    clipped = np.where(
+        inside, np.interp(distance, radius, np.clip(value, 0.0, None)), 0.0
+    )
+    quadratic = images[0]
+    norm = float(quadratic.sum())
+
+    if not (math.isfinite(norm) and norm > 0.0):
+        return None
+
+    core_side = images.shape[-1]
+    start = half - core_side // 2
+    core = np.zeros((side, side))
+    core[start : start + core_side, start : start + core_side] = (
+        quadratic / quadratic.sum()
+    )
+    kernel = np.clip((1.0 - blend) * core + blend * clipped, 0.0, None)
+    total = float(kernel.sum())
+
+    if not (math.isfinite(total) and total > 0.0):
+        return None
+
+    return float((blend * (clipped - raw)).sum()) / total, total
 
 
 def _clip_record(kernels: FloatArray, what: str) -> tuple[dict[str, Any], list[str]]:
@@ -2315,8 +2492,20 @@ def _clip_record(kernels: FloatArray, what: str) -> tuple[dict[str, Any], list[s
     Raises
     ------
     ValueError
-        If a phase has no positive peak or sum: it is not a kernel.
+        If a phase holds a value that is not finite, or has no positive peak
+        or sum: it is not a kernel.
     """
+    finite = np.isfinite(kernels).all(axis=(-2, -1))
+
+    if not finite.all():
+        j, i = (int(index) for index in np.argwhere(~finite)[0])
+        raise ValueError(
+            f"A phase of {what} holds values that are not finite before its "
+            f"negative values are set to zero: {int(np.count_nonzero(~finite))} "
+            f"of the {finite.size} phases, the first at the phase "
+            f"({(i - _CENTRE) / _FACTOR:+.3f}, {(j - _CENTRE) / _FACTOR:+.3f})."
+        )
+
     peaks = kernels.max(axis=(-2, -1))
     sums = kernels.sum(axis=(-2, -1))
 
@@ -2374,7 +2563,8 @@ def build_psf_from_stars(
     deviation and the largest value of its standardised residuals over the
     core, and its fate; every run of the regression with the floor before
     and after the clipping, the passes of the clipping with the fluxes they
-    restored, and the stars dropped; the floor with its bootstrap interval;
+    restored, the pixels and the residuals that the clipping did not test,
+    and the stars dropped; the floor with its bootstrap interval;
     the effective
     number of stars, the spread of the phases, the inflation of the variance
     and the standard deviation of the kernel at the 121 phases; the
@@ -2446,6 +2636,7 @@ def build_psf_from_stars(
             "gain_source": settings.gain_source,
             "source_variance_absent": settings.source_variance_absent,
             "correlation": settings.as_record()["noise_correlation"],
+            "white_noise_declared": settings.noise_correlation is None,
             "correlation_factor": factor,
         },
     }
@@ -2642,10 +2833,8 @@ def build_psf_from_stars(
     wings = {"radius": profile.radius, "value": profile.value}
 
     try:
-        cube = subpixel_kernels(images, wings, radii)
-        negatives, clip_warnings = _clip_record(
-            _unclipped_kernels(images, wings, radii), "the kernels"
-        )
+        unclipped = _unclipped_kernels(images, wings, radii)
+        negatives, clip_warnings = _clip_record(unclipped, "the kernels")
     except ValueError as error:
         raise PSFStageError(
             f"The kernels of the phases cannot be made: {error} The stars do not "
@@ -2654,6 +2843,7 @@ def build_psf_from_stars(
             record=record,
         ) from error
 
+    cube = _clipped_cube(unclipped)
     record["negatives"] = negatives
     warnings.extend(clip_warnings)
     kernel_variance = _kernel_variance(
@@ -2913,6 +3103,7 @@ __all__ = [
     "NEGATIVE_RINGS_LIMIT",
     "PRACTICAL_MINIMUM",
     "REGRESSION_TERMS",
+    "TESTABLE_STARS",
     "StarsBuild",
     "StarsBuildSettings",
     "StarsFit",

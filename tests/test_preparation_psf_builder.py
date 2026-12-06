@@ -7,7 +7,8 @@ Gaussian noise of the sky and of the light through a gain. They check:
 
 - without noise, the cube equals the exact cube within the error of the
   quadratic model in the phase, its kernels hold no negative value to set to
-  zero, and the empirical PSF builder gives the same cube for the same stars;
+  zero, and the empirical PSF builder gives the same cube for the same stars,
+  a parity test;
 - the geometries of the phases that leave the phase quadratic undetermined
   are refused by the inflation of the variance or the spread of the phases;
   the inflation of an ideal uniform design has its known values, and the
@@ -20,21 +21,24 @@ Gaussian noise of the sky and of the light through a gain. They check:
   kernel, and it barely moves the bounded score of the floor; after the
   clipping the floor and the flux of a star with a ray, in its core or beyond
   it, are those of the field without the rays; a ray beyond the core of the
-  brightest star is flagged on that star and on no other;
+  brightest star is flagged on that star and on no other; a pixel with fewer
+  than eight stars left, or a residual that is not defined, is not tested,
+  and the record lists it;
 - the floor follows the scatter of the sizes; a dominant star is held to its
   floor; too few effective stars, a footprint smaller than the blend radius
   and a width outside the rendering domain stop the build, each with its
   record;
 - the identity, the bootstrap interval of the floor with the correlation of
   the noise it draws, the profile of the stars with its azimuthal modes and
-  the correlation of the noise, the settings, the arguments, and a build at
-  the default support.
+  the correlation of the noise, the settings, whose noise correlation must be
+  declared, the arguments, and a build at the default support.
 """
 
 from __future__ import annotations
 
 import json
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -46,6 +50,7 @@ import baymorph.preparation.psf.from_file as from_file
 from baymorph.pipeline.empirical_psf_builder import (
     BuilderSettings,
     build_empirical_psf,
+    subpixel_kernels,
 )
 from baymorph.preparation.psf import (
     DEFAULT_SUPPORT,
@@ -95,6 +100,7 @@ OPEN = StarsBuildSettings(
     support=SUPPORT,
     gain=GAIN,
     gain_source="the tests",
+    noise_correlation=None,
     floor_bootstrap=0,
     max_leverage=1.0,
     max_vif=1.0e12,
@@ -109,6 +115,7 @@ DEFAULT = StarsBuildSettings(
     support=SUPPORT,
     gain=GAIN,
     gain_source="the tests",
+    noise_correlation=None,
     floor_bootstrap=0,
     sky_inner_radius=30.0,
     sky_outer_radius=45.0,
@@ -412,6 +419,7 @@ def test_noise_free_stars_give_the_exact_cube_within_the_phase_model_error(
         support=SUPPORT,
         gain=1.0e-5,
         gain_source="declared above the error of the phase model",
+        noise_correlation=None,
         floor_bootstrap=0,
         **RING,
     )
@@ -452,6 +460,7 @@ def test_noise_free_stars_leave_no_negative_value_to_clip(grid_light) -> None:
         support=SUPPORT,
         gain=1.0e-5,
         gain_source="declared above the error of the phase model",
+        noise_correlation=None,
         floor_bootstrap=0,
         **RING,
     )
@@ -471,14 +480,19 @@ def test_noise_free_stars_leave_no_negative_value_to_clip(grid_light) -> None:
 
 
 def test_the_old_builder_gives_the_same_cube(grid_light) -> None:
-    """The same stars through the empirical PSF builder.
+    """The same stars through the empirical PSF builder: a parity test.
 
     The 25 stars without noise, with noise of 300 in their sky rings against
     fluxes of 2e5 and the variance of their light declared absent: the weights
     of the two builders are proportional, the floor is zero and nothing is
-    clipped, so the regression, the profile and the kernels must agree.
-    Independent answer: the cube of ``build_empirical_psf``. Tolerance: 1e-12,
-    the precision of the arithmetic.
+    clipped, so the regression, the profile and the kernels must agree with
+    the cube of ``build_empirical_psf`` within 1e-12, the precision of the
+    arithmetic. The way from the stars shares ``far_sky``, ``star_window`` and
+    the ring profiles of the stars with that builder, and makes its kernels
+    with the blend of its ``subpixel_kernels``: the test checks that the two
+    agree, not an answer independent of the code under test, and is not a
+    truth test. On the coefficient images and the profile of the build,
+    ``subpixel_kernels`` gives the cube of the build to the last bit.
     """
     image, labels, excluded = _grid_field(
         grid_light, flux=2.0e5, ring_noise=300.0, seed=5
@@ -488,31 +502,39 @@ def test_the_old_builder_gives_the_same_cube(grid_light) -> None:
         support=SUPPORT,
         gain=None,
         source_variance_absent=True,
+        noise_correlation=None,
         floor_bootstrap=0,
         **RING,
+    )
+    radii = BuilderSettings(
+        sky_inner_radius=RING["sky_inner_radius"],
+        sky_outer_radius=RING["sky_outer_radius"],
+        mask_growth_pixels=5,
+        support_half_size=SUPPORT // 2,
     )
 
     build = build_psf_from_stars(
         image, selection, labels=labels, excluded=excluded, settings=settings
     )
     old = build_empirical_psf(
-        image,
-        [dict(star) for star in selection.stars],
-        labels,
-        BuilderSettings(
-            sky_inner_radius=RING["sky_inner_radius"],
-            sky_outer_radius=RING["sky_outer_radius"],
-            mask_growth_pixels=5,
-            support_half_size=SUPPORT // 2,
-        ),
+        image, [dict(star) for star in selection.stars], labels, radii
     )
 
     record = build.psf.record
+    fit = build.fit
+    count, side = fit.windows.shape[0], fit.windows.shape[-1]
+    images = np.einsum(
+        "mik,ik->mk",
+        fit.coefficients.reshape(6, count, side * side),
+        fit.windows.reshape(count, side * side),
+    ).reshape(6, side, side)
+    profile = {"radius": fit.profile.radius, "value": fit.profile.value}
 
     assert record["floor"]["truncated_at_zero"] is True
     assert all(star["clipped"] == [] for star in record["stars"])
     assert record["limitations"][0]["declaration"] == "source_variance_absent"
     assert np.abs(build.psf.cube - old.subpixel_kernels).max() <= 1.0e-12
+    assert np.array_equal(build.psf.cube, subpixel_kernels(images, profile, radii))
 
 
 # --- The coverage of the phases -------------------------------------------------------
@@ -837,6 +859,92 @@ def test_a_ray_beyond_the_core_is_flagged_on_its_own_star_alone(
         position = list(fit.active).index(star)
 
         assert list(np.flatnonzero(fit.clip[:, pixel])) == [position]
+
+
+def test_a_pixel_with_fewer_than_eight_stars_left_is_not_tested(
+    psf_reference,
+) -> None:
+    """Seven and eight stars with a cosmic ray, the bounds of the geometry open.
+
+    Stars of peak 500 times the noise of the sky at uniform random phases
+    (seed 42), a ray of 100 times that noise in the core of the first star,
+    2 px from its centre, or beyond its core, at (10, 3) px; ten fields each.
+    Independent answer: seven stars and the six coefficients of the phase
+    quadratic leave one degree of freedom at a pixel, so the residuals there
+    are one vector times a number and every standardised residual has the
+    same size: the ray cannot be told from the other stars. Tolerance: the
+    sizes of the seven standardised residuals at the pixel of the ray agree
+    within 1e-9 relative, rounding, 4.7e-12 here; none on the outcomes: with
+    seven stars nothing is clipped and the record lists every pixel of the
+    footprint as untested, with its seven stars; with eight stars no field
+    stops, no pixel loses more than one star, and every pixel left with seven
+    stars is listed as untested. Here one star left the pixel of the ray in
+    5 of the 10 fields with the ray in the core and in all 10 beyond it, the
+    star of the ray in 4 and 7 of them: two degrees of freedom tell the ray
+    from the other stars, though not always.
+    """
+    side = 2 * HALF + 1
+    rays = {"core": (HALF, HALF + 2), "beyond": (HALF + 3, HALF + 10)}
+
+    for count, where in ((7, "core"), (8, "core"), (8, "beyond")):
+        rng = np.random.default_rng(42)
+        row, column = rays[where]
+        pixel = row * side + column
+
+        for _ in range(10):
+            phases = rng.uniform(-0.5, 0.5, (count, 2))
+            windows = _windows(psf_reference, [500.0] * count, phases, rng)
+            windows[0, row, column] += 100.0
+
+            fit, record = _core_fit(windows, phases, OPEN)
+
+            untested = record["runs"][-1]["clip"]["untested"]
+            left = np.count_nonzero(~fit.clip, axis=0)
+            sparse = [
+                [int(k % side - HALF), int(k // side - HALF), int(left[k])]
+                for k in np.flatnonzero(left < 8)
+            ]
+
+            assert untested["pixels"] == sparse
+            assert untested["residuals"] == []
+            assert left.min() >= 7
+
+            if count == 7:
+                sizes = np.abs(fit.step.z[:, pixel])
+
+                assert not fit.clip.any()
+                assert len(sparse) == side * side
+                assert np.ptp(sizes) <= 1.0e-9 * sizes.max()
+
+
+def test_an_undefined_residual_is_not_read_as_zero() -> None:
+    # A standardised residual that is not defined, at a pixel where enough
+    # stars are left, is not tested: it is neither clipped nor read as zero,
+    # and the record lists it, with the star and the pixel.
+    side = 5
+    count = 9
+    core = np.ones(side * side, dtype=bool)
+    z = np.zeros((count, side * side))
+    z[3, 7] = np.nan
+    z[4, 7] = np.inf
+    z[5, 12] = 40.0
+    step = SimpleNamespace(z=z)
+    clip = np.zeros(z.shape, dtype=bool)
+
+    new, undefined = builder._outliers(step, clip, core, OPEN)
+
+    assert np.argwhere(new).tolist() == [[5, 12]]
+    assert np.argwhere(undefined).tolist() == [[3, 7], [4, 7]]
+
+    # Two stars out at the pixel of the outlier leave seven there: the pixel,
+    # (0, 0) from the centre of the window of side 5, is no longer tested.
+    clip[:2, 12] = True
+    record = builder._untested(clip, undefined)
+
+    assert record["pixels"] == [[0, 0, 7]]
+    assert record["residuals"] == [[3, 0, -1], [4, 0, -1]]
+    assert record["testable_stars"] == 8
+    assert not builder._outliers(step, clip, core, OPEN)[0].any()
 
 
 # --- The floor and the weights --------------------------------------------------------
@@ -1187,6 +1295,8 @@ def test_the_profile_of_the_stars_and_the_correlation_of_the_noise(
 
     assert energy["8"]["error"] > 0.0
     assert correlated.psf.record["noise"]["correlation"]["sum"] == 4.0
+    assert correlated.psf.record["noise"]["white_noise_declared"] is False
+    assert white.psf.record["noise"]["white_noise_declared"] is True
     assert white.psf.record["profile"]["negative_rings_flux"] >= 0.0
     modes = white.psf.record["profile"]["azimuthal_modes"]
 
@@ -1291,15 +1401,33 @@ def test_the_azimuthal_modes_see_an_elongated_psf(psf_reference) -> None:
 def test_the_settings_refuse_values_outside_their_range(
     changes, error, message
 ) -> None:
-    base = {"gain": GAIN, "gain_source": "the tests", "floor_bootstrap": 0}
+    base = {
+        "gain": GAIN,
+        "gain_source": "the tests",
+        "noise_correlation": None,
+        "floor_bootstrap": 0,
+    }
 
     with pytest.raises(error, match=message):
         StarsBuildSettings(**{**base, **changes})
 
 
+def test_the_noise_correlation_is_declared() -> None:
+    # The noise correlation has no default, as the gain: settings that leave it
+    # out are refused; None declares white noise, which the record of a build
+    # keeps (the test of the profile of the stars and the correlation below).
+    with pytest.raises(TypeError, match="noise_correlation"):
+        StarsBuildSettings(gain=GAIN, gain_source="the tests", floor_bootstrap=0)
+
+    assert StarsBuildSettings(**_fields(DEFAULT)).noise_correlation is None
+
+
 def test_the_settings_and_the_rules_are_records() -> None:
     settings = StarsBuildSettings(
-        gain=None, source_variance_absent=True, floor_bootstrap=0
+        gain=None,
+        source_variance_absent=True,
+        noise_correlation=None,
+        floor_bootstrap=0,
     )
     words = builder.rule()
 
@@ -1310,6 +1438,10 @@ def test_the_settings_and_the_rules_are_records() -> None:
     assert json.loads(json.dumps(words)) == words
     assert words["core_radius"] == 8.0
     assert words["clip_passes"] == builder.CLIP_PASSES == 6
+    assert words["testable_stars"] == builder.TESTABLE_STARS == 8
+    assert "testable_stars stars are left" in words["clip"]
+    assert words["negative_rings_limit"] == builder.NEGATIVE_RINGS_LIMIT == 1.0e-3
+    assert builder.NEGATIVE_RINGS_LIMIT is from_file.NEGATIVE_RINGS_LIMIT
     assert words["selection"]["coverage_box"] == 5
     assert "sum (B / Var) [min(z^2, c^2) - beta(c)] = 0" in words["floor"]
     assert "Var(r_ik) = A + theta B = sum_j ((I - H)_ij)^2 V_jk" in words["floor"]
@@ -1336,7 +1468,9 @@ def test_a_build_at_the_default_support(psf_reference) -> None:
     labels = _labels(light, 3.0)
     excluded = np.zeros(light.shape, dtype=bool)
     selection = _select(image, labels, excluded, scale=1.0, min_peak_sigma=30.0)
-    settings = StarsBuildSettings(gain=GAIN, gain_source="the tests", floor_bootstrap=0)
+    settings = StarsBuildSettings(
+        gain=GAIN, gain_source="the tests", noise_correlation=None, floor_bootstrap=0
+    )
 
     build = build_psf_from_stars(
         image, selection, labels=labels, excluded=excluded, settings=settings

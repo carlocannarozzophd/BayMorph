@@ -4,7 +4,8 @@ These tests run the stages in their order on synthetic images written to FITS
 files: the opening, the target, the cutout, the excluded pixels, the sky and
 the fitting mask. They check:
 
-- the script of the documentation, run as it is written there;
+- the scripts of the documentation, of these stages and of the PSF stage,
+  run as they are written there;
 - that each stage takes only the products of the same image and cutout;
 - the products, through the product store and twice from the same file;
 - a saturated star with a zeroed core and six plus two diffraction spikes on
@@ -40,9 +41,11 @@ from baymorph.preparation.masks import (
 )
 from baymorph.preparation.opening import open_image
 from baymorph.preparation.profile import Ellipse
+from baymorph.preparation.psf import PSFCheck, StarsBuild
 from baymorph.preparation.sky import SKY_STAGE, Sky, measure_sky
 from baymorph.preparation.store import ProductStore
 from baymorph.preparation.target import resolve_target
+from baymorph.simulation.psf import EmpiricalPSF
 
 CENTRE = (300.27, 299.87)
 """The target position of the 601-pixel scenes, near the pixel (300, 300)."""
@@ -52,10 +55,13 @@ NEIGHBOUR = (25, -20)
 inside the cutout."""
 
 DOCS = Path(__file__).resolve().parents[1] / "docs" / "reference" / "API.md"
-"""The page of the documentation that holds the script of the stages."""
+"""The page of the documentation that holds the scripts of the stages."""
 
 SECTION = "## The stages of the new preparation"
-"""The heading of the section of that page."""
+"""The heading of the section of that page on the stages."""
+
+PSF_SECTION = "## The PSF stage of the new preparation"
+"""The heading of the section of that page on the PSF stage."""
 
 
 @pytest.fixture(autouse=True)
@@ -102,13 +108,13 @@ def _stages(tmp_path: Path, image, position=CENTRE, *, name="image.fits", **cuto
 # --- The script of the documentation ------------------------------------------
 
 
-def _documented_script() -> str:
-    """Return the script of the section on the stages of the documentation."""
+def _documented_script(heading: str) -> str:
+    """Return the script of the section of the documentation under a heading."""
     text = DOCS.read_text(encoding="utf-8")
-    assert SECTION in text, f"{DOCS} has no section {SECTION!r}."
-    section = text.split(SECTION, 1)[1].split("\n## ", 1)[0]
+    assert heading in text, f"{DOCS} has no section {heading!r}."
+    section = text.split(heading, 1)[1].split("\n## ", 1)[0]
     blocks = re.findall(r"```python\n(.*?)```", section, flags=re.DOTALL)
-    assert len(blocks) == 1, "The section on the stages holds one script."
+    assert len(blocks) == 1, f"The section {heading!r} holds one script."
 
     return blocks[0]
 
@@ -121,7 +127,7 @@ def test_the_documented_script_runs(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     namespace: dict = {}
 
-    exec(compile(_documented_script(), str(DOCS), "exec"), namespace)
+    exec(compile(_documented_script(SECTION), str(DOCS), "exec"), namespace)
 
     opened, mask, sky = namespace["opened"], namespace["mask"], namespace["sky"]
     data, excluded, scale = (
@@ -143,6 +149,65 @@ def test_the_documented_script_runs(tmp_path, monkeypatch) -> None:
     # Unit noise on a sky of 0: the tolerances of the sky on pure sky.
     assert scale == sky.scale == pytest.approx(1.0, rel=0.02)
     assert abs(sky.level) < 0.02
+
+
+def test_the_documented_psf_script_runs(psf_reference) -> None:
+    # The script of the PSF stage runs as written on a field of 32 stars about
+    # a target at (300, 300): the exact effective Moffat profile of 2.8 px on
+    # a grid 100 px apart, the four places nearest the target left empty, at
+    # random sub-pixel positions, of peaks 100 to 1000 times the noise of a
+    # sky of level 100 and scale 5, with the noise of the light through a
+    # gain of 2; the names that the script expects are defined first.
+    rng = np.random.default_rng(7)
+    shape = (601, 601)
+    level, scale, gain = 100.0, 5.0, 2.0
+    effective = psf_reference.with_pixel(psf_reference.moffat(2.8))
+    light = np.zeros(shape)
+
+    for gy in range(50, 600, 100):
+        for gx in range(50, 600, 100):
+            if abs(gx - 300) < 100 and abs(gy - 300) < 100:
+                continue
+
+            x, y = gx + rng.uniform(-0.5, 0.5), gy + rng.uniform(-0.5, 0.5)
+            column, row = math.floor(x + 0.5), math.floor(y + 0.5)
+            stamp = psf_reference.samples(
+                effective,
+                step=1.0,
+                size=41,
+                shifts=[(column - x, row - y)],
+                aliases=1,
+                period=128,
+            )[0]
+            peak = rng.uniform(100.0, 1000.0) * scale
+            light[row - 20 : row + 21, column - 20 : column + 21] += (
+                peak * stamp / stamp.max()
+            )
+
+    noise = np.sqrt(scale**2 + np.clip(light, 0.0, None) / gain)
+    namespace: dict = {
+        "image": level + light + rng.normal(0.0, 1.0, shape) * noise,
+        "labels": label(light > 3.0 * scale)[0].astype(np.int32),
+        "excluded": np.zeros(shape, dtype=bool),
+        "level": level,
+        "scale": scale,
+        "saturation": 1.0e7,
+        "gain": gain,
+    }
+
+    exec(compile(_documented_script(PSF_SECTION), str(DOCS), "exec"), namespace)
+
+    build, check = namespace["build"], namespace["check"]
+    at_target = namespace["at_target"]
+
+    assert len(namespace["selection"].stars) >= 16
+    assert isinstance(build, StarsBuild) and build.psf.route == "stars"
+    assert build.psf.record["domain"]["state"] == "inside"
+    assert build.psf.record["noise"]["white_noise_declared"] is True
+    assert isinstance(check, PSFCheck) and check.route == "stars"
+    assert at_target["route"] == "stars" and at_target["target"] == [300.0, 300.0]
+    assert math.isfinite(at_target["systematic"]["sigma"])
+    assert isinstance(namespace["psf"], EmpiricalPSF)
 
 
 # --- The inputs of each stage --------------------------------------------------
