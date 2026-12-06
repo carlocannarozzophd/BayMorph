@@ -29,5 +29,9 @@ python -m pytest -q \
         and not test_nautilus_runs_with_two_processes \
         and not test_marginalized_evidence_agrees_with_the_complete_estimator \
         and not test_cusp_on_a_pixel_centre_is_a_smooth_problem \
-        and not test_marginal_likelihood_matches_brute_force_integration" \
+        and not test_marginal_likelihood_matches_brute_force_integration \
+        and not test_the_size_mode_of_a_psf_from_the_stars_follows_the_size_of_each_star \
+        and not test_the_scatter_of_the_stars_is_measured_against_a_common_reference \
+        and not test_the_smooth_templates_hold_for_a_kolmogorov_psf \
+        and not test_the_modes_rarely_fail_with_the_right_psf" \
     "$@"

@@ -16,14 +16,17 @@ the light through a gain. They check:
   within the noise of the kernel warns, and the way from the stars gives its
   variance and its correlation to the check;
 - the comparison with the stars: the kernel without a star in closed form
-  equals the regression solved again without it; a star equal to its model
-  reads no mode; with the right PSF the modes rarely fail, for both ways; a
-  kernel too large, a shear and a deficit of the wings fail; the decision on
-  the three states; the slope of the sizes of the stars on the sizes of the
-  models; the correlated noise in the fit; the product and the arguments;
+  equals the regression solved again without it, and blends its wings as
+  the way from the stars does; a star equal to its model reads no mode; with
+  the right PSF the modes rarely fail, for both ways; a kernel too large, a
+  shear and a deficit of the wings fail; the decision on the three states; a
+  mode that no star measures has no mean; the slope of the sizes of the
+  stars on the sizes of the models; the correlated noise in the fit; the
+  product and the arguments;
 - the PSF at the target: the coverage of the interval of the intrinsic
   scatter, the variance of the plane at the target, the size systematic of
-  each way, the jackknife, the variants and the witnesses of a coadd.
+  each way, the jackknife, the variants with the checks they would fail and
+  the variants that cannot be made, and the witnesses of a coadd.
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ from scipy.special import erf
 
 import baymorph.preparation.psf.checks as checks
 import baymorph.preparation.psf.domain as domain
-from baymorph.pipeline.empirical_psf_builder import BuilderSettings
+from baymorph.pipeline.empirical_psf_builder import BuilderSettings, subpixel_kernels
 from baymorph.preparation.psf import (
     PSFStageError,
     StarSelection,
@@ -943,6 +946,44 @@ def test_the_kernel_without_a_star_equals_the_regression_without_it(exact) -> No
         assert np.allclose(item["variance"].reshape(-1), spread, rtol=1.0e-12, atol=0.0)
 
 
+def test_the_kernel_without_a_star_blends_its_wings_as_the_builder_does(
+    exact,
+) -> None:
+    """The kernel without a star, continuous in the phase, at the 121 phases.
+
+    The kernel of a PSF made from the stars without one of its stars blends
+    the quadratic of its core into the profile of the other stars at any
+    phase, as the comparison reads it at the fitted centre of the star. A
+    field of the tile's stars, each star held out in turn. Independent
+    answer: ``subpixel_kernels`` of the empirical PSF builder, which the way
+    from the stars uses, on the same coefficient images and the same profile
+    at the 121 phases of the cube. Tolerance: 1e-12, rounding.
+    """
+    field = _field(exact["evaluator"], TILE, np.random.default_rng(2001))
+    build = _build(field)
+    inputs, _, _ = checks._inputs_from_build(
+        build, None, field[3], GAIN, None, RING, StarCheckSettings(), {}
+    )
+
+    for item in inputs:
+        kernel = item["kernel"]
+        offsets = np.arange(-kernel.support_half, kernel.support_half + 1)
+        dx, dy = np.meshgrid(offsets, offsets)
+        cube = subpixel_kernels(
+            kernel.images, {"radius": kernel.radius, "value": kernel.value}, RING
+        )
+
+        assert RING.ring_edges[-1] == kernel.end
+        assert RING.support_half_size == kernel.support_half
+
+        for j, py in enumerate(PHASES):
+            for i, px in enumerate(PHASES):
+                shift = (px - item["phase"][0], py - item["phase"][1])
+                values, _ = kernel.wing(shift, dx, dy)
+
+                assert np.abs(values - cube[j, i]).max() <= 1.0e-12
+
+
 def test_a_star_equal_to_its_model_reads_no_mode(exact) -> None:
     """Stars drawn from the model itself, with a noise of 1e-6 of the sky's.
 
@@ -1017,6 +1058,7 @@ def test_the_modes_rarely_fail_with_the_right_psf(exact) -> None:
         unclear["stars"] += "inconclusive" in states
         sizes.append(record["modes"]["size"]["state"])
 
+    assert len(sizes) == 30, sizes
     assert failing["file"] <= 3 and failing["stars"] <= 3, (failing, unclear)
     assert "fail" not in sizes, sizes
 
@@ -1428,6 +1470,71 @@ def test_an_inconclusive_mode_stops_unless_declared_and_a_fail_always_stops(
         check_psf_against_stars(image, stars, settings=DECLARED, **arguments)
 
     assert stop.value.record["modes"]["size"]["state"] == "fail"
+
+
+def test_a_mode_that_no_star_measures_has_no_mean(exact, monkeypatch) -> None:
+    """The wing mode when no star has an annulus that can be read.
+
+    A mode without a measured star has no mean, not a mean of zero: the stop
+    of an undeclared mode and the warning of a declared one say that it was
+    not measured, and the PSF at the target carries no offset for it, nor
+    for a mode measured by one star, whose mean has no standard error.
+    """
+    monkeypatch.setattr(
+        checks,
+        "_wing_mode",
+        lambda *arguments: {
+            "value": None,
+            "se": None,
+            "reason": "the annulus of the wings leaves the image",
+        },
+    )
+    image, labels, excluded, stars = _field(
+        exact["evaluator"], TILE, np.random.default_rng(4900)
+    )
+    arguments = {
+        "psf": exact["model"],
+        "models": _models(exact["model"]),
+        "labels": labels,
+        "excluded": excluded,
+        "sky": RING,
+        "gain": GAIN,
+        "noise_correlation": None,
+    }
+
+    with pytest.raises(PSFStageError, match="wing inconclusive: mean not measured"):
+        check_psf_against_stars(image, stars, settings=StarCheckSettings(), **arguments)
+
+    check = check_psf_against_stars(image, stars, settings=DECLARED, **arguments)
+    wing = check.modes["wing"]
+    declared = next(
+        item for item in check.record["limitations"] if item.get("mode") == "wing"
+    )
+
+    assert wing["mean"] is None and wing["se"] is None and wing["n_stars"] == 0
+    assert declared["mean"] is None
+    assert any(
+        "wing mode" in text and "mean not measured" in text for text in check.warnings
+    )
+
+    result = psf_at_target(check, target=(150.0, 150.0))
+
+    assert result["declared"]["wing"]["carried"] is None
+    assert "no mean" in result["declared"]["wing"]["reason"]
+    json.dumps(result, allow_nan=False)
+
+    record = dict(check.record)
+    record["modes"] = {
+        **record["modes"],
+        "wing": {**record["modes"]["wing"], "mean": 0.004, "n_stars": 1},
+    }
+    single = psf_at_target(
+        PSFCheck(identity=_digest("one star"), record=record, warnings=()),
+        target=(150.0, 150.0),
+    )["declared"]["wing"]
+
+    assert single["mean"] == 0.004 and single["carried"] is None
+    assert "no standard error" in single["reason"]
 
 
 def test_the_sizes_of_the_stars_are_compared_with_the_sizes_of_the_models(
@@ -2037,16 +2144,17 @@ def test_the_variants_of_each_way(exact) -> None:
 def test_a_variant_that_fails_a_check_of_the_stage_is_kept_with_its_state(
     exact, monkeypatch
 ) -> None:
-    """Variants whose width leaves the domain, or whose centring fails.
+    """Variants whose width leaves the domain, or whose centring fails, or both.
 
     The kernels without one star of a PSF made from the stars of a field of
     the tile, with the upper edge of the domain moved to 2.6 px, below their
     widths of about 2.9 px; then with the tolerance of the centring at 1e-4 px
     and its multiple of the standard deviation at 0, so that every variant
-    fails it. A variant is a perturbation of a PSF, not a PSF: it is yielded
-    with the state of the check in its record and a warning, as its leverage
-    and its inflation are recorded, where a PSF would stop. The dilations of
-    a model from a file whose width leaves the domain likewise.
+    fails it; then with both. A variant is a perturbation of a PSF, not a
+    PSF: it is yielded with the state of each check in its record and a
+    warning for each, as its leverage and its inflation are recorded, where a
+    PSF would stop. The dilations of a model from a file whose width leaves
+    the domain likewise.
     """
     field = _field(exact["evaluator"], TILE, np.random.default_rng(2001))
     build = _build(field)
@@ -2083,6 +2191,67 @@ def test_a_variant_that_fails_a_check_of_the_stage_is_kept_with_its_state(
     assert variant.record["variant"]["recorded_stop"] == {"centring": "fail"}
     assert variant.record["domain"]["state"] == "inside"
     assert variant.width == variant.record["domain"]["width"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(domain, "DOMAIN_HIGH", 2.6)
+        patch.setattr(checks, "CENTRING_TOLERANCE", 1.0e-4)
+        patch.setattr(checks, "CENTRING_Z", 0.0)
+        variant = next(psf_variants(build))
+
+    assert variant.record["variant"]["recorded_stop"] == {
+        "centring": "fail",
+        "domain": "outside",
+    }
+    assert variant.record["domain"]["state"] == "outside"
+    assert any("centring of the variant is fail" in text for text in variant.warnings)
+    assert any("domain of the variant is outside" in text for text in variant.warnings)
+
+
+def test_a_variant_whose_width_cannot_be_measured_stops_with_its_record(
+    exact, monkeypatch
+) -> None:
+    """A variant whose half-maximum width cannot be measured is not a kernel.
+
+    The kernels without one star of a PSF made from the stars of a field of
+    the tile, with the measure of the half-maximum width replaced by one that
+    stops, as it stops on a kernel whose peak has no maximum: the variant
+    stops with the error of the stage and the record of the variant, whether
+    its centring passed or failed.
+    """
+    field = _field(exact["evaluator"], TILE, np.random.default_rng(2001))
+    build = _build(field)
+
+    def unmeasurable(cube):
+        raise PSFStageError(
+            "The half-maximum width cannot be measured.",
+            record={"brightest": {"x": 0.0, "y": 0.0, "value": 1.0}},
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(domain, "half_maximum_width", unmeasurable)
+
+        with pytest.raises(PSFStageError, match="cannot be measured") as stop:
+            next(psf_variants(build))
+
+    record = stop.value.record
+
+    assert record["variant"]["kind"] == "leave_one_out"
+    assert record["centring"]["state"] in ("pass", "inconclusive")
+    assert "state" not in record["domain"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checks, "CENTRING_TOLERANCE", 1.0e-4)
+        patch.setattr(checks, "CENTRING_Z", 0.0)
+        patch.setattr(checks, "half_maximum_width", unmeasurable)
+
+        with pytest.raises(PSFStageError, match="cannot be measured") as stop:
+            next(psf_variants(build))
+
+    record = stop.value.record
+
+    assert record["variant"]["kind"] == "leave_one_out"
+    assert record["centring"]["state"] == "fail"
+    assert "state" not in record["domain"]
 
 
 def test_an_outlier_in_the_annulus_leaves_the_wing_mode(exact) -> None:

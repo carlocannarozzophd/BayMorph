@@ -19,7 +19,8 @@ Gaussian noise of the sky and of the light through a gain. They check:
   or the field refused as it is without the ray, never left silently in the
   kernel, and it barely moves the bounded score of the floor; after the
   clipping the floor and the flux of a star with a ray, in its core or beyond
-  it, are those of the field without the rays;
+  it, are those of the field without the rays; a ray beyond the core of the
+  brightest star is flagged on that star and on no other;
 - the floor follows the scatter of the sizes; a dominant star is held to its
   floor; too few effective stars, a footprint smaller than the blend radius
   and a width outside the rendering domain stop the build, each with its
@@ -52,12 +53,12 @@ from baymorph.preparation.psf import (
     StarSelectionSettings,
     StarsBuild,
     StarsBuildSettings,
-    StarsFit,
     build_psf_from_stars,
     psf_from_product,
     select_psf_stars,
     star_profile,
 )
+from baymorph.preparation.psf.builder import StarsFit
 from baymorph.preparation.psf.from_file import wings_rule
 from baymorph.preparation.psf.product import checks_rule
 from baymorph.rendering.effective_psf import SUBPIXEL_FACTOR
@@ -238,7 +239,14 @@ def _core_fit(windows, phases, settings):
 
 
 def _ray_flagged(record, star, pixel, clip_sigma=5.0):
-    """Return whether a pass of the clipping flagged a pixel of a star."""
+    """Return whether a pass of the clipping took out a pixel of a star.
+
+    ``pixel`` is the flat index of the pixel in a window of side ``2 HALF +
+    1``; the passes list a pixel by its offset ``(dx, dy)`` from the centre.
+    """
+    side = 2 * HALF + 1
+    offset = [pixel % side - HALF, pixel // side - HALF]
+
     for current in record["runs"]:
         if star not in current["stars"]:
             continue
@@ -246,8 +254,8 @@ def _ray_flagged(record, star, pixel, clip_sigma=5.0):
         position = current["stars"].index(star)
 
         for done in current.get("clip", {}).get("passes", []):
-            for index, where, z in done["clipped"]:
-                if index == position and where == pixel and abs(z) > clip_sigma:
+            for index, dx, dy, z in done["clipped"]:
+                if index == position and [dx, dy] == offset and abs(z) > clip_sigma:
                     return True
 
     return False
@@ -548,6 +556,18 @@ def test_the_inflation_of_an_ideal_uniform_design_has_its_known_values() -> None
 def test_the_variance_of_the_kernel_summed_over_the_core_is_its_sigma_k(
     noisy_field,
 ) -> None:
+    """The variance of the kernel at the 121 phases against the record.
+
+    The build of the field of 25 stars with noise, which clips no pixel.
+    Independent answer: the algebraic identity ``sum_k sum_i a_ik(p)**2 V_ik
+    = x(p)^T (X^T W X)^-1 x(p) = sigma_K(p)**2`` over the core, which holds
+    when the weights are ``w_i = 1 / sum_k V_ik`` over the core and the
+    coefficients ``a_i(p)`` are the same at every pixel, computed here from
+    the coefficients and the variances of the fit. Tolerance: 1e-10
+    relative, rounding; the coefficients sum to 1 over the stars, and the
+    weights and the inflation of the variance equal their definitions,
+    within 1e-12.
+    """
     build = _build(noisy_field)
     fit = build.fit
     record = build.psf.record
@@ -584,11 +604,10 @@ def test_the_tile_list_with_two_per_cent_scatter_drops_no_star(psf_reference) ->
     of 2.8 px before the pixel each dilated by exp(N(0, 0.02)), at uniform
     random phases, with the noise of the sky and of the light through a gain
     of 16; the bounds of the geometry open, so that only the clipping can
-    drop a star. Independent answer: with the exact variance of the residuals
-    the same list drops no star in any of 300 fields of a Gaussian PSF of
-    3.4 px, against 92 per cent of the fields with the variance V (1 - h).
-    Tolerance: no star dropped in at least 95 of the 100 fields; here no field
-    drops a star.
+    drop a star. Independent answer: the fields hold no outlier, so no star
+    is dropped; the scatter of the sizes is not an outlier, the floor holds
+    it. Tolerance: no star dropped in at least 95 of the 100 fields; here no
+    field drops a star.
     """
     rng = np.random.default_rng(20261206)
     dropped = 0
@@ -627,9 +646,10 @@ def test_a_cosmic_ray_is_flagged_or_the_field_refused(psf_reference) -> None:
     that a scatter of 2 per cent in the sizes of the stars gives (median
     0.0202): the bounded score lets one ray raise it by 0.0100, 0.0074 and
     0.0147 at most in the three sets here (largest floors 0.0228, 0.0121 and
-    0.0207), where the expectation of the squared residuals reached 0.135 and
-    its cap of 1 on the fields of the tile, and stopped 10 of the 40 at the
-    edge of the core. Here 18 of the 20 fields of ten stars and 17 of the 40
+    0.0207), where an earlier estimator of the floor, without a bound, which
+    matched the squared residuals to their variance, reached 0.135 and its
+    cap of 1 on the fields of the tile, and stopped 10 of the 40 at the edge
+    of the core. Here 18 of the 20 fields of ten stars and 17 of the 40
     of the tile are refused by a bound of the geometry, with the ray and
     without it, and the others clip the ray; all 40 at the edge of the core
     clip it.
@@ -714,6 +734,8 @@ def test_the_floor_and_the_fluxes_are_restored_after_the_rays_are_clipped(
     inside, beyond = int(order[len(order) // 2]), int(order[len(order) // 2 + 1])
     side = 2 * HALF + 1
     pixels = {inside: HALF * side + HALF + 6, beyond: (HALF + 3) * side + HALF + 10}
+    # The offsets (dx, dy) of the two pixels from the centre of the window.
+    offsets = {inside: [6, 0], beyond: [10, 3]}
     sums = windows.sum(axis=(1, 2))
     noises = {
         star: math.sqrt(1.0 + max(windows[star].reshape(-1)[pixel], 0.0) / GAIN)
@@ -729,8 +751,8 @@ def test_the_floor_and_the_fluxes_are_restored_after_the_rays_are_clipped(
     others = [star for star in range(len(TILE)) if star not in pixels]
 
     assert len(record["runs"]) == 1 and current["converged"] is True
-    assert [entry[:2] for entry in first["clipped"]] == [[inside, pixels[inside]]]
-    assert [entry[:2] for entry in first["flagged"]] == [[beyond, pixels[beyond]]]
+    assert [entry[:3] for entry in first["clipped"]] == [[inside, *offsets[inside]]]
+    assert [entry[:3] for entry in first["flagged"]] == [[beyond, *offsets[beyond]]]
     assert current["flagged"][beyond] == 1 and current["flagged"][inside] == 0
     assert sorted(entry[0] for entry in first["fluxes"]) == sorted(pixels)
     assert np.allclose(fit.values[others], clean.values[others], rtol=1e-14, atol=0.0)
@@ -743,6 +765,41 @@ def test_the_floor_and_the_fluxes_are_restored_after_the_rays_are_clipped(
         assert current["fluxes_before"][star] == pytest.approx(sums[star] + 100.0)
         assert abs(current["fluxes_after"][star] - sums[star]) <= 5.0 * noises[star]
         assert fit.fluxes[star] == current["fluxes_after"][star]
+
+
+def test_a_ray_beyond_the_core_is_flagged_on_its_own_star_alone(
+    psf_reference,
+) -> None:
+    """A cosmic ray beyond the core of the brightest star of the tile.
+
+    The tile's 16 stars with a scatter of 2 per cent in their sizes, 12 fields
+    at uniform random phases (seed 555), the bounds of the geometry open; a
+    ray of 100 times the noise of the sky at (10, 3) px from the centre of the
+    window of the star of peak signal-to-noise ratio 1069, 10.4 px away,
+    beyond the core. The ray enters the fitted kernel of every other star at
+    its pixel through the regression. Independent answer: the injected ray,
+    at a known pixel of a known star. Tolerance: none on the outcomes: in
+    every field that pixel is out of the fit of that star and of no other
+    star. A flag by the noise of the star alone, which leaves out the noise
+    of the fitted kernel and keeps the whole variance of the star, missed it
+    in 6 of these 12 fields and flagged 2 to 4 other stars there instead.
+    """
+    rng = np.random.default_rng(555)
+    star = TILE.index(max(TILE))
+    side = 2 * HALF + 1
+    row, column = HALF + 3, HALF + 10
+    pixel = row * side + column
+
+    for _ in range(12):
+        phases = rng.uniform(-0.5, 0.5, (len(TILE), 2))
+        windows = _windows(psf_reference, TILE, phases, rng, tau=0.02)
+        windows[star, row, column] += 100.0
+
+        fit, _ = _core_fit(windows, phases, OPEN)
+
+        position = list(fit.active).index(star)
+
+        assert list(np.flatnonzero(fit.clip[:, pixel])) == [position]
 
 
 # --- The floor and the weights --------------------------------------------------------

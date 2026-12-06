@@ -204,6 +204,74 @@ stage's result says what it measured and decided, and `product()` returns
 it for the product store; the `warnings` of the cutout, the excluded
 pixels, the sky and the fitting mask say what to check before a fit.
 
+The PSF stage, `baymorph.preparation.psf`, makes the effective PSF of an
+image, the optical PSF seen through its pixels, at the 11 × 11 sub-pixel
+phases that the fit reads: an `ImagePSF`, whose `cube` holds the kernel at
+every phase, `width` its half-maximum width and `record` what was measured,
+and which `as_empirical_psf` turns into the `EmpiricalPSF` of a fit. It
+takes arrays: the image of a region about the target, sky included, the
+segmentation of its detection, `labels`, and its excluded pixels, `True` =
+excluded. The script below makes the PSF from the stars of the image and
+gives the uncertainty of its size at the target.
+
+```python
+from baymorph.preparation.psf import (
+    StarCheckSettings,
+    StarSelectionSettings,
+    StarsBuildSettings,
+    as_empirical_psf,
+    build_psf_from_stars,
+    check_psf_against_stars,
+    psf_at_target,
+    select_psf_stars,
+)
+
+target = (300.0, 300.0)
+selection = select_psf_stars(
+    image,
+    labels=labels,
+    excluded=excluded,
+    sky_level=level,
+    sky_scale=scale,
+    target=target,
+    saturation_limit=saturation,
+    settings=StarSelectionSettings(),
+)
+settings = StarsBuildSettings(gain=gain, gain_source="the header", seed=1)
+build = build_psf_from_stars(
+    image, selection, labels=labels, excluded=excluded, settings=settings
+)
+check = check_psf_against_stars(
+    image,
+    selection.stars,
+    build=build,
+    labels=labels,
+    excluded=excluded,
+    sky=settings.builder_settings(),
+    gain=settings.gain,
+    noise_correlation=settings.correlation,
+    settings=StarCheckSettings(),
+)
+at_target = psf_at_target(check, target=target)
+psf = as_empirical_psf(build.psf)
+```
+
+Here `level` and `scale` are the level and the scale of the sky,
+`saturation` the level at which a pixel saturates, and `gain` the effective
+gain, declared with its source; the seed is that of the bootstrap of the
+floor of the stars. The package exports 39 names:
+
+| Name | Description |
+| --- | --- |
+| `psf_from_file(declarations, *, project_root, image_pixel_scale, resampling, ...)` | The PSF from a model in a FITS file, whose content `PSFFile` declares: what the file holds besides the optics (`PIXEL_RESPONSES`), its sampling (`SAMPLINGS`), its normalisation (`NORMALISATIONS`), its centre, its orientation (`ROTATIONS`) and where its wings come from (`WINGS`). `image_resampling(opened)` reads from the opening whether the image was resampled, and returns `"unknown"` when its header does not tell, which `psf_from_file` refuses until `resampling` is declared (`RESAMPLINGS`). `wings_from_stars` rescales the wings of a PSF to the profile of the stars that `star_profile` measures. |
+| `select_psf_stars(image, *, labels, excluded, sky_level, sky_scale, target, saturation_limit, settings)` | The stars of the image for its PSF, with `StarSelectionSettings`, as a `StarSelection` that records the fate of every candidate; `SCREENS` names the point-source screens. |
+| `build_psf_from_stars(image, selection, *, labels, excluded, settings)` | The PSF from the stars, with `StarsBuildSettings`, as a `StarsBuild`: its `psf` and the state of its `fit`, which the checks read. |
+| `check_structure`, `check_centring`, `half_maximum_width`, `check_domain` | The checks that end both ways: the structure of the kernel; the centring of every phase within 0.05 px, an offset that the noise of a kernel made from the stars explains giving a warning; and the half-maximum width within the domain where the rendering was validated, `DOMAIN_LOW` to `DOMAIN_HIGH` px give or take `DOMAIN_TOLERANCE`, outside which the stage stops unless the limit is declared. A stop raises `PSFStageError`, with its cause, its numbers, its remedy and the record built so far. |
+| `check_psf_against_stars(image, stars, *, psf=None, build=None, models=None, labels, excluded, sky, gain, noise_correlation, settings)` | The comparison of a PSF with the stars of the image by its size, two shears and the light of its wings, each mode passing, failing or inconclusive against the tolerances of `StarCheckSettings`, as a `PSFCheck`. A failing mode stops, and so does an inconclusive one unless `accept_inconclusive` declares it. |
+| `psf_at_target(check, *, target, ...)` | The uncertainty of the size of the PSF at the target, from the scatter of the sizes of the stars and a plane through them across the field. |
+| `psf_variants(source, *, check=None, seed=None, splits=50)`, `jackknife_sd(values, kind, n, d=None)` | The variants of a PSF, and the standard deviation that the PSF carries into a result measured with each of them. |
+| `ImagePSF`, `StarProfile`, `as_empirical_psf`, `psf_from_product`, `PSF_STAGE`, `PSF_VERSION`, `DEFAULT_SUPPORT` | The product; the azimuthal profile of the stars; the empirical PSF of a fit; the product rebuilt from the store and checked again; the name and the version of the stage; and the side of the kernel, 129 px by default. |
+
 ## Stability
 
 BayMorph is a work in progress (pre-1.0): the names on this page are its

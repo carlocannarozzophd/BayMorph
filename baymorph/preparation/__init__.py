@@ -18,7 +18,11 @@ profile of :mod:`baymorph.preparation.profile`. The masks,
 :mod:`baymorph.preparation.masks`, find the pixels excluded in every mode
 before the sky and make the fitting mask after it; the sky,
 :mod:`baymorph.preparation.sky`, measures the level and the scale of the sky
-about the target.
+about the target. The PSF, :mod:`baymorph.preparation.psf`, makes the
+effective PSF of the image at the sub-pixel phases that the fit reads, from
+a model of the PSF in a file or from the stars of the image, checks it,
+compares it with the stars and gives the uncertainty of its size at the
+target.
 
 Nothing here is used by :class:`baymorph.runner.BayMorphRunner` or by the
 command-line interface yet. The public behaviour of the package is unchanged

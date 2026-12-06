@@ -49,6 +49,37 @@ and the project follows Semantic Versioning in spirit.
   from 1.8e-3 of the peak at 2 px to 3.3e-3 at 1 px; above 6 px the 25 px
   kernel leaves out part of the Gaussian, 5.2e-5 of its flux at 7 px and
   4.7e-4 at 8 px.
+* `baymorph.preparation.psf`, the PSF stage of the new preparation, under
+  construction like the rest of `baymorph.preparation`: neither the runner
+  nor the command line uses it yet. It makes the effective PSF of an image,
+  the optical PSF seen through its pixels, at the 11 × 11 sub-pixel phases
+  that the fit reads, in two ways. From a model of the PSF in a FITS file
+  (`psf_from_file`), whose content is declared (`PSFFile`): what it holds
+  besides the optics, its sampling and normalisation, its centre and its
+  orientation, which the stage never guesses; the file is refused when it
+  samples its PSF too coarsely, and checked for its negative values and for
+  the light it misses. From the stars of the image (`select_psf_stars`,
+  `build_psf_from_stars`): a weighted regression of their cores on the
+  sub-pixel phase, with a floor for the scatter of the stars about it,
+  bounds on the leverage of a star and on the coverage of the phases, a
+  robust clipping of outlying pixels such as cosmic rays, and wings from the
+  azimuthal profile of the stars. Both ways end in the same checks: the
+  structure of the kernel; the centring of every phase within 0.05 px,
+  where an offset that the noise of a kernel made from the stars explains
+  warns instead of stopping; and the half-maximum width against the domain
+  in which the rendering was validated. A PSF is then compared with the
+  stars of the image (`check_psf_against_stars`) by its size, two shears and
+  the light of its wings, each mode passing, failing or inconclusive;
+  `psf_at_target` gives the uncertainty of its size at the target, from the
+  scatter of the sizes of the stars and a plane through them across the
+  field, and `psf_variants` with `jackknife_sd` give the spread that the PSF
+  carries into a result. The products of the stage have version 1
+  (`PSF_VERSION`): no earlier version made a PSF product, so none is
+  invalidated. `psf_from_product` refuses a stored product whose record
+  lacks its identity or the centring of its phases. `image_resampling`
+  returns `"unknown"` where the header of an image does not tell whether it
+  was resampled, and `psf_from_file` refuses such an image until its
+  resampling is declared.
 
 ### Changed
 

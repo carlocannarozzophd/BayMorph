@@ -29,12 +29,15 @@ structure and of the rendering domain, this module holds three checks:
   way, with the variants of the PSF for the spread of a result
   (:func:`psf_variants`, :func:`jackknife_sd`).
 
-The definitions they share are public, so that other tools use the same
-ones: the effective PSF of a cube as a continuous function
-(:func:`effective_evaluator`), the templates of the modes
-(:func:`mode_templates`), Kish's effective number
-(:func:`kish`), the quantiles of Student's t (:func:`t_quantile`) and the
-three states of a mean (:func:`three_states`).
+The definitions they share are public in this module, so that other tools
+use the same ones: the effective PSF of a cube as a continuous function
+(:func:`effective_evaluator`); the templates of the modes of a kernel
+without noise (:func:`mode_templates`), which the comparison reads for a
+PSF from a file and for the common reference of a PSF made from the stars,
+while the kernels made from the stars are read with the templates of their
+smooth model; Kish's effective number (:func:`kish`), the quantiles of
+Student's t (:func:`t_quantile`) and the three states of a mean
+(:func:`three_states`).
 
 Positions are 0-based pixel coordinates of the image, ``x`` along the
 columns; the phase of a star is the pixel of the centre of its window less
@@ -79,10 +82,14 @@ from baymorph.preparation.identity import (
     stage_identity,
 )
 from baymorph.preparation.psf.builder import (
+    _CENTRE,
+    _FACTOR,
+    _GRID,
     REGRESSION_TERMS,
     StarsBuild,
     StarsFit,
     _arrays,
+    _design,
     _extract,
     _phase_coverage,
     _stars,
@@ -145,7 +152,9 @@ margin of two pixels."""
 
 SMOOTH_STEP = 2.0 / SUBPIXEL_FACTOR
 """Step, in pixels, of the samples of the effective PSF to which the smooth
-model is fitted: every second sample of the interleaved cube."""
+model is fitted: twice the step of the interleaved cube, on a square grid
+centred on the window centroid of the zero phase, which in general puts the
+samples between those of the cube, where its spline interpolates them."""
 
 FAIL_QUANTILE = 0.99865
 """Quantile of Student's t beyond which a mean outside its tolerance fails:
@@ -208,26 +217,10 @@ the sizes at the target enters the size systematic of a PSF made from the
 stars as a bias, ``value**2 + sigma_plane**2``: a gradient across the field
 that the kernel, a mean over the stars, does not follow at the target."""
 
-_FACTOR = SUBPIXEL_FACTOR
-_CENTRE = (SUBPIXEL_FACTOR - 1) // 2
-_PHASES = (np.arange(SUBPIXEL_FACTOR) - _CENTRE) / SUBPIXEL_FACTOR
-_GRID = np.array([(px, py) for py in _PHASES for px in _PHASES])
-"""The 121 phases of the cube, ``(p_x, p_y)``, row by row of the cube."""
-
 _SPLINE_MODE = "mirror"
 """How the interleaved cube is extended beyond its edges, the same for the
 spline filter and for the interpolation, as the interpolation of spline
 coefficients requires, and as the width of the domain module uses."""
-
-
-def _design(phases: FloatArray) -> FloatArray:
-    """Return the rows ``(1, p_x, p_y, p_x**2, p_x p_y, p_y**2)`` of phases."""
-    dx, dy = phases[:, 0], phases[:, 1]
-
-    return np.column_stack([np.ones_like(dx), dx, dy, dx**2, dx * dy, dy**2])
-
-
-_GRID_DESIGN = _design(_GRID)
 
 
 # --- The effective PSF as a continuous function -----------------------------------
@@ -1339,7 +1332,10 @@ class StarCheckSettings:
     Parameters
     ----------
     size_tolerance : float, default=0.01
-        Tolerance of the size mode, in ``ln s``: one per cent in size.
+        Tolerance of the size mode, in ``ln s``: one per cent in size. ``s``
+        dilates the effective PSF, the pixel included, not the optical PSF:
+        for a Gaussian optical PSF of 2.8 px, a dilation of the optics reads
+        as 0.94 of itself.
     shear_tolerance : float, default=0.01
         Tolerance of each shear mode, in the second-moment ellipticity
         ``chi`` of :func:`mode_templates`, not ``(a - b) / (a + b)``.
@@ -1935,8 +1931,8 @@ def check_psf_against_stars(
             state == "inconclusive" and mode not in settings.accept_inconclusive
         ):
             stops.append(
-                f"{mode} {state}: mean {summary['mean']:+.4g}, standard error "
-                f"{_maybe(summary.get('se'))}, {summary['reason']}"
+                f"{mode} {state}: mean {_maybe(summary['mean'], '+.4g')}, standard "
+                f"error {_maybe(summary.get('se'))}, {summary['reason']}"
             )
         elif state == "inconclusive":
             limitations.append(
@@ -1951,7 +1947,7 @@ def check_psf_against_stars(
             )
             warnings.append(
                 f"The {mode} mode of the comparison with the stars is inconclusive "
-                f"(mean {summary['mean']:+.4g}, standard error "
+                f"(mean {_maybe(summary['mean'], '+.4g')}, standard error "
                 f"{_maybe(summary.get('se'))}, tolerance {summary['tolerance']:g}); "
                 "accept_inconclusive was declared."
             )
@@ -2767,10 +2763,11 @@ def _mode_summary(
     count = len(chosen)
 
     if count < 2:
+        # No star, no mean; one star, its value without a standard error.
         return {
             "state": "inconclusive",
             "reason": f"too few stars: {count} with a measured {mode}",
-            "mean": float(chosen[0][0]) if count else 0.0,
+            "mean": float(chosen[0][0]) if count else None,
             "se": None,
             "tolerance": tolerance,
             "nu": None,
@@ -2866,9 +2863,9 @@ def _optional_number(value: Any) -> float | None:
     return float(value) if math.isfinite(value) else None
 
 
-def _maybe(value: float | None) -> str:
-    """Return a number for a message, or the words for none."""
-    return "not measured" if value is None else f"{value:.3g}"
+def _maybe(value: float | None, form: str = ".3g") -> str:
+    """Return a number for a message in ``form``, or the words for none."""
+    return "not measured" if value is None else format(value, form)
 
 
 # --- The PSF at the target ---------------------------------------------------------
@@ -2928,7 +2925,9 @@ def psf_at_target(
       and the colour term when it is given;
     - a mode declared inconclusive is recorded with ``sqrt(m**2 + SE**2)``,
       its offset as a bias, not its standard error alone, for the
-      uncertainties of the results; for a PSF from a file the size systematic
+      uncertainties of the results, or with None and the reason when fewer
+      than two stars measured it, so that it has no mean or no standard
+      error; for a PSF from a file the size systematic
       already holds it, ``m**2 + SE**2``, and for a PSF made from the stars a
       declared size mode adds nothing to it, since the scatter of the sizes
       reaches the target through ``tau`` and the plane, and its offset would
@@ -3068,12 +3067,22 @@ def psf_at_target(
         summary = check.modes[mode]
 
         if summary["state"] == "inconclusive":
-            se = summary.get("se") or 0.0
-            declared[mode] = {
-                "mean": summary["mean"],
-                "se": summary.get("se"),
-                "carried": math.hypot(summary["mean"], se),
-            }
+            mode_mean, mode_se = summary.get("mean"), summary.get("se")
+            entry: dict[str, Any] = {"mean": mode_mean, "se": mode_se}
+
+            if mode_mean is None or mode_se is None:
+                missing = "no mean" if mode_mean is None else "no standard error"
+                entry.update(
+                    carried=None,
+                    reason=(
+                        f"the mode has {missing}: fewer than two stars measured "
+                        "it, so it carries no offset to the target"
+                    ),
+                )
+            else:
+                entry["carried"] = math.hypot(mode_mean, mode_se)
+
+            declared[mode] = entry
 
     terms: dict[str, Any] = {}
 
@@ -3344,7 +3353,7 @@ def _witnesses(
 
 
 def psf_variants(
-    build: StarsBuild | ImagePSF,
+    source: StarsBuild | ImagePSF,
     *,
     check: PSFCheck | None = None,
     seed: int | None = None,
@@ -3355,7 +3364,7 @@ def psf_variants(
     A result measured with every variant gives, through :func:`jackknife_sd`,
     the standard deviation that the PSF carries into it.
 
-    - A PSF made from the stars (``build`` a StarsBuild): with fewer than 24
+    - A PSF made from the stars (``source`` a StarsBuild): with fewer than 24
       stars, the kernels without one star each, in the order of the stars of
       the fit; from 24 stars, ``splits`` random half-splits, each the kernel
       of a random half of the stars (``N // 2`` deleted, ``seed`` declared).
@@ -3368,7 +3377,7 @@ def psf_variants(
       inflation of the variance, and record the inflation of their phases;
       a centring that fails, or a width outside the domain, is recorded as
       the state of that check, with a warning, instead of stopping.
-    - A PSF from a file (``build`` an ImagePSF of that way, with ``check``
+    - A PSF from a file (``source`` an ImagePSF of that way, with ``check``
       its comparison with the stars): the model dilated by ``exp(+SE)`` and
       by ``exp(-SE)``, ``SE`` the standard error of the size mode, about the
       window centroid of each phase, as the size template dilates it, each
@@ -3376,13 +3385,14 @@ def psf_variants(
 
     Every variant keeps the declaration of the domain of the PSF it comes
     from. A variant whose centring fails or whose width lies outside the
-    domain is yielded with that state in its record (``record["variant"]
-    ["recorded_stop"]``) and a warning; a variant whose structure fails, or
-    which cannot be made, stops with its record.
+    domain, or both, is yielded with the state of each in its record
+    (``record["variant"]["recorded_stop"]``) and a warning for each; a
+    variant whose structure fails, whose width cannot be measured, or which
+    cannot be made, stops with its record.
 
     Parameters
     ----------
-    build : StarsBuild or ImagePSF
+    source : StarsBuild or ImagePSF
         The PSF made from the stars with its fit, or the PSF from a file.
     check : PSFCheck, optional
         The comparison of the PSF from a file with the stars; required with
@@ -3405,33 +3415,34 @@ def psf_variants(
     ValueError
         If an argument is missing or outside its range.
     PSFStageError
-        If a variant cannot be made, or its structure fails.
+        If a variant cannot be made, its structure fails or its width cannot
+        be measured.
     """
     splits = _integer("splits", splits, least=HALF_SPLITS)
 
-    if isinstance(build, StarsBuild):
+    if isinstance(source, StarsBuild):
         if check is not None:
             raise ValueError("check goes with a PSF from a file, not with a build.")
 
-        yield from _variants_from_build(build, seed, splits)
-    elif isinstance(build, ImagePSF):
+        yield from _variants_from_build(source, seed, splits)
+    elif isinstance(source, ImagePSF):
         if not isinstance(check, PSFCheck) or check.route != "file":
             raise ValueError(
                 "The variants of a PSF from a file need its comparison with the "
                 "stars, check, of the way from a file."
             )
 
-        if build.route != "file":
+        if source.route != "file":
             raise ValueError(
                 "An ImagePSF of the way from the stars has its variants through its "
                 "build."
             )
 
-        yield from _variants_from_model(build, check)
+        yield from _variants_from_model(source, check)
     else:
         raise TypeError(
             "psf_variants takes a StarsBuild or the ImagePSF of a file, not "
-            f"{type(build).__name__}."
+            f"{type(source).__name__}."
         )
 
 
@@ -3518,7 +3529,7 @@ def _variant(
         if np.count_nonzero(used > 0.0) < REGRESSION_TERMS:
             raise PSFStageError(
                 f"The variant {number} ({kind}) leaves fewer than "
-                f"{REGRESSION_TERMS} stars at a pixel of the core: it cannot be "
+                f"{REGRESSION_TERMS} stars at a pixel of the footprint: it cannot be "
                 "made.",
                 record=record,
             )
@@ -3600,11 +3611,11 @@ def _variant_psf(
     """Return a variant through the common end of the stage, its stops recorded.
 
     A variant is a perturbation of a PSF, not a PSF: when its centring fails
-    or its width lies outside the domain, the state of that check is kept in
-    its record, with a warning, and the variant is returned, as the bounds on
-    the leverage and on the inflation of the variance are skipped. A variant
-    whose structure fails, or whose width cannot be measured, is not a
-    kernel, and stops.
+    or its width lies outside the domain, or both, the state of each check is
+    kept in its record, each with a warning, and the variant is returned, as
+    the bounds on the leverage and on the inflation of the variance are
+    skipped. A variant whose structure fails, or whose width cannot be
+    measured, is not a kernel, and stops with its record.
     """
     native = cube[_CENTRE, _CENTRE]
 
@@ -3625,27 +3636,43 @@ def _variant_psf(
         if "centring" not in built:
             raise
 
-        check = "domain" if "domain" in built else "centring"
+        stops: dict[str, str] = {}
+        warnings = list(built["warnings"])
 
-        if check == "centring":
+        if "domain" in built:
+            # The centring passed and the domain stopped: a width outside the
+            # domain is recorded; a width that cannot be measured stops.
+            if "state" not in built["domain"]:
+                raise
+
+            stops["domain"] = built["domain"]["state"]
+        else:
+            # The centring failed: the domain is checked as the common end
+            # would have checked it.
+            stops["centring"] = built["centring"]["state"]
+
             try:
-                built["domain"], _ = check_domain(
+                built["domain"], domain_warnings = check_domain(
                     half_maximum_width(cube), accept_outside_domain=accept
                 )
+                warnings.extend(domain_warnings)
             except PSFStageError as outside:
                 if "width" not in outside.record:
-                    raise
+                    raise PSFStageError(
+                        str(outside), record={**built, "domain": dict(outside.record)}
+                    ) from outside
 
                 built["domain"] = dict(outside.record)
+                stops["domain"] = built["domain"]["state"]
 
-        state = built[check]["state"]
-        built["warnings"] = [
-            *built["warnings"],
+        warnings.extend(
             f"The {check} of the variant is {state}, which would stop a PSF; the "
             "variant is a perturbation of one, so its state is recorded and it is "
-            "kept.",
-        ]
-        built["variant"] = {**built["variant"], "recorded_stop": {check: state}}
+            "kept."
+            for check, state in stops.items()
+        )
+        built["warnings"] = warnings
+        built["variant"] = {**built["variant"], "recorded_stop": stops}
 
         return ImagePSF(
             native=native / np.sum(native),
@@ -3922,7 +3949,8 @@ def rule() -> dict[str, Any]:
                 "plane at the target exceeds plane_significance sigma_plane; from a "
                 "file sigma_sys^2 = m^2 + SE^2 + tau^2 + colour^2, tau^2 only with "
                 "the scatter of the stars; a declared inconclusive mode is recorded "
-                "with sqrt(m^2 + SE^2), and adds nothing from the stars, whose "
+                "with sqrt(m^2 + SE^2), None without a mean or a standard error, "
+                "and adds nothing from the stars, whose "
                 "scatter enters through tau and the plane; a warning above "
                 "target_scatter_limit; variants: the kernels without one star below "
                 "leave_one_out_limit stars, else half_splits random halves, and the "
