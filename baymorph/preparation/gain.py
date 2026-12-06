@@ -1791,6 +1791,18 @@ def measured_gain(
     ``f = (m / g) / (s**2 + m / g)``, with the sigma it implies for
     independent windows, besides the pixels counted, and both passes.
 
+    A known limit of this version: structure of a source on the scale of the
+    PSF, such as knots inside its segment, adds its own fourth differences to
+    their variance, and the gradient test, which reads the image smoothed by
+    :data:`SMOOTHING_SIGMA` pixels, does not see it, so the gain comes out
+    low. The check of the structure refuses most such sources but not all:
+    on simulated galaxies whose knots lowered the gain of the fourth
+    differences by about 3 per cent, it refused about three in four, and the
+    route voted in about one in twelve with a gain about 3 per cent low. The
+    value of this route becomes the gain only when no route from what the
+    product records votes. A later version leaves compact structure out of
+    the windows.
+
     Parameters
     ----------
     image : array-like
