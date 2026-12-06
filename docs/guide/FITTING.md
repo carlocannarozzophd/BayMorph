@@ -217,7 +217,13 @@ medians agree with those of the evidence mode to 0.1 posterior standard
 deviations or better on average, and its interval widths to better than 7
 percent in median. On a strongly curved posterior its intervals can come
 out too narrow without a flag, and a mode that none of its local searches
-reaches is missed without a flag. Near a prior bound where the posterior is
+reaches is missed without a flag. Its flags judge how well it approximates
+the posterior of the problem it is given, not the problem itself: a fit
+biased by a cutout too small for its galaxy can be called reliable, and the
+evidence mode, which samples the same posterior, does not remove such a bias
+(see
+[The stages of the new preparation](../reference/API.md#the-stages-of-the-new-preparation)).
+Near a prior bound where the posterior is
 skewed, such as `n = 6`, the end of an interval on the side of the bound can
 stop short of the exact one: on simulated posteriors near the bound of `n`,
 the ends of the 68 % and 95 % intervals on that side fell short by 0.03 to

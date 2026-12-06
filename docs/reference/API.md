@@ -207,6 +207,25 @@ stage's result says what it measured and decided, and `product()` returns
 it for the product store; the `warnings` of the cutout, the excluded
 pixels, the sky and the fitting mask say what to check before a fit.
 
+The automatic cutout, `mode="auto"`, reaches, along the major axis of the
+galaxy, the radius at which its light falls below `cutout_threshold` sky
+scales, 1 by default, plus `sky_margin` pixels, 20 by default. For a galaxy
+of high Sérsic index and of low surface brightness against the noise of the
+sky, that radius can lie inside its effective radius, and the cutout then
+leaves out much of its outer light. On simulated skies with the PSF and a
+model of the noise of a DECam coadd, and a large-scale field of 1 or 10
+percent of the sky variance, three galaxies of index 4.3 to 5.8 whose light
+fell below one sky scale within 0.8 to 0.9 effective radii came out of a fit
+in the fast mode with an effective radius 29 to 51 percent too small, their
+flux and index too small with it, and the fast mode called all three fits
+reliable. A fixed cutout reaching three effective radii made two of these
+errors smaller without removing them, and left the third unchanged. For a
+galaxy of high index, compare the result with that of a larger fixed
+cutout, `mode="fixed"` with `size`. The effective radius of the fit is no
+guide to whether the automatic cutout was large enough, since a cutout that
+is too small makes it too small as well: in the three fits above,
+`cutout.cutout_radius` was 1.3 to 1.7 times the fitted effective radius.
+
 ## The PSF stage of the new preparation
 
 The PSF stage, `baymorph.preparation.psf`, makes the effective PSF of an
