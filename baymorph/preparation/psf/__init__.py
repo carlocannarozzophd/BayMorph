@@ -37,13 +37,32 @@ the same checks. The modules hold:
   of them admits, the resampling of an image read from its opening
   (:func:`~baymorph.preparation.psf.from_file.image_resampling`), and the
   wings of a PSF rescaled to the profile of the stars
-  (:func:`~baymorph.preparation.psf.from_file.wings_from_stars`).
+  (:func:`~baymorph.preparation.psf.from_file.wings_from_stars`);
+- :mod:`baymorph.preparation.psf.stars`, the selection of the stars of an
+  image for the way from the stars
+  (:func:`~baymorph.preparation.psf.stars.select_psf_stars`): the cuts of
+  the shape, the isolation and the excluded pixels, the peak in units of the
+  noise of the sky, the coverage, the size class of the target, the
+  point-source screen, and the fate of every candidate, with its settings
+  (:class:`~baymorph.preparation.psf.stars.StarSelectionSettings`) and its
+  product (:class:`~baymorph.preparation.psf.stars.StarSelection`);
+- :mod:`baymorph.preparation.psf.builder`, the way from the stars
+  (:func:`~baymorph.preparation.psf.builder.build_psf_from_stars`): the
+  weighted phase regression of the cores of the stars with its floor, its
+  leverage, its robust clipping and the coverage of the phases, blended into
+  the azimuthal profile of the stars
+  (:func:`~baymorph.preparation.psf.builder.star_profile`), with its settings
+  (:class:`~baymorph.preparation.psf.builder.StarsBuildSettings`), its
+  product and the state of its fit that the checks read
+  (:class:`~baymorph.preparation.psf.builder.StarsBuild`,
+  :class:`~baymorph.preparation.psf.builder.StarsFit`).
 
 The package exports the names that a user of the stage needs: the product,
 its checks and its use by the fit, the rendering domain, the way from a file
-and the values of its declarations. The common end of both ways, the rules
-that enter the identities and the numerical constants of the rules stay in
-their modules.
+and the values of its declarations, and the way from the stars with its
+selection and their settings. The common end of both ways, the rules that
+enter the identities and the numerical constants of the rules stay in their
+modules.
 
 A kernel that fails a check stops the stage with a
 :class:`~baymorph.preparation.psf.product.PSFStageError`, which carries the
@@ -56,6 +75,13 @@ until the switch to the new preparation.
 
 from __future__ import annotations
 
+from baymorph.preparation.psf.builder import (
+    StarsBuild,
+    StarsBuildSettings,
+    StarsFit,
+    build_psf_from_stars,
+    star_profile,
+)
 from baymorph.preparation.psf.domain import (
     DOMAIN_HIGH,
     DOMAIN_LOW,
@@ -86,6 +112,12 @@ from baymorph.preparation.psf.product import (
     check_structure,
     psf_from_product,
 )
+from baymorph.preparation.psf.stars import (
+    SCREENS,
+    StarSelection,
+    StarSelectionSettings,
+    select_psf_stars,
+)
 
 __all__ = [
     "DEFAULT_SUPPORT",
@@ -99,17 +131,26 @@ __all__ = [
     "RESAMPLINGS",
     "ROTATIONS",
     "SAMPLINGS",
+    "SCREENS",
     "WINGS",
     "ImagePSF",
     "PSFFile",
     "PSFStageError",
     "StarProfile",
+    "StarSelection",
+    "StarSelectionSettings",
+    "StarsBuild",
+    "StarsBuildSettings",
+    "StarsFit",
     "as_empirical_psf",
+    "build_psf_from_stars",
     "check_domain",
     "check_structure",
     "half_maximum_width",
     "image_resampling",
     "psf_from_file",
     "psf_from_product",
+    "select_psf_stars",
+    "star_profile",
     "wings_from_stars",
 ]

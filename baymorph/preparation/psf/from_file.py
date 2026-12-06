@@ -77,7 +77,6 @@ from baymorph.pipeline.empirical_psf_builder import (
     window_centroid,
 )
 from baymorph.preparation.identity import (
-    array_sha256,
     canonical_value,
     file_identity,
     stage_identity,
@@ -96,6 +95,7 @@ from baymorph.preparation.psf.product import (
     StarProfile,
     assemble_psf,
     checks_rule,
+    profile_settings,
 )
 from baymorph.rendering.effective_psf import SUBPIXEL_FACTOR
 
@@ -632,6 +632,49 @@ def image_resampling(opened: OpenedObservation) -> tuple[str, str | None]:
 # --- The rules ----------------------------------------------------------------------
 
 
+def wings_rule() -> dict[str, Any]:
+    """Return the rules of the wings of a PSF, as identities hold them.
+
+    The blend of the core into the wings and the rescaling of a file to the
+    profile of the stars (:func:`wings_from_stars`). Both routes enter these
+    rules in the identity of their product: the route from a file inside
+    :func:`rule`, the route from the stars beside its own rules, so that a
+    change of a constant of the wings changes the identities of both.
+
+    Returns
+    -------
+    dict
+        JSON-serializable: ``wing_start`` and ``wing_blend``, the blend of the
+        core into the wings, in pixels; ``ratio_inner_radius``,
+        ``footprint_margin`` and ``ratio_minimum_rings``, the rings of the
+        ratio of the stars to a file and the blend at the edge of its
+        footprint; ``encircled_radii``, the radii at which the encircled
+        energy is recorded; and ``wings``, the rule in words.
+    """
+    return {
+        "wing_start": WING_START,
+        "wing_blend": WING_BLEND,
+        "ratio_inner_radius": RATIO_INNER_RADIUS,
+        "footprint_margin": FOOTPRINT_MARGIN,
+        "ratio_minimum_rings": RATIO_MINIMUM_RINGS,
+        "encircled_radii": list(ENCIRCLED_RADII),
+        "wings": (
+            "ratio rings: the rings of the stars between ratio_inner_radius and "
+            "r_in - footprint_margin inside the support; ratio = stars / file, "
+            "each the ring mean over the flux in the window of the stars; "
+            "ratio(r) = c0 + c1 ln(r / r_ref) by weighted least squares, a "
+            "constant with fewer than ratio_minimum_rings rings; kernel = (1 - "
+            "b1) K + b1 ((1 - b2) ratio(d) K + b2 W(d)), b1 = clip((d - "
+            "wing_start) / wing_blend, 0, 1), b2 = clip((d - (r_in - "
+            "footprint_margin)) / footprint_margin, 0, 1) or 0 when r_in reaches "
+            "the half-side of the support, W the profile of the stars "
+            "interpolated linearly in radius, zero where negative and beyond its "
+            "last ring, times the window flux of the kernel; each phase "
+            "normalised to unit sum"
+        ),
+    }
+
+
 def rule() -> dict[str, Any]:
     """Return the rules of the route from a file, as its identity holds them.
 
@@ -641,10 +684,10 @@ def rule() -> dict[str, Any]:
         JSON-serializable: the constants of the module, the constants of the
         empirical PSF builder that the route uses (the blend of the core into
         the wings and the window centroid), the number of phases, the words
-        of the rules, and the calibration of the error bound of a file
-        sampled once per pixel, ``nyquist_calibration``. The rules of the
-        checks common to both routes are
-        :func:`~baymorph.preparation.psf.product.checks_rule`.
+        of the rules, the calibration of the error bound of a file sampled
+        once per pixel, ``nyquist_calibration``, and the rules of the wings,
+        :func:`wings_rule`, entry by entry. The rules of the checks common to
+        both routes are :func:`~baymorph.preparation.psf.product.checks_rule`.
     """
     return {
         "subpixel_factor": SUBPIXEL_FACTOR,
@@ -670,12 +713,6 @@ def rule() -> dict[str, Any]:
         "clipped_limit": CLIPPED_LIMIT,
         "total_sum_tolerance": TOTAL_SUM_TOLERANCE,
         "missing_light_limit": MISSING_LIGHT_LIMIT,
-        "wing_start": WING_START,
-        "wing_blend": WING_BLEND,
-        "ratio_inner_radius": RATIO_INNER_RADIUS,
-        "footprint_margin": FOOTPRINT_MARGIN,
-        "ratio_minimum_rings": RATIO_MINIMUM_RINGS,
-        "encircled_radii": list(ENCIRCLED_RADII),
         "drizzle_kernel_convention": DRIZZLE_KERNEL_CONVENTION,
         "drizzle_kernel_responses": dict(DRIZZLE_KERNEL_RESPONSES),
         "conversion": (
@@ -734,20 +771,7 @@ def rule() -> dict[str, Any]:
             "a missing light of at most missing_light_limit, measured for a total "
             "file and declared for a unit file"
         ),
-        "wings": (
-            "ratio rings: the rings of the stars between ratio_inner_radius and "
-            "r_in - footprint_margin inside the support; ratio = stars / file, "
-            "each the ring mean over the flux in the window of the stars; "
-            "ratio(r) = c0 + c1 ln(r / r_ref) by weighted least squares, a "
-            "constant with fewer than ratio_minimum_rings rings; kernel = (1 - "
-            "b1) K + b1 ((1 - b2) ratio(d) K + b2 W(d)), b1 = clip((d - "
-            "wing_start) / wing_blend, 0, 1), b2 = clip((d - (r_in - "
-            "footprint_margin)) / footprint_margin, 0, 1) or 0 when r_in reaches "
-            "the half-side of the support, W the profile of the stars "
-            "interpolated linearly in radius, zero where negative and beyond its "
-            "last ring, times the window flux of the kernel; each phase "
-            "normalised to unit sum"
-        ),
+        **wings_rule(),
     }
 
 
@@ -1071,7 +1095,7 @@ def psf_from_file(
         "resampling": resampling,
         "resampling_kernel": resampling_kernel,
         "target_position": None if target is None else list(target),
-        "star_profile": _profile_settings(star_profile),
+        "star_profile": profile_settings(star_profile),
         "rule": rule(),
         "checks": checks_rule(),
     }
@@ -2338,23 +2362,6 @@ def _wings_cube(cube: Any) -> FloatArray:
     return cube
 
 
-def _profile_settings(profile: StarProfile | None) -> dict[str, Any] | None:
-    """Return the part of the identity that a profile of the stars gives."""
-    if profile is None:
-        return None
-
-    return {
-        "radius": array_sha256(profile.radius),
-        "value": array_sha256(profile.value),
-        "error": array_sha256(profile.error),
-        "inner": array_sha256(profile.inner),
-        "outer": array_sha256(profile.outer),
-        "window_half_size": profile.window_half_size,
-        "correlation_factor": profile.correlation_factor,
-        "n_stars": profile.n_stars,
-    }
-
-
 # --- Validation helpers ------------------------------------------------------------
 
 
@@ -2438,4 +2445,5 @@ __all__ = [
     "psf_from_file",
     "rule",
     "wings_from_stars",
+    "wings_rule",
 ]

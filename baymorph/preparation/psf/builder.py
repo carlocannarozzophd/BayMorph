@@ -1,0 +1,2356 @@
+"""The PSF of an image from its stars: the way from the stars.
+
+The PSF stage delivers the effective PSF of an image at the 11 x 11 sub-pixel
+phases that the fit reads. This module makes it from the stars of the image
+that :func:`~baymorph.preparation.psf.stars.select_psf_stars` selected, with
+:func:`build_psf_from_stars`:
+
+1. every star is cut on a common footprint, the smallest half-size of the
+   selection, about the pixel nearest its window centroid, less the sky of a
+   ring far beyond its light, with the functions of the empirical PSF
+   builder (``far_sky``, ``star_window``), and normalised by its flux in the
+   footprint; a footprint smaller than the blend radius of 8 pixels is
+   refused, since the core would be lost between the footprint and 8 pixels;
+2. one weight per star, the inverse of the trace over the core (the pixels
+   within 8 pixels of the centre of the footprint) of the variance of its
+   normalised pixels: the sky, the light of the source through the declared
+   gain, and a floor ``eps`` proportional to the kernel. The floor is solved
+   first, before any clipping, from the exact expectation of the squared
+   residuals of the weighted phase regression, with the weights, the hat
+   matrix and the kernel computed again at each step;
+3. the leverage of every star in the regression; a star of leverage above
+   ``max_leverage`` stops the build;
+4. the robust regression of the core: a pixel whose residual is more than
+   ``clip_sigma`` standard deviations from zero, by the exact variance of the
+   residual, leaves the fit of that star at that pixel; the floor is solved
+   again on the pixels left; a star with more than ``max_clipped_share`` of
+   its core clipped is dropped, and the steps run again;
+5. the coverage of the phases: the weighted spread of the phases, the
+   inflation of the variance of the kernel at each of the 121 phases over
+   that of a weighted stack of the same stars, and the effective number of
+   stars;
+6. the kernel at every phase: the phase quadratic of the core, normalised on
+   the footprint, blended into the azimuthal profile of the stars between 6
+   and 8 pixels from the displaced centre, negative values set to zero, each
+   phase normalised, as the ``subpixel_kernels`` function of the empirical
+   PSF builder does;
+7. the azimuthal profile of the stars (:func:`star_profile`), with its
+   azimuthal modes, the uncertainty of its encircled energy and the flux that
+   setting its negative rings to zero adds;
+8. the record, with the interval of the floor from a parametric bootstrap
+   of steps 2 to 4;
+9. the identity, which holds the settings, the selection, the rules of this
+   way, of the wings and of the checks, the profile of the stars and the
+   digests of the image, the labels and the excluded pixels;
+10. the checks common to both ways
+    (:func:`~baymorph.preparation.psf.product.assemble_psf`).
+
+The quadratic model in the phase has an error of its own: without noise,
+with stars at uniform phases, it misses the exact kernel by about one per cent
+of the peak at the extreme phases for the widths of the validated domain, and
+the floor absorbs it. In practice the bounds on the leverage and on the
+inflation of the variance need at least 16 stars of similar weight, 20 to 24
+with skewed weights.
+
+Positions are 0-based pixel coordinates of the image, ``x`` along the
+columns. The phase of a star is ``(window_x - x, window_y - y)``, the pixel
+of the centre of its window less its window centroid, so that a star is the
+kernel at its phase: the convention of the cube. Every stop is a
+:class:`~baymorph.preparation.psf.product.PSFStageError` that carries the
+cause, the numbers, the remedy and the record built so far; the errors of the
+caller's arguments are plain :class:`TypeError` or :class:`ValueError`.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from numbers import Integral, Real
+from typing import Any
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+from scipy.optimize import brentq
+
+from baymorph.pipeline.empirical_psf_builder import (
+    CENTROID_MAX_ITERATIONS,
+    CENTROID_TOLERANCE,
+    MIN_RING_PIXELS,
+    SIGMA_CLIP,
+    WINDOW_SIGMA,
+    WING_BLEND,
+    WING_START,
+    BuilderSettings,
+    combine_profiles,
+    far_sky,
+    other_sources,
+    ring_profile,
+    star_window,
+    subpixel_kernels,
+    window_holds,
+)
+from baymorph.preparation.identity import array_sha256, stage_identity
+from baymorph.preparation.psf import stars as selection_rules
+from baymorph.preparation.psf.from_file import ENCIRCLED_RADII, wings_rule
+from baymorph.preparation.psf.product import (
+    DEFAULT_SUPPORT,
+    PSF_STAGE,
+    PSF_VERSION,
+    ImagePSF,
+    PSFStageError,
+    StarProfile,
+    assemble_psf,
+    checks_rule,
+    profile_settings,
+)
+from baymorph.preparation.psf.stars import StarSelection
+from baymorph.rendering.effective_psf import SUBPIXEL_FACTOR
+
+FloatArray = NDArray[np.float64]
+
+CORE_RADIUS = WING_START + WING_BLEND
+"""Radius, in pixels from the centre of the footprint, of the core: the
+pixels where the phase regression makes the kernel, and on which the
+weights, the floor and the clipping are measured. Beyond it the kernel is the
+azimuthal profile of the stars."""
+
+REGRESSION_TERMS = 6
+"""Number of coefficients of the quadratic in the phase,
+``(1, p_x, p_y, p_x**2, p_x p_y, p_y**2)``: the fewest stars that the
+regression needs."""
+
+FLOOR_TOLERANCE = 1.0e-4
+"""Change of the floor between two steps of the fixed point of the floor and
+the weights below which it has converged."""
+
+FLOOR_ITERATIONS = 20
+"""Largest number of steps of that fixed point; the record says whether it
+converged."""
+
+FLOOR_START = 1.0e-3
+"""First upper end of the search for the root of the equation of the floor,
+doubled until the root is bracketed."""
+
+FLOOR_LIMIT = 1.0
+"""Largest floor that the search brackets. Before the clipping, an outlier
+where the kernel nearly vanishes, such as a cosmic ray in the wing of a star,
+can keep the left side of the equation of the floor above its right side for
+every floor: the floor is then held at this limit, recorded as capped, so
+that the clipping sees the outlier, and solved again without it. A floor
+still capped after the clipping, a scatter of the stars about the phase model
+as large as the kernel itself, means that they do not share one PSF, and the
+build stops."""
+
+FLOOR_INTERVAL = (0.05, 0.95)
+"""Quantiles of the bootstrap replicates of the floor that bound its
+interval."""
+
+MODES = (1, 2, 3, 4, 5, 6, 7, 8)
+"""Azimuthal modes ``m`` whose amplitude in the profile of the stars is
+recorded: the spikes of the Hubble Space Telescope are ``m = 4`` and ``8``,
+the pattern of the James Webb Space Telescope ``m = 6``."""
+
+MODE_REACH = 30.0
+"""Radius, in pixels, out to which the azimuthal modes are recorded."""
+
+MODE_MINIMUM_PIXELS = 2 * MODES[-1] + 1
+"""Fewest free pixels of a ring of one star in which its modes are
+measured: enough to separate the cosine and the sine of the highest mode."""
+
+NEGATIVE_RINGS_LIMIT = 1.0e-3
+"""Share of the flux that setting the negative rings of the profile of the
+stars to zero may add without a warning."""
+
+PRACTICAL_MINIMUM = (
+    "at least 16 stars of similar weight, 20-24 with skewed weights: with fewer, "
+    "the bounds on the leverage and on the inflation of the variance refuse most "
+    "geometries of the phases"
+)
+"""The practical minimum of stars for the bounds of the regression, in words:
+with 12 stars of equal weight the two bounds together refuse 28 per cent of
+uniform random phase geometries, 4.4 per cent with 16; with log-normal
+weights of unit scatter, 19 per cent with 16 and 2.8 per cent with 24."""
+
+LEVERAGE_WORDS = (
+    "a star of leverage h shows a pixel outlier at clip_sigma standard deviations "
+    "of its residual only from clip_sigma / sqrt(1 - h) standard deviations of the "
+    "pixel up: from 22 at h = 0.95 and clip_sigma = 5"
+)
+"""Why the leverage is bounded, in words."""
+
+_FACTOR = SUBPIXEL_FACTOR
+_CENTRE = (SUBPIXEL_FACTOR - 1) // 2
+_PHASES = (np.arange(SUBPIXEL_FACTOR) - _CENTRE) / SUBPIXEL_FACTOR
+_GRID = np.array([(px, py) for py in _PHASES for px in _PHASES])
+"""The 121 phases of the cube, ``(p_x, p_y)``, row by row of the cube."""
+
+
+def _design(phases: FloatArray) -> FloatArray:
+    """Return the rows ``(1, p_x, p_y, p_x**2, p_x p_y, p_y**2)`` of phases."""
+    dx, dy = phases[:, 0], phases[:, 1]
+
+    return np.column_stack([np.ones_like(dx), dx, dy, dx**2, dx * dy, dy**2])
+
+
+_GRID_DESIGN = _design(_GRID)
+
+
+# --- The settings ---------------------------------------------------------------
+
+
+@dataclass(frozen=True, kw_only=True)
+class StarsBuildSettings:
+    """The settings of the build of the PSF from the stars.
+
+    The defaults are interim values, to be calibrated on synthetic fields.
+    ``gain`` has no default: declare it, or declare ``gain=None`` with
+    ``source_variance_absent=True``.
+
+    Parameters
+    ----------
+    support : int, default=DEFAULT_SUPPORT
+        Side, in pixels, of the kernel and of every phase; odd, and large
+        enough to hold the footprint of the stars.
+    gain : float or None
+        The effective gain ``g``, such that the variance of the light of a
+        source ``m`` is ``m / g`` in the units of the image squared; None
+        only with ``source_variance_absent``.
+    gain_source : str or None, default=None
+        Where the gain comes from, recorded; required with a gain.
+    source_variance_absent : bool, default=False
+        Declare that the light of the sources adds no variance, so that the
+        weights hold the sky and the floor only; the record keeps it as a
+        limitation.
+    min_effective_stars : float, default=6.0
+        Smallest effective number of stars, Kish's ``1 / sum(w_hat**2)``.
+    max_leverage : float, default=0.95
+        Largest leverage of a star in the phase regression, in ``(0, 1]``.
+    max_vif : float, default=1000.0
+        Largest inflation of the variance of the kernel at a phase over that
+        of the weighted stack of the same stars, at least 1.
+    min_phase_spread : float, default=0.1
+        Smallest weighted standard deviation of the phases along each axis,
+        in pixels.
+    clip_sigma : float, default=5.0
+        Residuals beyond this many standard deviations are clipped.
+    clip_iterations : int, default=3
+        Largest number of passes of the clipping, at least 0.
+    max_clipped_share : float, default=0.01
+        Largest share of the core of a star that may be clipped before the
+        star is dropped, in ``[0, 1)``.
+    floor_bootstrap : int, default=200
+        Number of bootstrap replicates of the interval of the floor; 0 skips
+        the interval.
+    seed : int or None, default=None
+        Seed of the bootstrap; required when ``floor_bootstrap`` is positive.
+    noise_correlation : array-like or None, default=None
+        The stationary correlation of the noise of the image on a square grid
+        of lags of odd side, 1 at its centre and symmetric under the
+        inversion of the lags, with a sum of at least 1. None declares white
+        noise. Its sum multiplies the variances of sums of pixels: the errors
+        of the profile of the stars are multiplied by its square root.
+    accept_outside_domain : bool, default=False
+        Accept a PSF whose width lies outside the domain where the rendering
+        was validated; the record keeps it.
+    sky_inner_radius, sky_outer_radius : float, default=80.0, 160.0
+        The ring of the sky of each star, in pixels, beyond its light and
+        beyond the half-side of the support.
+    mask_growth_pixels : int, default=5
+        Growth, in pixels, of the segments of the other sources masked in
+        the sky ring and in the profile of each star.
+
+    Raises
+    ------
+    TypeError
+        If a setting has the wrong type.
+    ValueError
+        If a setting is outside its range or contradicts another.
+    """
+
+    support: int = DEFAULT_SUPPORT
+    gain: float | None
+    gain_source: str | None = None
+    source_variance_absent: bool = False
+    min_effective_stars: float = 6.0
+    max_leverage: float = 0.95
+    max_vif: float = 1000.0
+    min_phase_spread: float = 0.1
+    clip_sigma: float = 5.0
+    clip_iterations: int = 3
+    max_clipped_share: float = 0.01
+    floor_bootstrap: int = 200
+    seed: int | None = None
+    noise_correlation: tuple[tuple[float, ...], ...] | None = field(
+        default=None, repr=False
+    )
+    accept_outside_domain: bool = False
+    sky_inner_radius: float = 80.0
+    sky_outer_radius: float = 160.0
+    mask_growth_pixels: int = 5
+
+    def __post_init__(self) -> None:
+        name = "StarsBuildSettings"
+        support = _count(f"{name}.support", self.support, least=1)
+
+        if support % 2 != 1 or support < 2 * int(CORE_RADIUS) + 1:
+            raise ValueError(
+                f"{name}.support must be odd and at least {2 * int(CORE_RADIUS) + 1} "
+                f"px, so that the core fits; got {support}."
+            )
+
+        object.__setattr__(self, "support", support)
+
+        for key in ("source_variance_absent", "accept_outside_domain"):
+            if not isinstance(getattr(self, key), bool):
+                raise TypeError(f"{name}.{key} must be a bool.")
+
+        if self.gain is None:
+            if not self.source_variance_absent:
+                raise ValueError(
+                    f"{name}.gain is None: declare the gain, or declare "
+                    "source_variance_absent=True to build without the variance of "
+                    "the light of the sources, which the record keeps."
+                )
+
+            if self.gain_source is not None:
+                raise ValueError(f"{name}.gain_source goes with a gain.")
+        else:
+            object.__setattr__(self, "gain", _positive(f"{name}.gain", self.gain))
+
+            if self.source_variance_absent:
+                raise ValueError(
+                    f"{name} declares a gain and source_variance_absent together."
+                )
+
+            if not isinstance(self.gain_source, str) or not self.gain_source.strip():
+                raise ValueError(
+                    f"{name}.gain_source must say where the gain comes from."
+                )
+
+        object.__setattr__(
+            self,
+            "min_effective_stars",
+            _positive(f"{name}.min_effective_stars", self.min_effective_stars),
+        )
+        leverage = _positive(f"{name}.max_leverage", self.max_leverage)
+
+        if leverage > 1.0:
+            raise ValueError(f"{name}.max_leverage must lie in (0, 1]; got {leverage}.")
+
+        object.__setattr__(self, "max_leverage", leverage)
+        vif = _positive(f"{name}.max_vif", self.max_vif)
+
+        if vif < 1.0:
+            raise ValueError(f"{name}.max_vif must be at least 1; got {vif}.")
+
+        object.__setattr__(self, "max_vif", vif)
+        spread = _finite(f"{name}.min_phase_spread", self.min_phase_spread)
+
+        if spread < 0.0:
+            raise ValueError(f"{name}.min_phase_spread must not be negative.")
+
+        object.__setattr__(self, "min_phase_spread", spread)
+        object.__setattr__(
+            self, "clip_sigma", _positive(f"{name}.clip_sigma", self.clip_sigma)
+        )
+        object.__setattr__(
+            self,
+            "clip_iterations",
+            _count(f"{name}.clip_iterations", self.clip_iterations, least=0),
+        )
+        share = _finite(f"{name}.max_clipped_share", self.max_clipped_share)
+
+        if not 0.0 <= share < 1.0:
+            raise ValueError(
+                f"{name}.max_clipped_share must lie in [0, 1); got {share}."
+            )
+
+        object.__setattr__(self, "max_clipped_share", share)
+        object.__setattr__(
+            self,
+            "floor_bootstrap",
+            _count(f"{name}.floor_bootstrap", self.floor_bootstrap, least=0),
+        )
+
+        if self.seed is not None:
+            object.__setattr__(self, "seed", _count(f"{name}.seed", self.seed, least=0))
+
+        if self.floor_bootstrap > 0 and self.seed is None:
+            raise ValueError(
+                f"{name}.seed is required for the bootstrap interval of the floor; "
+                "declare a seed, or floor_bootstrap=0 to skip the interval."
+            )
+
+        if self.noise_correlation is not None:
+            object.__setattr__(
+                self,
+                "noise_correlation",
+                _correlation_kernel(self.noise_correlation),
+            )
+
+        inner = _positive(f"{name}.sky_inner_radius", self.sky_inner_radius)
+        outer = _positive(f"{name}.sky_outer_radius", self.sky_outer_radius)
+
+        if not support // 2 < inner < outer:
+            raise ValueError(
+                f"{name} needs the half-side of the support, {support // 2} px, below "
+                f"sky_inner_radius, {inner} px, below sky_outer_radius, {outer} px."
+            )
+
+        object.__setattr__(self, "sky_inner_radius", inner)
+        object.__setattr__(self, "sky_outer_radius", outer)
+        object.__setattr__(
+            self,
+            "mask_growth_pixels",
+            _count(f"{name}.mask_growth_pixels", self.mask_growth_pixels, least=0),
+        )
+
+    @property
+    def correlation(self) -> FloatArray | None:
+        """The kernel of the noise correlation as an array, or None if white."""
+        if self.noise_correlation is None:
+            return None
+
+        return np.array(self.noise_correlation, dtype=np.float64)
+
+    @property
+    def correlation_factor(self) -> float:
+        """The square root of the sum of the noise correlation; 1 if white."""
+        kernel = self.correlation
+
+        return 1.0 if kernel is None else math.sqrt(float(kernel.sum()))
+
+    def builder_settings(self) -> BuilderSettings:
+        """Return the radii of the empirical PSF builder for these settings."""
+        return BuilderSettings(
+            sky_inner_radius=self.sky_inner_radius,
+            sky_outer_radius=self.sky_outer_radius,
+            mask_growth_pixels=self.mask_growth_pixels,
+            support_half_size=self.support // 2,
+        )
+
+    def as_record(self) -> dict[str, Any]:
+        """Return the settings as JSON-compatible data, the correlation by digest."""
+        kernel = self.correlation
+
+        return {
+            "support": self.support,
+            "gain": self.gain,
+            "gain_source": self.gain_source,
+            "source_variance_absent": self.source_variance_absent,
+            "min_effective_stars": self.min_effective_stars,
+            "max_leverage": self.max_leverage,
+            "max_vif": self.max_vif,
+            "min_phase_spread": self.min_phase_spread,
+            "clip_sigma": self.clip_sigma,
+            "clip_iterations": self.clip_iterations,
+            "max_clipped_share": self.max_clipped_share,
+            "floor_bootstrap": self.floor_bootstrap,
+            "seed": self.seed,
+            "noise_correlation": (
+                None
+                if kernel is None
+                else {
+                    "side": int(kernel.shape[0]),
+                    "sum": float(kernel.sum()),
+                    "digest": array_sha256(kernel),
+                }
+            ),
+            "accept_outside_domain": self.accept_outside_domain,
+            "sky_inner_radius": self.sky_inner_radius,
+            "sky_outer_radius": self.sky_outer_radius,
+            "mask_growth_pixels": self.mask_growth_pixels,
+        }
+
+
+def _correlation_kernel(value: Any) -> tuple[tuple[float, ...], ...]:
+    """Return a validated kernel of the noise correlation as nested tuples."""
+    kernel = np.asarray(value)
+
+    if kernel.dtype.kind not in "iuf":
+        raise TypeError(
+            "StarsBuildSettings.noise_correlation must hold real numbers; got dtype "
+            f"{kernel.dtype}."
+        )
+
+    kernel = np.asarray(kernel, dtype=np.float64)
+
+    if (
+        kernel.ndim != 2
+        or kernel.shape[0] != kernel.shape[1]
+        or kernel.shape[0] % 2 != 1
+    ):
+        raise ValueError(
+            "StarsBuildSettings.noise_correlation must be a square grid of lags of "
+            f"odd side; got the shape {kernel.shape}."
+        )
+
+    if not np.all(np.isfinite(kernel)):
+        raise ValueError("StarsBuildSettings.noise_correlation must be finite.")
+
+    centre = kernel.shape[0] // 2
+
+    if kernel[centre, centre] != 1.0:
+        raise ValueError(
+            "StarsBuildSettings.noise_correlation must be 1 at its centre, the "
+            f"correlation of a pixel with itself; got {kernel[centre, centre]!r}."
+        )
+
+    if np.max(np.abs(kernel - kernel[::-1, ::-1])) > 1.0e-12:
+        raise ValueError(
+            "StarsBuildSettings.noise_correlation must be symmetric under the "
+            "inversion of the lags, rho(-k) = rho(k), as a stationary correlation is."
+        )
+
+    total = float(kernel.sum())
+
+    if total < 1.0:
+        raise ValueError(
+            f"StarsBuildSettings.noise_correlation sums to {total:.6g}, below 1: the "
+            "errors of the profile of the stars are multiplied by the square root "
+            "of the sum, which may not lower them below those of white noise."
+        )
+
+    return tuple(tuple(float(item) for item in row) for row in kernel)
+
+
+# --- The rules ------------------------------------------------------------------
+
+
+def rule() -> dict[str, Any]:
+    """Return the rules of the way from the stars, as identities hold them.
+
+    Returns
+    -------
+    dict
+        JSON-serializable: the constants of this module and of the empirical
+        PSF builder that the way uses, the words of the weights, the floor,
+        the leverage, the clipping, the coverage of the phases, the kernels
+        and the profile, the practical minimum, and the rules of the
+        selection, :func:`baymorph.preparation.psf.stars.rule`. The rules of
+        the wings and of the checks common to both ways enter the identity
+        beside them.
+    """
+    return {
+        "subpixel_factor": SUBPIXEL_FACTOR,
+        "core_radius": CORE_RADIUS,
+        "wing_start": WING_START,
+        "wing_blend": WING_BLEND,
+        "regression_terms": REGRESSION_TERMS,
+        "window_sigma": WINDOW_SIGMA,
+        "window_centroid_tolerance": CENTROID_TOLERANCE,
+        "window_centroid_iterations": CENTROID_MAX_ITERATIONS,
+        "sky_clip_sigma": SIGMA_CLIP,
+        "min_ring_pixels": MIN_RING_PIXELS,
+        "floor_tolerance": FLOOR_TOLERANCE,
+        "floor_iterations": FLOOR_ITERATIONS,
+        "floor_start": FLOOR_START,
+        "floor_limit": FLOOR_LIMIT,
+        "floor_interval": list(FLOOR_INTERVAL),
+        "modes": list(MODES),
+        "mode_reach": MODE_REACH,
+        "mode_minimum_pixels": MODE_MINIMUM_PIXELS,
+        "negative_rings_limit": NEGATIVE_RINGS_LIMIT,
+        "encircled_radii": list(ENCIRCLED_RADII),
+        "stars": (
+            "the window of 2 half + 1 pixels about the pixel nearest the window "
+            "centroid of each star (Gaussian window of window_sigma px, iterated), "
+            "half the smallest half-size of the selection, less the sigma-clipped "
+            "median of its sky ring, divided by its sum F; the noise s of the star "
+            "is the sigma-clipped standard deviation of the ring; the phase is the "
+            "pixel of the centre of the window less the window centroid"
+        ),
+        "weights": (
+            "V_ik = s_i^2 / F_i^2 + max(K_ik, 0) / (g F_i) + eps^2 K_ik^2 on the "
+            "pixels within core_radius of the centre of the window, K the current "
+            "kernel at the phase of star i, started from the weighted mean of the "
+            "stars; w_i = 1 / sum_k V_ik; the coefficients of the phase quadratic "
+            "A = (X^T W X)^-1 X^T W, the hat matrix H = X A"
+        ),
+        "floor": (
+            "eps >= 0 solves sum r^2 / V(eps) = sum Var(r) / V(eps) over the core, "
+            "r = (I - H) p and Var(r_ik) = sum_j ((I - H)_ij)^2 V_jk(eps), with H, w "
+            "and K held at the current step; the weights and the kernel are "
+            "computed again and the equation solved again until eps moves by less "
+            "than floor_tolerance, in at most floor_iterations steps; eps = 0 when "
+            "the left side is below the right side at eps = 0; eps = floor_limit, "
+            "capped, when the left side stays above the right side up to it, which "
+            "the clipping then removes; a floor still capped after the clipping "
+            "stops the build"
+        ),
+        "leverage": (
+            "h_i = H_ii; refused above max_leverage; " + LEVERAGE_WORDS
+        ),
+        "clip": (
+            "z_ik = r_ik / sqrt(Var(r_ik)); a pixel with |z| > clip_sigma leaves the "
+            "fit of star i at pixel k, where the coefficients are computed again "
+            "with w_i = 0, and stays out; the floor is then solved again on the "
+            "pixels left, removed from both sides; at most clip_iterations passes; "
+            "a star with more than max_clipped_share of its core clipped is dropped "
+            "and the steps run again from the floor"
+        ),
+        "coverage": (
+            "the spread of the phases along each axis, the standard deviation "
+            "weighted by w / sum w, at least min_phase_spread; VIF(p) = (sum w) "
+            "x(p)^T (X^T W X)^-1 x(p) at the 121 phases at most max_vif; "
+            "sigma_K(p) = sqrt(x(p)^T (X^T W X)^-1 x(p)); N_eff = 1 / sum (w / sum "
+            "w)^2 at least min_effective_stars; the leverage is checked again on "
+            "the final weights"
+        ),
+        "kernels": (
+            "at each phase p the quadratic x(p)^T A p on the footprint, with the "
+            "coefficients of the clipped pixels, normalised on the footprint, "
+            "blended into the profile of the stars interpolated at the distance "
+            "from the displaced centre with the weight clip((d - wing_start) / "
+            "wing_blend, 0, 1), negative values set to zero, normalised; the "
+            "profile is set to zero where negative and beyond the last ring edge"
+        ),
+        "profile": (
+            "the sigma-clipped mean of each ring of each star over its flux F, the "
+            "inverse-variance mean over the stars, the errors multiplied by the "
+            "square root of the sum of the noise correlation; rings of 0.5 px out "
+            "to 8 px, 1 px to 20 px, 2 px to 40 px and 4 px beyond"
+        ),
+        "bootstrap": (
+            "replicates p* = the fitted kernel at the phase of each star plus "
+            "independent Gaussian noise of variance V(eps_hat) on the core; each "
+            "repeats the floor and the clipping on the kept stars; the interval is "
+            "the floor_interval quantiles of the replicates"
+        ),
+        "practical_minimum": PRACTICAL_MINIMUM,
+        "selection": selection_rules.rule(),
+    }
+
+
+# --- The products ---------------------------------------------------------------
+
+
+@dataclass(frozen=True, eq=False)
+class StarsFit:
+    """The state of the regression of the stars that the checks of a PSF read.
+
+    It is kept in memory beside the product and never stored. Every array is
+    a read-only float64 copy, except ``clipped`` and ``core`` (bool) and
+    ``labels`` (int64). ``N`` is the number of stars kept and ``S`` the side
+    of their footprint, ``2 half + 1``.
+
+    Parameters
+    ----------
+    windows : ndarray
+        The normalised windows ``p_i``, shaped ``(N, S, S)``: the windows less
+        their sky, each divided by its sum.
+    variances : ndarray
+        The variance ``V_ik`` of every pixel of every window at the final
+        floor, shaped ``(N, S, S)``; its sum over the core is ``1 / w_i``.
+    phases : ndarray
+        The phase of every star, ``(N, 2)``, ``(p_x, p_y)`` in pixels.
+    positions : ndarray
+        The window centroid of every star, ``(N, 2)``, ``(x, y)`` in pixels of
+        the image.
+    fluxes, skies, noises : ndarray
+        The sum ``F_i`` of each window less its sky, the sky and the noise
+        ``s_i`` of its far ring, each ``(N,)``, in the units of the image.
+    labels : ndarray
+        The labels of the stars in the segmentation, ``(N,)``.
+    design : ndarray
+        The rows ``(1, p_x, p_y, p_x**2, p_x p_y, p_y**2)`` of the stars,
+        ``(N, 6)``.
+    weights : ndarray
+        The weights ``w_i = 1 / sum_core V_ik``, not normalised, ``(N,)``.
+    clipped : ndarray of bool
+        The pixels that left the fit of each star, ``(N, S, S)``.
+    coefficients : ndarray
+        The coefficients of the phase quadratic at every pixel,
+        ``(6, N, S, S)``: the weight of star ``i`` in the kernel at phase
+        ``p`` and pixel ``k`` is ``sum_m x_m(p) coefficients[m, i, k]``,
+        which sums to 1 over the stars at every phase and pixel.
+    hat : ndarray
+        The hat matrix of the regression without the clipped pixels,
+        ``(N, N)``.
+    leverages : ndarray
+        Its diagonal, ``(N,)``.
+    floor : float
+        The floor ``eps``.
+    half : int
+        The half-size of the footprint, in pixels.
+    core : ndarray of bool
+        The pixels of the footprint within the core radius of its centre,
+        ``(S, S)``.
+    ring_edges : ndarray
+        The edges of the rings of the profiles, ``(R + 1,)``, in pixels.
+    ring_radius, ring_value, ring_error : ndarray
+        The ring profile of every star, ``(N, R)``: the mean radius, the mean
+        over the flux of the star and its standard error of every ring, NaN
+        where the star does not measure the ring.
+    profile : StarProfile
+        The azimuthal profile of the stars, for the wings.
+    noise_correlation : ndarray or None
+        The declared kernel of the noise correlation, or None for white
+        noise.
+    gain : float or None
+        The declared gain, or None.
+
+    Raises
+    ------
+    ValueError
+        If the shapes of the arrays do not agree.
+    """
+
+    windows: FloatArray = field(repr=False)
+    variances: FloatArray = field(repr=False)
+    phases: FloatArray = field(repr=False)
+    positions: FloatArray = field(repr=False)
+    fluxes: FloatArray = field(repr=False)
+    skies: FloatArray = field(repr=False)
+    noises: FloatArray = field(repr=False)
+    labels: NDArray[np.int64] = field(repr=False)
+    design: FloatArray = field(repr=False)
+    weights: FloatArray = field(repr=False)
+    clipped: NDArray[np.bool_] = field(repr=False)
+    coefficients: FloatArray = field(repr=False)
+    hat: FloatArray = field(repr=False)
+    leverages: FloatArray = field(repr=False)
+    floor: float
+    half: int
+    core: NDArray[np.bool_] = field(repr=False)
+    ring_edges: FloatArray = field(repr=False)
+    ring_radius: FloatArray = field(repr=False)
+    ring_value: FloatArray = field(repr=False)
+    ring_error: FloatArray = field(repr=False)
+    profile: StarProfile = field(repr=False)
+    noise_correlation: FloatArray | None = field(repr=False)
+    gain: float | None
+
+    def __post_init__(self) -> None:
+        count = len(self.windows)
+        side = 2 * int(self.half) + 1
+        shapes = {
+            "windows": (count, side, side),
+            "variances": (count, side, side),
+            "phases": (count, 2),
+            "positions": (count, 2),
+            "fluxes": (count,),
+            "skies": (count,),
+            "noises": (count,),
+            "labels": (count,),
+            "design": (count, REGRESSION_TERMS),
+            "weights": (count,),
+            "clipped": (count, side, side),
+            "coefficients": (REGRESSION_TERMS, count, side, side),
+            "hat": (count, count),
+            "leverages": (count,),
+            "core": (side, side),
+        }
+
+        for name, shape in shapes.items():
+            array = np.asarray(getattr(self, name))
+
+            if array.shape != shape:
+                raise ValueError(
+                    f"StarsFit.{name} must have the shape {shape}; got {array.shape}."
+                )
+
+            if array.dtype == np.bool_:
+                kind = np.bool_
+            elif name == "labels":
+                kind = np.int64
+            else:
+                kind = np.float64
+
+            copy = np.array(array, dtype=kind, copy=True)
+            copy.setflags(write=False)
+            object.__setattr__(self, name, copy)
+
+        rings = len(self.ring_edges) - 1
+
+        for name in ("ring_radius", "ring_value", "ring_error"):
+            array = np.array(getattr(self, name), dtype=np.float64, copy=True)
+
+            if array.shape != (count, rings):
+                raise ValueError(
+                    f"StarsFit.{name} must have the shape {(count, rings)}; got "
+                    f"{array.shape}."
+                )
+
+            array.setflags(write=False)
+            object.__setattr__(self, name, array)
+
+        edges = np.array(self.ring_edges, dtype=np.float64, copy=True)
+        edges.setflags(write=False)
+        object.__setattr__(self, "ring_edges", edges)
+
+        if self.noise_correlation is not None:
+            kernel = np.array(self.noise_correlation, dtype=np.float64, copy=True)
+            kernel.setflags(write=False)
+            object.__setattr__(self, "noise_correlation", kernel)
+
+
+@dataclass(frozen=True, eq=False)
+class StarsBuild:
+    """The PSF made from the stars of an image, with the state of its fit.
+
+    Parameters
+    ----------
+    psf : ImagePSF
+        The product of the stage, of the route ``"stars"``.
+    fit : StarsFit
+        The state of the regression of the stars, which the checks of a PSF
+        against the stars read; kept in memory, never stored.
+    """
+
+    psf: ImagePSF
+    fit: StarsFit
+
+
+# --- The stars on the footprint ---------------------------------------------------
+
+
+def _footprint_core(half: int) -> NDArray[np.bool_]:
+    """Return the pixels of a footprint within the core radius of its centre."""
+    offsets = np.arange(-half, half + 1, dtype=float)
+
+    return np.hypot(offsets[None, :], offsets[:, None]) <= CORE_RADIUS
+
+
+def _extract(
+    data: FloatArray,
+    segments: NDArray[np.int64],
+    mask: NDArray[np.bool_],
+    stars: Sequence[Mapping[str, Any]],
+    half: int,
+    radii: BuilderSettings,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return the usable stars on the footprint and the entry of every star."""
+    no_data = mask if np.any(mask) else None
+    usable: list[dict[str, Any]] = []
+    entries: list[dict[str, Any]] = []
+
+    for index, star in enumerate(stars):
+        x, y = float(star["x"]), float(star["y"])
+        half_size = int(star["half_size"])
+        entry: dict[str, Any] = {
+            "index": index,
+            "label": int(star["label"]),
+            "x": x,
+            "y": y,
+            "half_size": half_size,
+            "fate": "kept",
+        }
+        entries.append(entry)
+
+        if window_holds(mask, x=x, y=y, half_size=half_size):
+            raise PSFStageError(
+                f"The cutout of the star of label {entry['label']} at ({x:.1f}, "
+                f"{y:.1f}) holds excluded pixels: the selection was made with "
+                "another mask of excluded pixels. Select the stars again with the "
+                "mask of this build.",
+                record={"stars": entries},
+            )
+
+        try:
+            sky = far_sky(data, segments, x, y, radii, no_data)
+        except ValueError as error:
+            entry.update(fate="dropped", cut="sky_ring", reason=str(error))
+            continue
+
+        entry["sky"], entry["noise"] = sky
+
+        if not sky[1] > 0.0:
+            entry.update(
+                fate="dropped",
+                cut="no_sky_noise",
+                reason="the sky ring of the star holds no noise",
+            )
+            continue
+
+        try:
+            window = star_window(data, star, half, sky)
+        except (ValueError, RuntimeError) as error:
+            entry.update(fate="dropped", cut="centroid", reason=str(error))
+            continue
+
+        if window is None:
+            entry.update(
+                fate="dropped",
+                cut="window",
+                reason=(
+                    "its window leaves its cutout or holds no positive flux above "
+                    "the sky"
+                ),
+            )
+            continue
+
+        entry.update(
+            centroid=[window["x"], window["y"]],
+            phase=[float(value) for value in window["phase"]],
+            flux=window["flux"],
+        )
+        usable.append({**window, "entry": entry})
+
+    return usable, entries
+
+
+def _ring_profiles(
+    data: FloatArray,
+    segments: NDArray[np.int64],
+    mask: NDArray[np.bool_],
+    usable: Sequence[Mapping[str, Any]],
+    radii: BuilderSettings,
+) -> list[dict[str, FloatArray]]:
+    """Return the ring profile of every usable star."""
+    no_data = mask if np.any(mask) else None
+
+    return [ring_profile(data, segments, star, radii, no_data) for star in usable]
+
+
+def _combined_profile(
+    profiles: Sequence[Mapping[str, FloatArray]],
+    edges: FloatArray,
+    half: int,
+    factor: float,
+) -> StarProfile:
+    """Return the azimuthal profile of the stars from their ring profiles."""
+    combined = combine_profiles(list(profiles))
+    measured = np.isfinite(np.array([profile["value"] for profile in profiles]))
+    rings = np.flatnonzero(measured.any(axis=0))
+
+    return StarProfile(
+        radius=combined["radius"],
+        value=combined["value"],
+        error=combined["error"] * factor,
+        window_half_size=half,
+        correlation_factor=factor,
+        n_stars=len(profiles),
+        inner=edges[rings],
+        outer=edges[rings + 1],
+    )
+
+
+def star_profile(
+    image: ArrayLike,
+    stars: Sequence[Mapping[str, Any]],
+    *,
+    labels: ArrayLike,
+    excluded: ArrayLike,
+    half: int,
+    settings: StarsBuildSettings,
+) -> StarProfile:
+    """Return the azimuthal profile of stars, for the wings of a PSF.
+
+    Each star is cut on the footprint of half-size ``half`` about the pixel
+    nearest its window centroid, less the sky of its far ring, as the way
+    from the stars cuts it; its profile is the sigma-clipped mean of each ring
+    about its window centroid divided by its flux in the footprint, the
+    other sources and the excluded pixels left out; the profiles of the
+    stars are combined by their inverse variances, and the errors multiplied
+    by the square root of the sum of the noise correlation. A star that the
+    way from the stars cannot use is left out.
+
+    Parameters
+    ----------
+    image : array-like
+        The image, sky included; finite outside the excluded pixels.
+    stars : sequence of Mapping
+        The stars, each with ``label``, ``x``, ``y`` and ``half_size``, as
+        :class:`~baymorph.preparation.psf.stars.StarSelection` holds them.
+    labels : array-like of int
+        The segmentation of the detection, the shape of ``image``.
+    excluded : array-like of bool
+        The excluded pixels, ``True`` = excluded.
+    half : int
+        The half-size of the footprint in which the flux of each star is
+        measured, in pixels.
+    settings : StarsBuildSettings
+        The radii of the sky ring, the growth of the masks, the support,
+        which sets the reach of the rings, and the noise correlation.
+
+    Returns
+    -------
+    StarProfile
+        The profile per unit flux in the footprint.
+
+    Raises
+    ------
+    TypeError
+        If an argument has the wrong type.
+    ValueError
+        If an array has the wrong shape or ``half`` is not a positive integer.
+    PSFStageError
+        If no star can be used, or a cutout holds excluded pixels.
+    """
+    if not isinstance(settings, StarsBuildSettings):
+        raise TypeError(
+            f"star_profile takes StarsBuildSettings, not {type(settings).__name__}."
+        )
+
+    data, segments, mask = _arrays(image, labels, excluded)
+    half = _count("half", half, least=1)
+    stars = _stars(stars)
+    radii = settings.builder_settings()
+    usable, entries = _extract(data, segments, mask, stars, half, radii)
+
+    if not usable:
+        raise PSFStageError(
+            "No star can be used for the profile of the stars: every star was "
+            "dropped by its sky ring or its window. Select other stars.",
+            record={"stars": entries},
+        )
+
+    profiles = _ring_profiles(data, segments, mask, usable, radii)
+
+    return _combined_profile(
+        profiles, radii.ring_edges, half, settings.correlation_factor
+    )
+
+
+# --- The regression of the core ---------------------------------------------------
+
+
+class _NumericalStop(Exception):
+    """A numerical failure of the regression, made a stop where the record is.
+
+    Parameters
+    ----------
+    message : str
+        The cause and the remedy.
+    numbers : Mapping
+        The numbers of the failure, JSON-compatible.
+    """
+
+    def __init__(self, message: str, numbers: Mapping[str, Any]) -> None:
+        super().__init__(message)
+        self.numbers = dict(numbers)
+
+
+class _Regression:
+    """The weighted phase regression of one step, pixel by pixel.
+
+    The pixels of a star that were clipped take no part in the regression at
+    those pixels: the pixels are grouped by the set of stars clipped there,
+    and each group has its own coefficients ``A`` and hat matrix ``H``.
+    """
+
+    def __init__(
+        self, design: FloatArray, weights: FloatArray, clip: NDArray[np.bool_]
+    ) -> None:
+        count = design.shape[0]
+        patterns, inverse = np.unique(clip.T, axis=0, return_inverse=True)
+        self.inverse = np.asarray(inverse).reshape(-1)
+        self.patterns = patterns
+        self.coefficients = np.empty((len(patterns), REGRESSION_TERMS, count))
+        self.hats = np.empty((len(patterns), count, count))
+
+        for index, pattern in enumerate(patterns):
+            self.coefficients[index] = _coefficients(design, weights, pattern)
+            self.hats[index] = design @ self.coefficients[index]
+
+        self.global_coefficients = _coefficients(
+            design, weights, np.zeros(count, dtype=bool)
+        )
+        self.hat = design @ self.global_coefficients
+        self._groups = [
+            (index, np.flatnonzero(self.inverse == index))
+            for index in range(len(self.patterns))
+        ]
+        self._complements: dict[int, FloatArray] = {}
+
+    def groups(self) -> list[tuple[int, NDArray[np.intp]]]:
+        """Return each group of pixels with the index of its coefficients."""
+        return self._groups
+
+    def complement(self, index: int) -> FloatArray:
+        """Return ``((I - H)_ij)^2`` of a group, elementwise."""
+        if index not in self._complements:
+            count = self.hat.shape[0]
+            self._complements[index] = (np.eye(count) - self.hats[index]) ** 2
+
+        return self._complements[index]
+
+    def fitted(self, values: FloatArray) -> FloatArray:
+        """Return the fitted values of every star at every pixel, ``H p``."""
+        result = np.empty_like(values)
+
+        for index, pixels in self.groups():
+            result[:, pixels] = self.hats[index] @ values[:, pixels]
+
+        return result
+
+    def residual_variance(
+        self, variances: FloatArray, pixels: NDArray[np.bool_]
+    ) -> FloatArray:
+        """Return ``sum_j ((I - H)_ij)^2 V_jk`` at the chosen pixels, else NaN."""
+        result = np.full_like(variances, np.nan)
+
+        for index, group in self.groups():
+            chosen = group[pixels[group]]
+
+            if chosen.size:
+                result[:, chosen] = self.complement(index) @ variances[:, chosen]
+
+        return result
+
+    def per_pixel(self) -> FloatArray:
+        """Return the coefficients of every pixel, ``(6, N, P)``."""
+        count = self.hat.shape[0]
+        result = np.empty((REGRESSION_TERMS, count, self.inverse.size))
+
+        for index, pixels in self.groups():
+            result[:, :, pixels] = self.coefficients[index][:, :, None]
+
+        return result
+
+
+def _coefficients(
+    design: FloatArray, weights: FloatArray, clipped: NDArray[np.bool_]
+) -> FloatArray:
+    """Return the coefficients ``(X^T W X)^-1 X^T W`` without the clipped stars."""
+    used = np.where(clipped, 0.0, weights)
+    left = int(np.count_nonzero(used > 0.0))
+
+    if left < REGRESSION_TERMS:
+        raise _NumericalStop(
+            f"At a pixel of the core only {left} stars are left after the clipping, "
+            f"fewer than the {REGRESSION_TERMS} coefficients of the phase "
+            "quadratic. Use more stars, or the PSF from a file.",
+            {"stars_left": left},
+        )
+
+    normal = design.T @ (used[:, None] * design)
+
+    try:
+        return np.linalg.solve(normal, design.T * used)
+    except np.linalg.LinAlgError as error:
+        raise _NumericalStop(
+            "The phase regression is singular: the phases of the stars do not "
+            "determine the six coefficients of the quadratic. Use stars of more "
+            "varied phases, more stars, or the PSF from a file.",
+            {"stars_left": left},
+        ) from error
+
+
+@dataclass
+class _Step:
+    """The state of the regression at one floor."""
+
+    floor: float
+    bound: str
+    iterations: int
+    converged: bool
+    history: list[float]
+    weights: FloatArray
+    regression: _Regression
+    kernel: FloatArray
+    fitted: FloatArray
+    variances: FloatArray
+    residual_variance: FloatArray
+    z: FloatArray
+
+
+def _start_kernel(
+    values: FloatArray, sky: FloatArray, poisson: FloatArray, core: NDArray[np.bool_]
+) -> tuple[FloatArray, FloatArray]:
+    """Return the weighted mean of the stars, the kernel of the first step.
+
+    The weights are those of the mean of the stars without a floor; they are
+    returned with the kernel.
+    """
+    mean = values.mean(axis=0)
+    variances = sky[:, None] + poisson[:, None] * np.clip(mean, 0.0, None)[None, :]
+    weights = 1.0 / variances[:, core].sum(axis=1)
+    stack = (weights / weights.sum()) @ values
+
+    return np.broadcast_to(stack, values.shape).copy(), weights
+
+
+def _variances(
+    kernel: FloatArray, sky: FloatArray, poisson: FloatArray, floor: float
+) -> FloatArray:
+    """Return ``V_ik`` for the kernel at the phase of each star."""
+    return (
+        sky[:, None]
+        + poisson[:, None] * np.clip(kernel, 0.0, None)
+        + floor**2 * kernel**2
+    )
+
+
+def _floor_root(
+    residuals: FloatArray,
+    regression: _Regression,
+    kernel: FloatArray,
+    sky: FloatArray,
+    poisson: FloatArray,
+    used: NDArray[np.bool_],
+    core: NDArray[np.bool_],
+) -> tuple[float, str]:
+    """Return the floor and how it was found.
+
+    ``"root"``, a root of the equation; ``"truncated_at_zero"``, zero when the
+    left side lies below the right side at zero; ``"capped_at_limit"``,
+    :data:`FLOOR_LIMIT` when the left side stays above the right side up to
+    it.
+    """
+    base = _variances(kernel, sky, poisson, 0.0)
+    slope = kernel**2
+    base_spread = regression.residual_variance(base, core)
+    slope_spread = regression.residual_variance(slope, core)
+    chosen = used & core[None, :]
+    left = residuals[chosen] ** 2 - base_spread[chosen]
+    rise = slope_spread[chosen]
+    v0 = base[chosen]
+    q = slope[chosen]
+
+    def balance(floor: float) -> float:
+        squared = floor * floor
+
+        return float(np.sum((left - squared * rise) / (v0 + squared * q)))
+
+    if balance(0.0) <= 0.0:
+        return 0.0, "truncated_at_zero"
+
+    low, high = 0.0, FLOOR_START
+
+    while balance(high) > 0.0:
+        if high >= FLOOR_LIMIT:
+            return FLOOR_LIMIT, "capped_at_limit"
+
+        low, high = high, min(2.0 * high, FLOOR_LIMIT)
+
+    return float(brentq(balance, low, high, xtol=1.0e-12)), "root"
+
+
+def _solve_floor(
+    values: FloatArray,
+    sky: FloatArray,
+    poisson: FloatArray,
+    design: FloatArray,
+    clip: NDArray[np.bool_],
+    core: NDArray[np.bool_],
+    *,
+    floor: float,
+    kernel: FloatArray,
+) -> _Step:
+    """Solve the fixed point of the floor and the weights, the clip held."""
+    history: list[float] = []
+    converged = False
+    bound = "root"
+    iterations = 0
+
+    for iterations in range(1, FLOOR_ITERATIONS + 1):
+        variances = _variances(kernel, sky, poisson, floor)
+        weights = 1.0 / variances[:, core].sum(axis=1)
+        regression = _Regression(design, weights, clip)
+        fitted = regression.fitted(values)
+        residuals = values - fitted
+        new, bound = _floor_root(
+            residuals, regression, kernel, sky, poisson, ~clip, core
+        )
+        history.append(new)
+        kernel = fitted
+        moved = abs(new - floor)
+        floor = new
+
+        if moved < FLOOR_TOLERANCE:
+            converged = True
+            break
+
+    variances = _variances(kernel, sky, poisson, floor)
+    weights = 1.0 / variances[:, core].sum(axis=1)
+    regression = _Regression(design, weights, clip)
+    fitted = regression.fitted(values)
+    spread = regression.residual_variance(variances, core)
+    z = np.where(core[None, :], (values - fitted) / np.sqrt(spread), np.nan)
+
+    return _Step(
+        floor=floor,
+        bound=bound,
+        iterations=iterations,
+        converged=converged,
+        history=history,
+        weights=weights,
+        regression=regression,
+        kernel=kernel,
+        fitted=fitted,
+        variances=variances,
+        residual_variance=spread,
+        z=z,
+    )
+
+
+def _clip_passes(
+    step: _Step,
+    values: FloatArray,
+    sky: FloatArray,
+    poisson: FloatArray,
+    design: FloatArray,
+    core: NDArray[np.bool_],
+    settings: StarsBuildSettings,
+    passes: list[dict[str, Any]],
+) -> tuple[_Step, NDArray[np.bool_], bool]:
+    """Clip the outlying pixels, solving the floor again after each pass.
+
+    Each pass is appended to ``passes`` before the floor is solved again, so
+    that a stop carries the passes that led to it.
+    """
+    clip = np.zeros(values.shape, dtype=bool)
+
+    for number in range(1, settings.clip_iterations + 1):
+        new = ~clip & _outliers(step, core, settings)
+
+        if not new.any():
+            return step, clip, True
+
+        clip |= new
+        stars, pixels = np.nonzero(new)
+        passes.append(
+            {
+                "pass": number,
+                "clipped": [
+                    [int(star), int(pixel), float(step.z[star, pixel])]
+                    for star, pixel in zip(stars, pixels, strict=True)
+                ],
+            }
+        )
+        step = _solve_floor(
+            values,
+            sky,
+            poisson,
+            design,
+            clip,
+            core,
+            floor=step.floor,
+            kernel=step.kernel,
+        )
+        passes[-1]["floor"] = step.floor
+
+    left = ~clip & _outliers(step, core, settings)
+
+    return step, clip, not left.any()
+
+
+def _outliers(
+    step: _Step, core: NDArray[np.bool_], settings: StarsBuildSettings
+) -> NDArray[np.bool_]:
+    """Return the pixels of the core whose residual exceeds the clip."""
+    return core[None, :] & (np.abs(np.nan_to_num(step.z)) > settings.clip_sigma)
+
+
+def _phase_coverage(
+    design: FloatArray, phases: FloatArray, weights: FloatArray
+) -> dict[str, Any]:
+    """Return the spread, the inflation of the variance and ``N_eff``."""
+    shares = weights / weights.sum()
+    mean = shares @ phases
+    spread = np.sqrt(shares @ (phases - mean) ** 2)
+    normal = design.T @ (weights[:, None] * design)
+
+    try:
+        inverse = np.linalg.solve(normal, np.eye(REGRESSION_TERMS))
+    except np.linalg.LinAlgError:
+        inverse = None
+
+    if inverse is None:
+        quadratic = np.full(len(_GRID), np.inf)
+    else:
+        quadratic = np.einsum("pi,ij,pj->p", _GRID_DESIGN, inverse, _GRID_DESIGN)
+
+    finite = np.all(np.isfinite(quadratic)) and np.all(quadratic > 0.0)
+    vif = weights.sum() * quadratic
+
+    return {
+        "spread": [float(value) for value in spread],
+        "vif": [float(value) for value in vif] if finite else None,
+        "vif_max": float(vif.max()) if finite else None,
+        "sigma_k": [float(value) for value in np.sqrt(quadratic)] if finite else None,
+        "n_effective": float(1.0 / np.sum(shares**2)),
+        "phases": "the 121 phases of the cube, row by row: p_y outer, p_x inner",
+    }
+
+
+def _check_leverage(
+    leverages: FloatArray,
+    labels: Sequence[int],
+    settings: StarsBuildSettings,
+    record: Mapping[str, Any],
+    when: str,
+) -> None:
+    """Stop when the largest leverage exceeds its bound."""
+    worst = int(np.argmax(leverages))
+
+    if leverages[worst] > settings.max_leverage:
+        raise PSFStageError(
+            f"The star of label {labels[worst]} has a leverage of "
+            f"{leverages[worst]:.4f} in the phase regression {when}, above "
+            f"max_leverage = {settings.max_leverage:g}: {LEVERAGE_WORDS}. Use more "
+            f"stars ({PRACTICAL_MINIMUM}), or the PSF from a file.",
+            record=record,
+        )
+
+
+def _check_coverage(
+    coverage: Mapping[str, Any],
+    settings: StarsBuildSettings,
+    record: Mapping[str, Any],
+) -> None:
+    """Stop when the phases do not cover the cube, or too few stars count."""
+    spread = coverage["spread"]
+
+    if min(spread) < settings.min_phase_spread:
+        raise PSFStageError(
+            f"The weighted spread of the phases of the stars is ({spread[0]:.3f}, "
+            f"{spread[1]:.3f}) px, below min_phase_spread = "
+            f"{settings.min_phase_spread:g} px along an axis: the stars do not "
+            "sample the sub-pixel phases. Use more stars "
+            f"({PRACTICAL_MINIMUM}), or the PSF from a file.",
+            record=record,
+        )
+
+    vif = coverage["vif_max"]
+
+    if vif is None or vif > settings.max_vif:
+        shown = "not finite" if vif is None else f"{vif:.3g}"
+        raise PSFStageError(
+            f"The variance of the kernel at a phase is {shown} times that of a "
+            f"weighted stack of the same stars, above max_vif = "
+            f"{settings.max_vif:g}: the phases of the stars do not determine the "
+            "phase quadratic there. Use more stars "
+            f"({PRACTICAL_MINIMUM}), or the PSF from a file.",
+            record=record,
+        )
+
+    if coverage["n_effective"] < settings.min_effective_stars:
+        raise PSFStageError(
+            f"The effective number of stars is {coverage['n_effective']:.2f}, below "
+            f"min_effective_stars = {settings.min_effective_stars:g}: a few stars "
+            "carry most of the weight. Select a larger region with more stars, or "
+            "use the PSF from a file.",
+            record=record,
+        )
+
+
+@dataclass
+class _CoreFit:
+    """The result of the robust regression of the core."""
+
+    active: NDArray[np.intp]
+    step: _Step
+    clip: NDArray[np.bool_]
+    floor_before_clip: float
+    passes: list[dict[str, Any]]
+    clip_converged: bool
+    coverage: dict[str, Any]
+    runs: list[dict[str, Any]]
+
+
+def _fit_core(
+    windows: FloatArray,
+    fluxes: FloatArray,
+    noises: FloatArray,
+    phases: FloatArray,
+    labels: Sequence[int],
+    core: NDArray[np.bool_],
+    gain: float | None,
+    settings: StarsBuildSettings,
+    record: dict[str, Any],
+) -> _CoreFit:
+    """Run steps 2 to 5 on the normalised windows of the stars.
+
+    ``windows`` is ``(N, P)``, the normalised windows flattened, and ``core``
+    ``(P,)``. The runs of the regression, one per set of stars, are appended
+    to ``record["runs"]`` as they go, so that every stop carries them.
+    """
+    try:
+        return _runs(
+            windows, fluxes, noises, phases, labels, core, gain, settings, record
+        )
+    except _NumericalStop as error:
+        raise PSFStageError(
+            str(error), record={**record, "stop": error.numbers}
+        ) from error
+
+
+def _runs(
+    windows: FloatArray,
+    fluxes: FloatArray,
+    noises: FloatArray,
+    phases: FloatArray,
+    labels: Sequence[int],
+    core: NDArray[np.bool_],
+    gain: float | None,
+    settings: StarsBuildSettings,
+    record: dict[str, Any],
+) -> _CoreFit:
+    """Run the regression again on the stars left until no star is dropped."""
+    runs: list[dict[str, Any]] = record.setdefault("runs", [])
+    active = np.arange(len(windows))
+    labels = [int(label) for label in labels]
+
+    while True:
+        names = [labels[index] for index in active]
+
+        if active.size < REGRESSION_TERMS:
+            raise PSFStageError(
+                f"Only {active.size} stars are left, fewer than the "
+                f"{REGRESSION_TERMS} coefficients of the phase quadratic. Use more "
+                f"stars ({PRACTICAL_MINIMUM}), or the PSF from a file.",
+                record=record,
+            )
+
+        values = windows[active]
+        sky = (noises[active] / fluxes[active]) ** 2
+        poisson = (
+            np.zeros(active.size) if gain is None else 1.0 / (gain * fluxes[active])
+        )
+        design = _design(phases[active])
+        start, start_weights = _start_kernel(values, sky, poisson, core)
+        empty = np.zeros(values.shape, dtype=bool)
+        current: dict[str, Any] = {
+            "stars": names,
+            "coverage_start": _phase_coverage(design, phases[active], start_weights),
+        }
+        runs.append(current)
+        step = _solve_floor(
+            values, sky, poisson, design, empty, core, floor=0.0, kernel=start
+        )
+        current["floor"] = _floor_record(step)
+        leverages = np.diag(step.regression.hat)
+        current["leverages"] = [float(value) for value in leverages]
+        current["coverage_before_clip"] = _phase_coverage(
+            design, phases[active], step.weights
+        )
+        _check_leverage(leverages, names, settings, record, "before the clipping")
+        floor_before = step.floor
+        passes: list[dict[str, Any]] = []
+        current["clip"] = {"passes": passes, "floor_before": floor_before}
+        step, clip, converged = _clip_passes(
+            step, values, sky, poisson, design, core, settings, passes
+        )
+        current["clip"].update(
+            converged=converged,
+            floor_after=step.floor,
+            floor_after_record=_floor_record(step),
+        )
+        shares = clip[:, core].sum(axis=1) / core.sum()
+        dropped = np.flatnonzero(shares > settings.max_clipped_share)
+        current["clipped_shares"] = [float(value) for value in shares]
+
+        if dropped.size:
+            current["dropped"] = [names[index] for index in dropped]
+            active = np.delete(active, dropped)
+            continue
+
+        if step.bound == "capped_at_limit":
+            raise PSFStageError(
+                "The scatter of the stars about the phase model needs a floor of at "
+                f"least {FLOOR_LIMIT:g} of the kernel even after the clipping: the "
+                "stars do not share one PSF, or a source among them is not a star. "
+                "Check the selection; the record holds the residuals of each star.",
+                record=record,
+            )
+
+        coverage = _phase_coverage(design, phases[active], step.weights)
+        current["coverage"] = coverage
+        leverages = np.diag(step.regression.hat)
+        current["leverages_final"] = [float(value) for value in leverages]
+        _check_leverage(leverages, names, settings, record, "after the clipping")
+        _check_coverage(coverage, settings, record)
+
+        return _CoreFit(
+            active=active,
+            step=step,
+            clip=clip,
+            floor_before_clip=floor_before,
+            passes=passes,
+            clip_converged=converged,
+            coverage=coverage,
+            runs=runs,
+        )
+
+
+def _floor_record(step: _Step) -> dict[str, Any]:
+    """Return the record of one solution of the floor."""
+    return {
+        "value": step.floor,
+        "truncated_at_zero": step.bound == "truncated_at_zero",
+        "capped_at_limit": step.bound == "capped_at_limit",
+        "iterations": step.iterations,
+        "converged": step.converged,
+        "history": list(step.history),
+    }
+
+
+def _bootstrap(
+    fit: _CoreFit,
+    gain: float | None,
+    fluxes: FloatArray,
+    noises: FloatArray,
+    phases: FloatArray,
+    core: NDArray[np.bool_],
+    settings: StarsBuildSettings,
+) -> dict[str, Any]:
+    """Return the bootstrap interval of the floor."""
+    active = fit.active
+    sky = (noises[active] / fluxes[active]) ** 2
+    poisson = np.zeros(active.size) if gain is None else 1.0 / (gain * fluxes[active])
+    design = _design(phases[active])
+    model = fit.step.fitted[:, core]
+    scale = np.sqrt(fit.step.variances[:, core])
+    whole = np.ones(model.shape[1], dtype=bool)
+    generator = np.random.default_rng(settings.seed)
+    replicates: list[float] = []
+    failed = 0
+    capped = 0
+
+    for _ in range(settings.floor_bootstrap):
+        values = model + scale * generator.standard_normal(model.shape)
+        start, _ = _start_kernel(values, sky, poisson, whole)
+
+        try:
+            step = _solve_floor(
+                values,
+                sky,
+                poisson,
+                design,
+                np.zeros(values.shape, dtype=bool),
+                whole,
+                floor=0.0,
+                kernel=start,
+            )
+            step, _, _ = _clip_passes(
+                step, values, sky, poisson, design, whole, settings, []
+            )
+        except _NumericalStop:
+            failed += 1
+            continue
+
+        capped += int(step.bound == "capped_at_limit")
+        replicates.append(step.floor)
+
+    section: dict[str, Any] = {
+        "replicates": settings.floor_bootstrap,
+        "failed": failed,
+        "capped_at_limit": capped,
+        "seed": settings.seed,
+        "quantiles": list(FLOOR_INTERVAL),
+        "noise": (
+            "independent Gaussian noise of variance V(eps_hat) at every pixel of "
+            "the core; a declared noise correlation is not drawn"
+        ),
+    }
+
+    if replicates:
+        values = np.array(replicates)
+        section.update(
+            interval=[float(value) for value in np.quantile(values, FLOOR_INTERVAL)],
+            truncated_at_zero=int(np.count_nonzero(values == 0.0)),
+            median=float(np.median(values)),
+        )
+    else:
+        section.update(interval=None, truncated_at_zero=0, median=None)
+
+    return section
+
+
+# --- The profile and its diagnostics -----------------------------------------------
+
+
+def _azimuthal_modes(
+    data: FloatArray,
+    segments: NDArray[np.int64],
+    mask: NDArray[np.bool_],
+    usable: Sequence[Mapping[str, Any]],
+    radii: BuilderSettings,
+    profile: StarProfile,
+) -> list[dict[str, Any]]:
+    """Return the amplitudes of the azimuthal modes of the stack, ring by ring.
+
+    Each pixel of a ring of a star is divided by the azimuthal profile of the
+    stars at its own distance from the window centroid of the star,
+    interpolated linearly in radius, so that the steep fall of the profile
+    across a ring, sampled by pixels at uneven angles, does not leak into the
+    modes; ``a_m`` and ``b_m`` are the means of the relative deviation from
+    the profile times ``cos(m theta)`` and ``sin(m theta)``, with their
+    variances from the noise of the star, for the modes that the free pixels
+    of the star in the ring resolve, ``2 m + 1`` pixels or more. The stars are
+    combined by their inverse variances; the amplitude of mode ``m`` relative
+    to the azimuthal mean is ``2 sqrt(a_m**2 + b_m**2)``, and its error, by
+    the linear propagation, holds while the amplitude is well above it, and
+    is multiplied by the correlation factor of the profile. A mode that no
+    star resolves in a ring is None; pixels where the profile is not positive
+    are left out.
+    """
+    no_data = mask if np.any(mask) else None
+    edges = radii.ring_edges
+    edges = edges[edges <= MODE_REACH]
+    orders = np.array(MODES, dtype=float)
+    count = len(edges) - 1
+    sums = {name: np.zeros((count, len(MODES))) for name in ("a", "b", "wa", "wb")}
+    mean_sum = np.zeros(count)
+    mean_weight = np.zeros(count)
+    radius_sum = np.zeros(count)
+    pixels = np.zeros(count, dtype=int)
+
+    for star in usable:
+        x, y = float(star["x"]), float(star["y"])
+        rows, columns, masked = other_sources(
+            segments, x, y, MODE_REACH, radii.mask_growth_pixels, no_data
+        )
+        yy, xx = np.mgrid[rows, columns]
+        distance = np.hypot(xx - x, yy - y)
+        angle = np.arctan2(yy - y, xx - x)
+        values = (data[rows, columns] - star["sky"]) / star["flux"]
+        expected = np.interp(distance, profile.radius, profile.value)
+        noise = star["noise"] / star["flux"]
+
+        for ring in range(count):
+            inside = (
+                (distance >= edges[ring])
+                & (distance < edges[ring + 1])
+                & ~masked
+                & (expected > 0.0)
+            )
+            n = int(inside.sum())
+
+            if n == 0:
+                continue
+
+            v = values[inside]
+            scale = expected[inside]
+            deviation = v / scale - 1.0
+            weight = n / noise**2
+            mean_sum[ring] += v.mean() * weight
+            mean_weight[ring] += weight
+            radius_sum[ring] += distance[inside].mean() * weight
+            pixels[ring] += n
+            resolved = 2.0 * orders + 1.0 <= n
+
+            if not resolved.any():
+                continue
+
+            phase = orders[resolved, None] * angle[inside][None, :]
+            cosine, sine = np.cos(phase), np.sin(phase)
+            relative = (noise / scale) ** 2
+            var_a = (cosine**2 * relative).sum(axis=1) / n**2
+            var_b = (sine**2 * relative).sum(axis=1) / n**2
+            sums["a"][ring, resolved] += (cosine * deviation).mean(axis=1) / var_a
+            sums["wa"][ring, resolved] += 1.0 / var_a
+            sums["b"][ring, resolved] += (sine * deviation).mean(axis=1) / var_b
+            sums["wb"][ring, resolved] += 1.0 / var_b
+
+    factor = profile.correlation_factor
+    result = []
+
+    for ring in range(count):
+        if mean_weight[ring] <= 0.0:
+            continue
+
+        modes: list[list[Any]] = []
+
+        for index, order in enumerate(MODES):
+            weight_a = sums["wa"][ring, index]
+            weight_b = sums["wb"][ring, index]
+
+            if weight_a <= 0.0 or weight_b <= 0.0:
+                modes.append([order, None, None])
+                continue
+
+            a = sums["a"][ring, index] / weight_a
+            b = sums["b"][ring, index] / weight_b
+            sigma_a = factor / math.sqrt(weight_a)
+            sigma_b = factor / math.sqrt(weight_b)
+            power = math.hypot(a, b)
+            spread = (
+                math.sqrt((a * sigma_a) ** 2 + (b * sigma_b) ** 2) / power
+                if power > 0.0
+                else max(sigma_a, sigma_b)
+            )
+            modes.append([order, 2.0 * power, 2.0 * spread])
+
+        result.append(
+            {
+                "inner": float(edges[ring]),
+                "outer": float(edges[ring + 1]),
+                "radius": float(radius_sum[ring] / mean_weight[ring]),
+                "mean": float(mean_sum[ring] / mean_weight[ring]),
+                "pixels": int(pixels[ring]),
+                "modes": modes,
+            }
+        )
+
+    return result
+
+
+def _profile_diagnostics(
+    cube: FloatArray,
+    coefficients: FloatArray,
+    profile: StarProfile,
+    radii: BuilderSettings,
+) -> tuple[dict[str, Any], list[str]]:
+    """Return the encircled energy with its uncertainty and the negative rings."""
+    side = cube.shape[-1]
+    half = side // 2
+    offsets = np.arange(side, dtype=float) - half
+    distance = np.hypot(offsets[None, :], offsets[:, None])
+    blend = np.clip((distance - WING_START) / WING_BLEND, 0.0, 1.0)
+    end = float(radii.ring_edges[-1])
+    inside = distance < end
+    raw = np.where(inside, np.interp(distance, profile.radius, profile.value), 0.0)
+    clipped = np.where(
+        inside,
+        np.interp(distance, profile.radius, np.clip(profile.value, 0.0, None)),
+        0.0,
+    )
+    core_side = coefficients.shape[-1]
+    core_half = core_side // 2
+    quadratic = coefficients[0]
+    core = np.zeros((side, side))
+    start = half - core_half
+    core[start : start + core_side, start : start + core_side] = (
+        quadratic / quadratic.sum()
+    )
+    kernel = np.clip((1.0 - blend) * core + blend * clipped, 0.0, None)
+    total = float(kernel.sum())
+    added = float((blend * (clipped - raw)).sum()) / total
+    zero = cube[_CENTRE, _CENTRE]
+    rings = len(profile.radius)
+    weights = np.empty((rings, side, side))
+
+    for ring in range(rings):
+        unit = np.zeros(rings)
+        unit[ring] = 1.0
+        weights[ring] = blend * np.where(
+            inside, np.interp(distance, profile.radius, unit), 0.0
+        )
+
+    whole = weights.sum(axis=(1, 2))
+    energy = {}
+
+    for radius in ENCIRCLED_RADII:
+        within = distance <= radius
+        value = float(zero[within].sum())
+        gradient = (weights[:, within].sum(axis=1) - value * whole) / total
+        energy[f"{radius:g}"] = {
+            "value": value,
+            "error": float(np.sqrt(np.sum((gradient * profile.error) ** 2))),
+        }
+
+    warnings = []
+
+    if added > NEGATIVE_RINGS_LIMIT:
+        warnings.append(
+            "Setting the negative rings of the profile of the stars to zero adds "
+            f"{added:.2e} of the flux of the kernel, above {NEGATIVE_RINGS_LIMIT:g}: "
+            "the sky of the stars may be underestimated, or their wings are lost in "
+            "the noise."
+        )
+
+    return (
+        {
+            "encircled_energy": energy,
+            "negative_rings_flux": added,
+            "negative_rings_limit": NEGATIVE_RINGS_LIMIT,
+            "rule": (
+                "the encircled energy of the zero phase within each radius, with the "
+                "error that the errors of the rings give it through the wings, the "
+                "normalisation included; the flux that setting the negative rings to "
+                "zero adds to the zero phase, as a share of its flux"
+            ),
+        },
+        warnings,
+    )
+
+
+# --- The route ------------------------------------------------------------------
+
+
+def build_psf_from_stars(
+    image: ArrayLike,
+    selection: StarSelection,
+    *,
+    labels: ArrayLike,
+    excluded: ArrayLike,
+    settings: StarsBuildSettings,
+) -> StarsBuild:
+    """Make the PSF of an image from its stars.
+
+    The steps, in this order, are those of the module docstring. The record
+    holds the selection, every star with its position, phase, flux, sky,
+    noise, weight, share of the weight, leverage, clipped pixels, the
+    standard deviation and the largest value of its standardised residuals
+    over the core, and its fate; every run of the regression with the
+    floor before and after the clipping, the passes of the clipping and the
+    stars dropped; the floor with its bootstrap interval; the effective
+    number of stars, the spread of the phases, the inflation of the variance
+    and the standard deviation of the kernel at the 121 phases; the
+    footprint; the profile of the stars with its azimuthal modes and the
+    uncertainty of its encircled energy; the gain and its source, or the
+    declaration; and the noise correlation by its sum and digest.
+
+    Parameters
+    ----------
+    image : array-like
+        The image of the working region, sky included; finite outside the
+        excluded pixels.
+    selection : StarSelection
+        The stars selected on the same image.
+    labels : array-like of int
+        The segmentation of the detection, the shape of ``image``.
+    excluded : array-like of bool
+        The excluded pixels, ``True`` = excluded, the shape of ``image``.
+    settings : StarsBuildSettings
+        The settings.
+
+    Returns
+    -------
+    StarsBuild
+        The product, of the route ``"stars"``, and the state of the fit.
+
+    Raises
+    ------
+    TypeError
+        If an argument has the wrong type.
+    ValueError
+        If an array has the wrong shape or holds values that are not finite
+        outside the excluded pixels.
+    PSFStageError
+        If a rule of the stage stops the build: a footprint smaller than the
+        blend radius or larger than the support, a cutout with excluded
+        pixels, fewer than six usable stars, a floor that cannot be bracketed,
+        a leverage, a spread of the phases, an inflation of the variance or an
+        effective number of stars beyond its bound, or a check common to both
+        ways; its record holds the record built so far.
+    """
+    if not isinstance(selection, StarSelection):
+        raise TypeError(
+            "build_psf_from_stars takes a StarSelection, not "
+            f"{type(selection).__name__}."
+        )
+
+    if not isinstance(settings, StarsBuildSettings):
+        raise TypeError(
+            "build_psf_from_stars takes StarsBuildSettings, not "
+            f"{type(settings).__name__}."
+        )
+
+    data, segments, mask = _arrays(image, labels, excluded)
+    stars = _stars(selection.stars)
+    radii = settings.builder_settings()
+    factor = settings.correlation_factor
+    warnings: list[str] = list(selection.warnings)
+    limitations: list[dict[str, Any]] = []
+    record: dict[str, Any] = {
+        "stage": PSF_STAGE,
+        "version": PSF_VERSION,
+        "selection": {**dict(selection.record), "digest": selection.digest()},
+        "limitations": limitations,
+        "noise": {
+            "gain": settings.gain,
+            "gain_source": settings.gain_source,
+            "source_variance_absent": settings.source_variance_absent,
+            "correlation": settings.as_record()["noise_correlation"],
+            "correlation_factor": factor,
+        },
+    }
+
+    if settings.source_variance_absent:
+        limitations.append(
+            {
+                "declaration": "source_variance_absent",
+                "reason": (
+                    "no variance of the light of the sources: the weights and the "
+                    "floor hold the sky and the floor only"
+                ),
+            }
+        )
+        warnings.append(
+            "The variance of the light of the sources is declared absent: the "
+            "weights of the stars hold the noise of the sky and the floor only."
+        )
+
+    if not stars:
+        raise PSFStageError(
+            "The selection holds no star. Select the stars first.", record=record
+        )
+
+    # 1. The stars on the common footprint.
+    half = min(int(star["half_size"]) for star in stars)
+    record["footprint"] = {
+        "half_size": half,
+        "side": 2 * half + 1,
+        "core_radius": CORE_RADIUS,
+        "support": settings.support,
+    }
+
+    if half < CORE_RADIUS:
+        raise PSFStageError(
+            f"The common footprint of the stars has a half-size of {half} px, "
+            f"smaller than the blend radius of {CORE_RADIUS:g} px: the core would be "
+            "lost between the footprint and the blend radius. Select the stars with "
+            f"min_half_size of at least {int(CORE_RADIUS)} px.",
+            record=record,
+        )
+
+    if half > settings.support // 2:
+        raise PSFStageError(
+            f"The common footprint of the stars has a half-size of {half} px, larger "
+            f"than the half-side of the support, {settings.support // 2} px. Use a "
+            "larger support, or select the stars with a smaller max_half_size.",
+            record=record,
+        )
+
+    try:
+        usable, entries = _extract(data, segments, mask, stars, half, radii)
+    except PSFStageError as error:
+        raise PSFStageError(
+            str(error), record={**record, **dict(error.record)}
+        ) from error
+
+    record["stars"] = entries
+    core = _footprint_core(half)
+    record["footprint"]["core_pixels"] = int(core.sum())
+
+    if len(usable) < REGRESSION_TERMS:
+        raise PSFStageError(
+            f"Only {len(usable)} of the {len(stars)} selected stars can be cut on "
+            f"the footprint, fewer than the {REGRESSION_TERMS} coefficients of the "
+            "phase quadratic; the record holds why each was dropped. Select more "
+            "stars, or use the PSF from a file.",
+            record=record,
+        )
+
+    windows = np.array([star["window"] / star["flux"] for star in usable])
+    fluxes = np.array([star["flux"] for star in usable])
+    noises = np.array([star["noise"] for star in usable])
+    skies = np.array([star["sky"] for star in usable])
+    phases = np.array([star["phase"] for star in usable], dtype=float)
+    positions = np.array([[star["x"], star["y"]] for star in usable])
+    names = [star["entry"]["label"] for star in usable]
+    flat = windows.reshape(len(usable), -1)
+    flat_core = core.reshape(-1)
+
+    # 2-5. The floor, the leverage, the robust regression and the coverage.
+    fit = _fit_core(
+        flat, fluxes, noises, phases, names, flat_core, settings.gain, settings, record
+    )
+    active = fit.active
+    step = fit.step
+    count = active.size
+    side = 2 * half + 1
+
+    kept_set = {int(index) for index in active}
+
+    for index, star in enumerate(usable):
+        if index not in kept_set:
+            star["entry"].update(
+                fate="dropped",
+                cut="clipped",
+                reason=(
+                    "more than max_clipped_share of its core was clipped; the record "
+                    "of the runs says in which run"
+                ),
+            )
+
+    shares = step.weights / step.weights.sum()
+    leverages = np.diag(step.regression.hat)
+    z = step.z
+
+    for position, index in enumerate(active):
+        entry = usable[index]["entry"]
+        star_clip = fit.clip[position] & flat_core
+        kept = flat_core & ~fit.clip[position]
+        entry.update(
+            weight=float(step.weights[position]),
+            weight_share=float(shares[position]),
+            leverage=float(leverages[position]),
+            clipped=[
+                [
+                    int(pixel % side - half),
+                    int(pixel // side - half),
+                    float(z[position, pixel]),
+                ]
+                for pixel in np.flatnonzero(star_clip)
+            ],
+            z_rms=float(np.sqrt(np.mean(z[position, kept] ** 2))),
+            z_max=float(np.max(np.abs(z[position, kept]))),
+        )
+
+    if not step.converged:
+        warnings.append(
+            f"The floor did not converge in {FLOOR_ITERATIONS} steps of the fixed "
+            "point with the weights; the record holds its history."
+        )
+
+    if not fit.clip_converged:
+        warnings.append(
+            f"The clipping had not converged after {settings.clip_iterations} "
+            f"passes: some residuals of the core still exceed {settings.clip_sigma:g} "
+            "standard deviations."
+        )
+
+    record["floor"] = {
+        **_floor_record(step),
+        "before_clip": fit.floor_before_clip,
+        "after_clip": step.floor,
+        "bootstrap": None,
+    }
+
+    if settings.floor_bootstrap > 0:
+        bootstrap = _bootstrap(
+            fit, settings.gain, fluxes, noises, phases, flat_core, settings
+        )
+        record["floor"]["bootstrap"] = bootstrap
+        record["floor"]["interval"] = bootstrap["interval"]
+
+        if bootstrap["failed"]:
+            warnings.append(
+                f"{bootstrap['failed']} of {bootstrap['replicates']} bootstrap "
+                "replicates of the floor stopped; the interval holds the others."
+            )
+    else:
+        record["floor"]["interval"] = None
+
+    record["regression"] = {
+        "n_stars": int(count),
+        "n_effective": fit.coverage["n_effective"],
+        "spread": fit.coverage["spread"],
+        "vif": fit.coverage["vif"],
+        "vif_max": fit.coverage["vif_max"],
+        "sigma_k": fit.coverage["sigma_k"],
+        "leverage_max": float(leverages.max()),
+        "phases": fit.coverage["phases"],
+        "practical_minimum": PRACTICAL_MINIMUM,
+        "clip_converged": fit.clip_converged,
+    }
+
+    # 7. The profile of the stars, from the stars kept.
+    kept_stars = [usable[index] for index in active]
+    profiles = _ring_profiles(data, segments, mask, kept_stars, radii)
+    profile = _combined_profile(profiles, radii.ring_edges, half, factor)
+
+    # 6. The kernels at the 121 phases.
+    per_pixel = step.regression.per_pixel()
+    values = windows[active].reshape(count, -1)
+    images = np.einsum("mik,ik->mk", per_pixel, values).reshape(
+        REGRESSION_TERMS, side, side
+    )
+
+    wings = {"radius": profile.radius, "value": profile.value}
+
+    try:
+        cube = subpixel_kernels(images, wings, radii)
+    except ValueError as error:
+        raise PSFStageError(
+            f"The kernels of the phases cannot be made: {error} The stars do not "
+            "determine the core at that phase; use more stars or the PSF from a "
+            "file.",
+            record=record,
+        ) from error
+
+    diagnostics, profile_warnings = _profile_diagnostics(cube, images, profile, radii)
+    warnings.extend(profile_warnings)
+    record["profile"] = {
+        **profile.as_record(),
+        **diagnostics,
+        "azimuthal_modes": _azimuthal_modes(
+            data, segments, mask, kept_stars, radii, profile
+        ),
+        "modes_rule": (
+            f"in each ring out to {MODE_REACH:g} px, the amplitude 2 sqrt(a^2 + "
+            "b^2) of cos(m theta) and sin(m theta) in the deviation of each pixel "
+            "of each star from the azimuthal profile of the stars at its distance "
+            "from the window centroid, relative to that profile, with its error, "
+            "the stars combined by their inverse variances; a mode that no star "
+            "resolves in a ring, with fewer than 2 m + 1 pixels, is None"
+        ),
+    }
+
+    # 9. The identity.
+    identity_settings = {
+        "route": "stars",
+        "settings": settings.as_record(),
+        "selection": selection.digest(),
+        "rule": rule(),
+        "checks": checks_rule(),
+        "wings": wings_rule(),
+        "star_profile": profile_settings(profile),
+    }
+    inputs = {
+        "image": array_sha256(data),
+        "labels": array_sha256(segments),
+        "excluded": array_sha256(mask),
+    }
+    identity = stage_identity(
+        stage=PSF_STAGE,
+        version=PSF_VERSION,
+        settings=identity_settings,
+        upstream=inputs,
+    )
+    record["inputs"] = inputs
+    record["settings"] = identity_settings
+    record["identity"] = identity
+
+    rings = np.array([item["radius"] for item in profiles])
+    fit_state = StarsFit(
+        windows=windows[active],
+        variances=step.variances.reshape(count, side, side),
+        phases=phases[active],
+        positions=positions[active],
+        fluxes=fluxes[active],
+        skies=skies[active],
+        noises=noises[active],
+        labels=np.array([names[index] for index in active], dtype=np.int64),
+        design=_design(phases[active]),
+        weights=step.weights,
+        clipped=fit.clip.reshape(count, side, side),
+        coefficients=per_pixel.reshape(REGRESSION_TERMS, count, side, side),
+        hat=step.regression.hat,
+        leverages=leverages,
+        floor=float(step.floor),
+        half=half,
+        core=core,
+        ring_edges=radii.ring_edges,
+        ring_radius=rings,
+        ring_value=np.array([item["value"] for item in profiles]),
+        ring_error=np.array([item["error"] for item in profiles]),
+        profile=profile,
+        noise_correlation=settings.correlation,
+        gain=settings.gain,
+    )
+
+    # 10. The checks common to both ways.
+    psf = assemble_psf(
+        cube[_CENTRE, _CENTRE],
+        cube,
+        route="stars",
+        identity=identity,
+        record=record,
+        warnings=tuple(warnings),
+        accept_outside_domain=settings.accept_outside_domain,
+    )
+
+    return StarsBuild(psf=psf, fit=fit_state)
+
+
+# --- Validation helpers ------------------------------------------------------------
+
+
+def _arrays(
+    image: ArrayLike, labels: ArrayLike, excluded: ArrayLike
+) -> tuple[FloatArray, NDArray[np.int64], NDArray[np.bool_]]:
+    """Return the image, the labels and the excluded pixels, validated."""
+    data = np.asarray(image)
+
+    if data.dtype.kind not in "iuf":
+        raise TypeError(f"The image must hold real numbers; got dtype {data.dtype}.")
+
+    if data.ndim != 2:
+        raise ValueError(f"The image must be two-dimensional; got {data.shape}.")
+
+    data = np.asarray(data, dtype=np.float64)
+    segments = np.asarray(labels)
+
+    if segments.dtype.kind not in "iu":
+        raise TypeError(f"labels must hold integers; got dtype {segments.dtype}.")
+
+    if segments.shape != data.shape or np.any(segments < 0):
+        raise ValueError(
+            "labels must be non-negative integers of the shape of the image, "
+            f"{data.shape}; got the shape {segments.shape}."
+        )
+
+    mask = np.asarray(excluded)
+
+    if mask.dtype != np.bool_:
+        raise TypeError(f"excluded must hold booleans; got dtype {mask.dtype}.")
+
+    if mask.shape != data.shape:
+        raise ValueError(
+            f"excluded must have the shape of the image, {data.shape}; got "
+            f"{mask.shape}."
+        )
+
+    bad = int(np.count_nonzero(~np.isfinite(data) & ~mask))
+
+    if bad:
+        raise ValueError(
+            f"The image holds {bad} values that are not finite outside the excluded "
+            "pixels; exclude them, the stage never repairs pixels."
+        )
+
+    return data, np.asarray(segments, dtype=np.int64), mask
+
+
+def _stars(stars: Any) -> list[Mapping[str, Any]]:
+    """Return the stars as a list of mappings with the fields the way reads."""
+    if isinstance(stars, (str, bytes)) or not isinstance(stars, Sequence):
+        raise TypeError("The stars must be a sequence of mappings.")
+
+    result = []
+
+    for index, star in enumerate(stars):
+        if not isinstance(star, Mapping):
+            raise TypeError(f"Star {index} must be a mapping.")
+
+        for key in ("label", "x", "y", "half_size"):
+            if key not in star:
+                raise ValueError(f"Star {index} lacks {key!r}.")
+
+        result.append(star)
+
+    return result
+
+
+def _positive(name: str, value: Any) -> float:
+    """Return a validated positive finite number."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, Real)
+        or not math.isfinite(value)
+        or value <= 0.0
+    ):
+        raise ValueError(f"{name} must be a positive finite number; got {value!r}.")
+
+    return float(value)
+
+
+def _finite(name: str, value: Any) -> float:
+    """Return a validated finite number."""
+    if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(
+        value
+    ):
+        raise ValueError(f"{name} must be a finite number; got {value!r}.")
+
+    return float(value)
+
+
+def _count(name: str, value: Any, *, least: int) -> int:
+    """Return a validated integer of at least ``least``."""
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise TypeError(f"{name} must be an integer; got {value!r}.")
+
+    if value < least:
+        raise ValueError(f"{name} must be at least {least}; got {value!r}.")
+
+    return int(value)
+
+
+__all__ = [
+    "CORE_RADIUS",
+    "FLOOR_INTERVAL",
+    "FLOOR_ITERATIONS",
+    "FLOOR_LIMIT",
+    "FLOOR_START",
+    "FLOOR_TOLERANCE",
+    "MODES",
+    "MODE_MINIMUM_PIXELS",
+    "MODE_REACH",
+    "NEGATIVE_RINGS_LIMIT",
+    "PRACTICAL_MINIMUM",
+    "REGRESSION_TERMS",
+    "StarsBuild",
+    "StarsBuildSettings",
+    "StarsFit",
+    "build_psf_from_stars",
+    "rule",
+    "star_profile",
+]

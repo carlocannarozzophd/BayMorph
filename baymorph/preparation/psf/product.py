@@ -24,7 +24,8 @@ making the PSF, from the stars of the image and from a file, share:
 - :func:`as_empirical_psf`, the :class:`~baymorph.simulation.psf.EmpiricalPSF`
   that the fit reads, with no other change;
 - :class:`StarProfile`, the azimuthal profile of the stars of an image, from
-  which the wings of a PSF can be taken;
+  which the wings of a PSF can be taken, and :func:`profile_settings`, the
+  part of an identity that such a profile gives;
 - :class:`PSFStageError`, a stop of the stage, which carries what was measured
   before it, so that the diagnostics of a refused kernel survive the stop.
 
@@ -44,7 +45,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from baymorph.preparation.identity import canonical_value, is_digest
+from baymorph.preparation.identity import array_sha256, canonical_value, is_digest
 from baymorph.preparation.store import StageProduct
 from baymorph.rendering.effective_psf import SUBPIXEL_FACTOR
 from baymorph.simulation.psf import (
@@ -298,6 +299,52 @@ class StarProfile:
             },
             where="StarProfile",
         )
+
+
+def profile_settings(profile: StarProfile | None) -> dict[str, Any] | None:
+    """Return the part of an identity that a profile of the stars gives.
+
+    Both routes enter a profile of the stars in the identity of their
+    product in this form, so that two profiles that differ in any field give
+    different identities.
+
+    Parameters
+    ----------
+    profile : StarProfile or None
+        The profile, or None when the product uses none.
+
+    Returns
+    -------
+    dict or None
+        The digests (:func:`~baymorph.preparation.identity.array_sha256`) of
+        ``radius``, ``value``, ``error``, ``inner`` and ``outer``, with
+        ``window_half_size``, ``correlation_factor`` and ``n_stars``; None
+        without a profile.
+
+    Raises
+    ------
+    TypeError
+        If ``profile`` is neither a StarProfile nor None.
+    """
+    if profile is None:
+        return None
+
+    if not isinstance(profile, StarProfile):
+        raise TypeError(
+            "profile_settings takes a StarProfile or None, not "
+            f"{type(profile).__name__}."
+        )
+
+    return {
+        "radius": array_sha256(profile.radius),
+        "value": array_sha256(profile.value),
+        "error": array_sha256(profile.error),
+        "inner": array_sha256(profile.inner),
+        "outer": array_sha256(profile.outer),
+        "window_half_size": profile.window_half_size,
+        "correlation_factor": profile.correlation_factor,
+        "n_stars": profile.n_stars,
+    }
 
 
 def _profile_array(
@@ -850,12 +897,12 @@ def psf_from_product(product: StageProduct) -> ImagePSF:
     The product, as :meth:`baymorph.preparation.store.ProductStore.load`
     reads it, must be of the stage ``psf`` at version 1 and hold the images
     ``kernel`` and ``cube`` and nothing else. The kernel passes
-    :func:`check_structure` again. A record that holds an ``identity``, as
-    the route from a file writes it, must hold the identity of the product.
-    The half-maximum width of the kernel, computed again, must equal the
-    width of the record within 1e-12 px, and the ``domain`` section of the
-    record must be the one the check of the domain gives for that width. The
-    route, the warnings and the width are read from the record.
+    :func:`check_structure` again. The record must hold the identity of the
+    product, ``identity``, which both routes write in it. The half-maximum
+    width of the kernel, computed again, must equal the width of the record
+    within 1e-12 px, and the ``domain`` section of the record must be the one
+    the check of the domain gives for that width. The route, the warnings and
+    the width are read from the record.
 
     Parameters
     ----------
@@ -909,7 +956,16 @@ def psf_from_product(product: StageProduct) -> ImagePSF:
     check_structure(native, cube)
     record = product.record
 
-    if "identity" in record and record["identity"] != product.identity:
+    if "identity" not in record:
+        raise PSFStageError(
+            "The record of the PSF product holds no identity: both routes write "
+            f"the identity of the product, {product.identity!r}, in its record, so "
+            "the record was not written by this version of the stage, or was "
+            f"altered. {rebuild}",
+            record={"recorded_identity": None, "identity": product.identity},
+        )
+
+    if record["identity"] != product.identity:
         raise PSFStageError(
             "The record of the PSF product holds the identity "
             f"{record['identity']!r}, not the identity of the product, "
@@ -1063,5 +1119,6 @@ __all__ = [
     "assemble_psf",
     "check_structure",
     "checks_rule",
+    "profile_settings",
     "psf_from_product",
 ]

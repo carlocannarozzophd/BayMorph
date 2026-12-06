@@ -55,6 +55,7 @@ from baymorph.preparation.psf.from_file import (
     psf_from_file,
     rule,
     wings_from_stars,
+    wings_rule,
 )
 from baymorph.preparation.psf.product import (
     PSF_STAGE,
@@ -1448,6 +1449,15 @@ def test_the_identity_follows_the_file_and_the_declarations(
 
     assert identities[0] != identities[1]
 
+    # The rules of the wings, shared with the route from the stars, enter the
+    # identity.
+    with monkeypatch.context() as patched:
+        patched.setattr(from_file, "RATIO_MINIMUM_RINGS", 4)
+
+        assert _run(_declare(path, 2), tmp_path).identity != first.identity
+
+    assert _run(_declare(path, 2), tmp_path).identity == first.identity
+
     # The rules of the checks common to both routes enter the identity.
     monkeypatch.setattr(domain, "DOMAIN_LOW", 2.49)
 
@@ -1481,10 +1491,69 @@ def test_the_resampling_is_read_from_the_opening(tmp_path) -> None:
         image_resampling(tmp_path)
 
 
+RULE_ENTRIES = (
+    "band_limit_guard",
+    "clipped_limit",
+    "conversion",
+    "conversion_padding",
+    "drizzle_kernel_convention",
+    "drizzle_kernel_responses",
+    "encircled_radii",
+    "footprint_margin",
+    "guard_error_factor",
+    "guard_fraction",
+    "guard_limit",
+    "guard_padding",
+    "missing_light_limit",
+    "native_conversion",
+    "native_padding",
+    "negative_floor",
+    "negatives",
+    "nyquist_bound_factor",
+    "nyquist_calibrated_minimum",
+    "nyquist_calibration",
+    "nyquist_centre_limit",
+    "nyquist_gate",
+    "nyquist_limit",
+    "nyquist_samples",
+    "ratio_inner_radius",
+    "ratio_minimum_rings",
+    "recentring",
+    "recentring_iterations",
+    "recentring_limit",
+    "recentring_tolerance",
+    "scale_tolerance",
+    "self_check_tolerance",
+    "subpixel_factor",
+    "support",
+    "total_sum_tolerance",
+    "window_centroid_tolerance",
+    "window_sigma",
+    "wing_blend",
+    "wing_start",
+    "wings",
+)
+"""The entries of the rules of the route, which its identity holds."""
+
+
 def test_the_rule_is_json_and_names_its_limits() -> None:
     words = rule()
 
     assert json.loads(json.dumps(words)) == words
+    # The rules of the wings are entries of the rules of the route, unchanged,
+    # so that the identity of a product of the route does not depend on
+    # where they are written.
+    assert sorted(words) == list(RULE_ENTRIES)
+    assert {key: words[key] for key in wings_rule()} == wings_rule()
+    assert sorted(wings_rule()) == [
+        "encircled_radii",
+        "footprint_margin",
+        "ratio_inner_radius",
+        "ratio_minimum_rings",
+        "wing_blend",
+        "wing_start",
+        "wings",
+    ]
     assert words["guard_limit"] == GUARD_LIMIT == 1e-5
     assert words["nyquist_limit"] == NYQUIST_LIMIT == 2e-3
     assert words["nyquist_calibrated_minimum"] == NYQUIST_CALIBRATED_MINIMUM

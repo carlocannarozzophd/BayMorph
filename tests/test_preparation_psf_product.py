@@ -15,8 +15,8 @@ These tests check:
   of the checks, which enter the identities;
 - the round trip through the product store: bit-identical float64 arrays, the
   same identity and record, the refusal of a tampered width, of a record of
-  another identity and of other altered products, and a kernel at the
-  default support through the whole chain;
+  another identity or without one and of other altered products, and a
+  kernel at the default support through the whole chain;
 - the empirical PSF that the fit reads, whose kernel at zero phase is the
   native kernel;
 - the azimuthal profile of the stars, checked, copied and recorded;
@@ -77,9 +77,17 @@ def _gaussian_kernels(
 
 
 def _assembled(fwhm: float = 2.6, **settings) -> ImagePSF:
-    """Return the product of a Gaussian PSF, assembled with ``settings``."""
+    """Return the product of a Gaussian PSF, assembled with ``settings``.
+
+    Its record holds the identity of the product, as both routes write it.
+    """
     native, cube = _gaussian_kernels(fwhm)
-    arguments = {"route": "stars", "identity": IDENTITY, "record": {}, **settings}
+    arguments = {
+        "route": "stars",
+        "identity": IDENTITY,
+        "record": {"identity": IDENTITY},
+        **settings,
+    }
 
     return assemble_psf(native, cube, **arguments)
 
@@ -490,6 +498,13 @@ def _record_of_another_identity(product):
     return _altered(product, record=record)
 
 
+def _record_without_identity(product):
+    record = json.loads(json.dumps(dict(product.record)))
+    del record["identity"]
+
+    return _altered(product, record=record)
+
+
 def _negative_cube(product):
     cube = np.array(product.images["cube"], copy=True)
     cube[0, 0, 0, 0] = -1e-9
@@ -520,6 +535,7 @@ ALTERED = {
         _record_of_another_identity,
         "not the identity of the product",
     ),
+    "a record without its identity": (_record_without_identity, "holds no identity"),
     "a cube that fails its structure": (_negative_cube, "non-negative"),
 }
 
@@ -564,7 +580,11 @@ def test_a_kernel_at_the_default_support_goes_through_the_whole_chain(
     )
 
     psf = assemble_psf(
-        cube[CENTRE, CENTRE], cube, route="file", identity=IDENTITY, record={}
+        cube[CENTRE, CENTRE],
+        cube,
+        route="file",
+        identity=IDENTITY,
+        record={"identity": IDENTITY},
     )
     store = ProductStore(tmp_path / "preparation")
     store.save(psf.product())
