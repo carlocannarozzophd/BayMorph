@@ -234,32 +234,37 @@ synthetic cases (Moffat, Gaussian, Kolmogorov, double Gaussian, elliptical,
 spiked and asymmetric shapes, file peaks off the sample grid): after the
 clipping of the negative values the conversion erred by at most 1.67 Q. The
 calibration reaches down to :data:`NYQUIST_CALIBRATED_MINIMUM`: below it the
-bound is outside its calibration, and the cubic-spline wings may set an error
-floor that it does not include."""
+bound is outside its calibration, and the blend of the core into the
+cubic-spline wings may set an error that it does not include."""
 
 NYQUIST_CALIBRATED_MINIMUM = 1.6e-5
 """The smallest amplitude ``Q`` on the Nyquist boundary, as a share of the sum
 of the file, of the 36 synthetic cases on which the bound ``B = 2.5 Q`` was
-calibrated. Below it the bound is outside its calibration: for profiles whose
-spectrum vanishes at the Nyquist frequency, such as Gaussians of 4 to 6 px,
-the cubic-spline wings set an error floor of up to 3.1e-5 of the peak that
-``B`` does not include. The stage then warns, and the record keeps it as a
-limitation."""
+calibrated. Below it the bound is outside its calibration. The band-limited
+and the cubic-spline shifts each conserve the flux of a phase, but their blend
+does not, by an amount that does not fall with ``Q``: on smooth profiles whose
+``Q`` lies below this minimum (circular and elliptical Gaussians of 3 to
+12 px, Moffat profiles of index 3 to 10, Kolmogorov profiles of 4 to 6 px and
+Gaussian cores with halos) the conversion erred by up to 3.25e-5 of the peak,
+which ``B`` does not include. The stage then warns, and the record keeps it as
+a limitation."""
 
-_NYQUIST_SPLINE_FLOOR = 3.1e-5
-"""The largest error, as a share of the peak, that the cubic-spline wings
-gave the conversion of files sampled once per pixel whose spectrum vanishes
-at the Nyquist frequency: Gaussians of 4 to 6 px, measured at four offsets of
-the peak from a sample on supports of 65 and 97 px. The bound ``B`` does not
-include it; the warning below :data:`NYQUIST_CALIBRATED_MINIMUM` names it."""
+_NYQUIST_SPLINE_FLOOR = 3.3e-5
+"""The largest error, as a share of the peak, that the blend of the core into
+the cubic-spline wings gave the conversion of files sampled once per pixel on
+smooth profiles whose ``Q`` lies below :data:`NYQUIST_CALIBRATED_MINIMUM`:
+3.25e-5, for a Gaussian of 5.4 px with its peak a quarter of a sample off
+both axes, rounded up. The bound ``B`` does not include it; the warning below
+:data:`NYQUIST_CALIBRATED_MINIMUM` names it."""
 
 _NYQUIST_CALIBRATION = (
     "the bound is empirical: the conversion erred by at most 1.67 Q on 36 "
-    "synthetic cases whose Q was at least 1.6e-5 of the flux; for profiles whose "
-    "spectrum vanishes at the Nyquist frequency (Gaussians of 4 to 6 px measured "
-    "at four offsets of the peak from a sample on supports of 65 and 97 px) the "
-    "cubic-spline wings set an error floor of up to 3.1e-5 of the peak that the "
-    "bound does not include"
+    "synthetic cases whose Q was at least 1.6e-5 of the flux, and by up to "
+    "3.25e-5 of the peak on smooth profiles whose Q lies below that (circular "
+    "and elliptical Gaussians of 3 to 12 px, Moffat profiles of index 3 to 10, "
+    "Kolmogorov profiles of 4 to 6 px and Gaussian cores with halos), where the "
+    "blend of the core into the cubic-spline wings sets an error that does not "
+    "fall with Q and that the bound does not include"
 )
 """The calibration of the bound of a file sampled once per pixel, in words,
 as the record of its gate and the rules hold it."""
@@ -939,7 +944,8 @@ def psf_from_file(
 
         if gate["amplitude"] < NYQUIST_CALIBRATED_MINIMUM:
             floor = (
-                "the cubic-spline wings may set an error floor of about "
+                "the blend of the core into the cubic-spline wings may set an "
+                "error of up to about "
                 f"{_NYQUIST_SPLINE_FLOOR:.1e} of the peak, which the bound does not "
                 "include"
             )

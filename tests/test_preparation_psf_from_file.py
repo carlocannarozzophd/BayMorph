@@ -695,8 +695,10 @@ def test_a_native_file_below_the_calibration_of_its_bound_warns(
     B = 2.5 Q was calibrated: the stage warns that the bound is outside its
     calibration, and the record keeps it as a limitation, without a stop.
     Independent answer: the exact effective cube. Tolerance: 5e-5 of the
-    peak, above the error floor of up to 3.1e-5 that the cubic-spline wings
-    set for Gaussians of 4 to 6 px, which the bound does not include.
+    peak, above the error of up to 3.25e-5 of the peak that the blend of the
+    core into the cubic-spline wings gave smooth profiles below the
+    calibration (largest for a Gaussian of 5.4 px), which the bound does not
+    include.
     """
     transfer = psf_reference.gaussian(4.0)
     values = _native_file(psf_reference, transfer, (0.0, 0.0), side=65)
@@ -1486,6 +1488,6 @@ def test_the_rule_is_json_and_names_its_limits() -> None:
     assert words["guard_limit"] == GUARD_LIMIT == 1e-5
     assert words["nyquist_limit"] == NYQUIST_LIMIT == 2e-3
     assert words["nyquist_calibrated_minimum"] == NYQUIST_CALIBRATED_MINIMUM
-    assert "error floor of up to 3.1e-5" in words["nyquist_calibration"]
+    assert "up to 3.25e-5 of the peak" in words["nyquist_calibration"]
     assert words["clipped_limit"] == CLIPPED_LIMIT
     assert words["wing_start"] == 6.0 and words["wing_blend"] == 2.0
