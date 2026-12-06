@@ -173,12 +173,14 @@ decided. The configuration, the runner and the command line still use the
 current preparation: these stages are reached only from a script.
 
 The script below runs them on one image, from the opening to the fitting
-mask and the sky. Positions are in pixels of the whole image, counted from
-0, `x` along the columns.
+mask, the sky, the noise and the gain. Positions are in pixels of the whole
+image, counted from 0, `x` along the columns.
 
 ```python
 from baymorph.preparation.cutout import resolve_cutout
+from baymorph.preparation.gain import measure_gain
 from baymorph.preparation.masks import excluded_pixels, fitting_mask
+from baymorph.preparation.noise import measure_noise
 from baymorph.preparation.opening import open_image
 from baymorph.preparation.sky import measure_sky
 from baymorph.preparation.target import resolve_target
@@ -189,23 +191,62 @@ cutout = resolve_cutout(opened, target, mode="auto")
 excluded = excluded_pixels(opened, cutout)
 sky = measure_sky(opened, cutout, excluded)
 mask = fitting_mask(cutout, excluded, sky)
+noise = measure_noise(opened, cutout, excluded, sky, mask)
+gain = measure_gain(opened, cutout, excluded, sky, noise)
 
 rows, columns = mask.slices
 data = opened.pixels[rows, columns] - sky.level
 excluded_from_fit = mask.pixels
 scale = sky.scale
+correlation = noise.kernel
+neighbours = noise.vecchia_order
+effective_gain = gain.value
 ```
 
-A fit takes three things from these stages: `data`, the pixels of the
-cutout less the level of the sky at the target position (the gradient of
-the sky, `sky.gradient`, is measured but not subtracted);
-`excluded_from_fit`, the fitting mask on the same pixels, `True` =
-excluded; and `scale`, the scale `s` of the noise of the sky. The noise
-model of a fit also needs the correlation of the sky noise and the
-effective gain, which these stages do not measure. The `record` of each
-stage's result says what it measured and decided, and `product()` returns
-it for the product store; the `warnings` of the cutout, the excluded
-pixels, the sky and the fitting mask say what to check before a fit.
+A fit takes these things from the stages: `data`, the pixels of the cutout
+less the level of the sky at the target position (the gradient of the sky,
+`sky.gradient`, is measured but not subtracted); `excluded_from_fit`, the
+fitting mask on the same pixels, `True` = excluded; `scale`, the scale `s`
+of the noise of the sky; `correlation`, the stationary correlation of the
+sky noise up to lag 8, with `neighbours`, the order of its Vecchia
+factorization; and `effective_gain`, the gain `g` of the variance
+`s**2 + max(m, 0) / g` of a pixel whose model is `m`, in the units of the
+image, or None when the gain stage finds the source variance negligible.
+These numbers are fixed inputs of the noise model: they are never fitted,
+and their uncertainty, which the records give, is not propagated into the
+fit.
+
+The noise stage estimates the correlation with both estimators of the sky
+correlation, `autocovariance` and `field_separated`. On simulated skies of
+the same region it tests whether light of sources beyond their masks
+changes the correlation (its sum up to lag 2 on three nested sky regions)
+and whether a
+large-scale sky field lies beyond lag 8 (its mean at the lags 9 to 16); when
+either test fires, the fit uses the `field_separated` kernel and
+`noise.field_widths_mandatory` is True: the widths of the large-scale sky
+field are then mandatory for a fit of the image. The order is the first of
+24, 48, 64 and 96 neighbours whose reported widths fall short of the exact
+ones by at most 5 per cent on a set of templates. The fit path of this
+version builds the factorization with 24 neighbours, and a warning says
+when the stage chooses more.
+
+The gain stage compares every route to the effective gain that the image
+allows. A script computes the routes that a product records, with
+`baymorph.preparation.gain_routes`: `drizzle_gain` for an HST image
+drizzled from calibrated exposures, `coadd_gain` for a coadd of the Legacy
+Surveys, `sdss_frame_gain` for a corrected SDSS frame and
+`jwst_resample_gain` for a resampled JWST image, and passes them as
+`measure_gain(..., routes=[...])`. The stage adds the gain measured from
+the photon noise of the sources and, as a lower bound, the gain from the
+level of the sky; two routes that vote must agree within 10 per cent. When the routes
+disagree, are inconclusive or none votes, the stage stops with every
+route's numbers; a declaration settles the gain and is recorded,
+`declaration={"gain": value, "reason": "..."}` or
+`declaration={"route": name, "reason": "..."}`.
+
+The `record` of each stage's result says what it measured and decided, and
+`product()` returns it for the product store; the `warnings` of every stage
+say what to check before a fit.
 
 The automatic cutout, `mode="auto"`, reaches, along the major axis of the
 galaxy, the radius at which its light falls below `cutout_threshold` sky

@@ -18,7 +18,13 @@ profile of :mod:`baymorph.preparation.profile`. The masks,
 :mod:`baymorph.preparation.masks`, find the pixels excluded in every mode
 before the sky and make the fitting mask after it; the sky,
 :mod:`baymorph.preparation.sky`, measures the level and the scale of the sky
-about the target. The PSF, :mod:`baymorph.preparation.psf`, makes the
+about the target. The noise, :mod:`baymorph.preparation.noise`, measures the
+correlation of the sky with two estimators, tests it against simulated skies
+and chooses the order of its Vecchia factorization; the gain,
+:mod:`baymorph.preparation.gain`, compares every route to the effective gain
+that the image allows, with the routes that a product records in
+:mod:`baymorph.preparation.gain_routes`, and decides the gain or stops with
+the numbers. The PSF, :mod:`baymorph.preparation.psf`, makes the
 effective PSF of the image at the sub-pixel phases that the fit reads, from
 a model of the PSF in a file or from the stars of the image, checks it,
 compares it with the stars and gives the uncertainty of its size at the
