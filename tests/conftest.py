@@ -324,3 +324,193 @@ def truth_registry(pytestconfig: pytest.Config) -> SimpleNamespace:
         read=read_truth_registry,
         digest=truth_test_digest,
     )
+
+
+def fourier_samples(
+    transfer,
+    *,
+    step: float,
+    size: int,
+    shifts,
+    aliases: int = 2,
+    period: int = 256,
+) -> np.ndarray:
+    """Return exact samples of a function known by its Fourier transform.
+
+    The function is ``f(x, y)``, the inverse Fourier transform of
+    ``transfer(u, v)``, with ``u`` and ``v`` in cycles per image pixel.
+    Element ``[s, b, a]`` of the result is ``step**2`` times ``f`` at
+    ``((a - h) * step + dx, (b - h) * step + dy)``, ``h = size // 2`` and
+    ``(dx, dy) = shifts[s]``, both in image pixels: the flux of a sample
+    cell for a smooth ``f``, so that the samples sum to ``transfer(0, 0)``
+    when they cover ``f``. They come from the Poisson summation of
+    ``transfer`` over ``aliases`` alias orders per side on a periodic grid
+    of ``period`` samples, so ``f`` must decay within half a period and
+    ``transfer`` must be negligible beyond ``(aliases + 1 / 2) / step``.
+    """
+    if size % 2 != 1 or not 0 < size < period:
+        raise ValueError("size must be odd and smaller than the period.")
+
+    xi = np.fft.fftfreq(period)
+    spectra = []
+
+    for mx in range(-aliases, aliases + 1):
+        for my in range(-aliases, aliases + 1):
+            u = (xi[None, :] + mx) / step
+            v = (xi[:, None] + my) / step
+            spectra.append(((mx, my), np.asarray(transfer(u, v), dtype=complex)))
+
+    centre = period // 2
+    half = size // 2
+    window = slice(centre - half, centre + half + 1)
+    shifts = np.atleast_2d(np.asarray(shifts, dtype=float))
+    samples = np.empty((len(shifts), size, size))
+
+    for index, (dx, dy) in enumerate(shifts):
+        total = np.zeros((period, period), dtype=complex)
+
+        for (mx, my), spectrum in spectra:
+            total += spectrum * np.exp(2j * np.pi * (mx * dx + my * dy) / step)
+
+        total *= np.exp(2j * np.pi * xi[None, :] * dx / step)
+        total *= np.exp(2j * np.pi * xi[:, None] * dy / step)
+        image = np.fft.fftshift(np.real(np.fft.ifft2(total)))
+        samples[index] = image[window, window]
+
+    return samples
+
+
+def moffat_transfer(fwhm: float, beta: float = 2.5):
+    """Return the transfer function of a circular Moffat profile of index 2.5.
+
+    ``fwhm`` is the full width at half maximum of the profile in image
+    pixels; for ``beta = 2.5`` the transfer function is ``(1 + z) exp(-z)``
+    with ``z = 2 pi alpha rho``, ``alpha = fwhm / (2 sqrt(2**(1/beta) - 1))``.
+    """
+    if beta != 2.5:
+        raise ValueError("Only the Moffat index 2.5 has a closed form here.")
+
+    alpha = fwhm / (2.0 * np.sqrt(2.0 ** (1.0 / beta) - 1.0))
+
+    def transfer(u, v):
+        z = 2.0 * np.pi * alpha * np.hypot(u, v)
+        return (1.0 + z) * np.exp(-z)
+
+    return transfer
+
+
+def gaussian_transfer(fwhm: float, axis_ratio: float = 1.0, angle: float = 0.0):
+    """Return the transfer function of a Gaussian profile.
+
+    ``fwhm`` is the full width at half maximum along the major axis, which
+    makes the angle ``angle`` (radians) with the ``x`` axis; ``axis_ratio``
+    is the minor over the major width.
+    """
+    sigma = fwhm / (2.0 * np.sqrt(2.0 * np.log(2.0)))
+    cosine, sine = np.cos(angle), np.sin(angle)
+
+    def transfer(u, v):
+        major = cosine * u + sine * v
+        minor = -sine * u + cosine * v
+        return np.exp(
+            -2.0 * np.pi**2 * sigma**2 * (major**2 + (axis_ratio * minor) ** 2)
+        )
+
+    return transfer
+
+
+def kolmogorov_transfer(fwhm: float):
+    """Return the long-exposure transfer function of Kolmogorov turbulence.
+
+    ``exp(-3.44 (rho fwhm / 0.976)**(5/3))``, with ``fwhm`` in image pixels.
+    """
+
+    def transfer(u, v):
+        return np.exp(-3.44 * (np.hypot(u, v) * fwhm / 0.976) ** (5.0 / 3.0))
+
+    return transfer
+
+
+def airy_transfer(wavelength_over_diameter: float):
+    """Return the transfer function of a clear circular aperture.
+
+    ``wavelength_over_diameter`` is lambda / D in image pixels; the transfer
+    function vanishes beyond the cutoff ``D / lambda``.
+    """
+    cutoff = 1.0 / wavelength_over_diameter
+
+    def transfer(u, v):
+        x = np.clip(np.hypot(u, v) / cutoff, 0.0, 1.0)
+        return (2.0 / np.pi) * (np.arccos(x) - x * np.sqrt(1.0 - x * x))
+
+    return transfer
+
+
+def with_pixel(transfer, width: float = 1.0):
+    """Return ``transfer`` times the transfer function of a square pixel."""
+
+    def product(u, v):
+        return transfer(u, v) * np.sinc(width * u) * np.sinc(width * v)
+
+    return product
+
+
+def moved(transfer, dx: float, dy: float):
+    """Return the transfer function of the function moved by ``(dx, dy)``."""
+
+    def product(u, v):
+        return transfer(u, v) * np.exp(-2j * np.pi * (u * dx + v * dy))
+
+    return product
+
+
+def exact_effective_cube(transfer, *, support: int, aliases: int = 2) -> np.ndarray:
+    """Return the effective PSF of ``transfer`` at every sub-pixel phase.
+
+    The effective PSF is the profile of ``transfer`` convolved with the
+    square pixel; element ``[j, i]`` is its kernel at the phase
+    ``((i - c) / f, (j - c) / f)``, ``f = SUBPIXEL_FACTOR`` and
+    ``c = (f - 1) / 2``, sampled at the integer offsets of a support of side
+    ``support`` and normalized to unit sum, the layout of
+    :class:`baymorph.simulation.psf.EmpiricalPSF`.
+    """
+    factor = SUBPIXEL_FACTOR
+    centre = (factor - 1) // 2
+    phases = [
+        ((i - centre) / factor, (j - centre) / factor)
+        for j in range(factor)
+        for i in range(factor)
+    ]
+    period = max(256, 2 ** int(np.ceil(np.log2(2 * support))))
+    samples = fourier_samples(
+        with_pixel(transfer),
+        step=1.0,
+        size=support,
+        shifts=phases,
+        aliases=aliases,
+        period=period,
+    )
+    samples /= samples.sum(axis=(-2, -1), keepdims=True)
+
+    return samples.reshape(factor, factor, support, support)
+
+
+@pytest.fixture(scope="session")
+def psf_reference() -> SimpleNamespace:
+    """Return exact references for tests of PSF products.
+
+    ``samples`` is :func:`fourier_samples`, ``effective_cube`` is
+    :func:`exact_effective_cube`; ``moffat``, ``gaussian``, ``kolmogorov``
+    and ``airy`` build transfer functions; ``with_pixel`` and ``moved``
+    multiply them by the transfer function of a pixel or of a shift.
+    """
+    return SimpleNamespace(
+        samples=fourier_samples,
+        effective_cube=exact_effective_cube,
+        moffat=moffat_transfer,
+        gaussian=gaussian_transfer,
+        kolmogorov=kolmogorov_transfer,
+        airy=airy_transfer,
+        with_pixel=with_pixel,
+        moved=moved,
+    )
