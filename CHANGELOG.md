@@ -71,9 +71,11 @@ and the project follows Semantic Versioning in spirit.
   stars of the image (`check_psf_against_stars`) by its size, two shears and
   the light of its wings, each mode passing, failing or inconclusive;
   `psf_at_target` gives the uncertainty of its size at the target, from the
-  scatter of the sizes of the stars and a plane through them across the
-  field, and `psf_variants` with `jackknife_sd` give the spread that the PSF
-  carries into a result. The products of the stage have version 1
+  scatter of the sizes of the stars, a plane through them across the field
+  and, for a PSF made from the stars, the change of that plane from the
+  effective position of its kernel to the target, and `psf_variants` with
+  `jackknife_sd` give the spread that the PSF carries into a result. The
+  products of the stage have version 1
   (`PSF_VERSION`): no earlier version made a PSF product, so none is
   invalidated. `psf_from_product` refuses a stored product whose record
   lacks its identity or the centring of its phases. `image_resampling`

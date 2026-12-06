@@ -1921,6 +1921,20 @@ def test_the_size_systematic_follows_each_way() -> None:
 
     assert not carried
     assert gradient["carried"] is carried
+    assert "cannot be carried" not in gradient["reason"]
+
+    # tau is measured about the weighted mean, so d / sigma_d cannot exceed
+    # sqrt(N - 1): with five stars, even under a gradient of 1e-3 per pixel,
+    # the term cannot be carried, and the reason says so.
+    five = psf_at_target(
+        _synthetic_check(
+            "stars", sizes[:5] + 1.0e-3 * (x[:5] - 150.0), ERRORS[:5], x[:5], y[:5]
+        ),
+        target=target,
+    )["systematic"]["gradient"]
+
+    assert not five["carried"]
+    assert "cannot be carried" in five["reason"]
     assert stars["systematic"]["plane2"] == pytest.approx(plane["variance"])
     assert stars["systematic"]["gradient2"] == pytest.approx(gradient2)
     assert stars["systematic"]["variance"] == pytest.approx(tau2 + plane2)
@@ -2021,18 +2035,20 @@ def test_a_gradient_at_the_target_enters_the_size_systematic() -> None:
     """Size modes with a gradient of 1e-4 per pixel along x across the field.
 
     16 stars at the standard errors of the tile's stars, uniform over 300 x 300
-    px, the effective position of the kernel at (140, 160). The gradient term
+    px, the effective position of the kernel at (140, 160), the target at the
+    edge of the field, (300, 150). Independent answer: the gradient term
     ``d = b (x_t - x_K) + c (y_t - y_K)`` and ``sigma_d**2 = g^T Cov(b, c)
-    g``, ``g = (x_t - x_K, y_t - y_K)``, equal a direct computation: the
+    g``, ``g = (x_t - x_K, y_t - y_K)``, from a direct computation, the
     weighted least-squares plane in the uncentred coordinates, weights ``1 /
-    (sigma_i**2 + tau**2)`` with the estimated ``tau``, to 1e-8 relative. At
-    the edge of the field, (300, 150), ``d``, near the true 0.016, lies beyond
-    twice ``sigma_d``: the kernel does not follow the gradient there, so
-    ``d**2`` enters the size systematic beside ``sigma_plane**2``, recorded
-    with the reason. At the position of the kernel the term vanishes. An
-    offset common to every star, as that of the reference from the PSF, moves
-    the value of the plane and leaves ``d`` and ``sigma_d`` as they are.
-    Without a plane there is no term, recorded.
+    (sigma_i**2 + tau**2)`` with the estimated ``tau``; and the true change,
+    0.016. Tolerance: 1e-8 relative, rounding, for ``d`` and ``sigma_d``, and
+    0.005 for ``d`` against the true change. There ``d`` lies beyond twice
+    ``sigma_d``: the kernel does not follow the gradient, so ``d**2`` enters
+    the size systematic beside ``sigma_plane**2``, recorded with the reason.
+    At the position of the kernel the term vanishes. An offset common to
+    every star, as that of the reference from the PSF, moves the value of
+    the plane and leaves ``d`` and ``sigma_d`` as they are, to 1e-8
+    relative. Without a plane there is no term, recorded.
     """
     rng = np.random.default_rng(5250)
     x, y = rng.uniform(0.0, 300.0, (2, len(ERRORS)))
@@ -2451,6 +2467,44 @@ def test_a_variant_whose_width_cannot_be_measured_stops_with_its_record(
     assert "state" not in record["domain"]
 
 
+def test_a_variant_whose_centring_cannot_be_measured_stops_with_its_record(
+    exact, monkeypatch
+) -> None:
+    """A variant whose window centroid cannot be found at a phase is not a kernel.
+
+    The kernels without one star of a PSF made from the stars of a field of
+    the tile, with the window centroid replaced by one that stops at the
+    fifth phase, as it stops on a kernel without a single centre there: the
+    variant stops with the error of the stage and the record of the variant,
+    whose centring holds the offsets measured before it stopped and no state.
+    """
+    field = _field(exact["evaluator"], TILE, np.random.default_rng(2001))
+    build = _build(field)
+    original = checks.window_centroid
+    calls = []
+
+    def stopping(*args, **kwargs):
+        calls.append(None)
+
+        if len(calls) == 5:
+            raise ValueError("The window does not settle on a centre.")
+
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checks, "window_centroid", stopping)
+
+        with pytest.raises(PSFStageError, match="cannot be found") as stop:
+            next(psf_variants(build))
+
+    record = stop.value.record
+
+    assert record["variant"]["kind"] == "leave_one_out"
+    assert "state" not in record["centring"]
+    assert len(record["centring"]["offsets"]) == 4
+    assert "domain" not in record
+
+
 def test_an_outlier_in_the_annulus_leaves_the_wing_mode(exact) -> None:
     """A cosmic ray of 100 times the noise of the sky 15 px from a star.
 
@@ -2497,7 +2551,10 @@ def test_the_witnesses_of_a_coadd() -> None:
     Size modes that grow by 0.006 per e-fold of the peak signal-to-noise ratio
     give that slope within its error and a warning beyond two standard errors;
     a map of the size of the PSF gives its ratio at the target to the mean of
-    the stars and the change of ``ln s`` that its slope of 0.66 predicts.
+    the stars and the change of ``ln s`` that its slope of 0.66 predicts; for
+    a PSF made from the stars it stands beside the change of the plane from
+    the effective position of the kernel to the target, for a PSF from a file
+    beside the value of the plane at the target, which both record.
     """
     rng = np.random.default_rng(5500)
     peaks = np.array(TILE, dtype=float)
@@ -2520,3 +2577,14 @@ def test_the_witnesses_of_a_coadd() -> None:
     assert size_map["predicted_size"] == pytest.approx(
         0.66 * math.log(1.08 / psf_sizes.mean())
     )
+    assert size_map["plane_change"] == result["systematic"]["gradient"]["value"]
+    assert size_map["plane_at_target"] == result["plane"]["value"]
+
+    model = psf_at_target(
+        _synthetic_check("file", sizes, errors, x, y, psf_sizes=list(psf_sizes)),
+        target=(150.0, 150.0),
+        target_psf_size=1.08,
+    )
+
+    assert model["witnesses"]["psf_size"]["plane_change"] is None
+    assert model["witnesses"]["psf_size"]["plane_at_target"] == model["plane"]["value"]

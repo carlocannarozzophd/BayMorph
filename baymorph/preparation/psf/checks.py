@@ -2948,7 +2948,11 @@ def psf_at_target(
       scatter, with the 90 per cent interval of the Q-profile method
       (Viechtbauer, 2007): the values of ``tau**2`` at which ``Q`` equals the
       5 and 95 per cent quantiles of chi-square with ``N - 1`` degrees of
-      freedom, each truncated at zero;
+      freedom, each truncated at zero. ``tau`` is measured about the weighted
+      mean, so a gradient across the field enters ``tau`` as well as ``G``:
+      ``sigma_sys`` counts it twice, most near the kernel, and ``d /
+      sigma_d`` cannot exceed ``sqrt(N - 1)``, so that with five stars or
+      fewer the term is never carried;
     - a plane ``m = a + b x + c y`` through the size modes, weights
       ``1 / (sigma_i**2 + tau**2)``, centred on the target, so that its
       intercept is its value at the target and ``sigma_plane**2`` the
@@ -2995,8 +2999,13 @@ def psf_at_target(
       be declared in the selection, a choice made on the data, which its
       record keeps); and, with a map of the size of the PSF, the ratio of its
       value at the target to its mean over the stars, with the change in
-      ``ln s`` that the slope of the size on that map predicts, beside the
-      size the plane gives at the target.
+      ``ln s`` that the slope of the size on that map predicts, beside, for a
+      PSF made from the stars, the change of the plane from the effective
+      position of the kernel to the target, ``d``, in which the offset of the
+      common reference cancels, and, for a PSF from a file, the size the
+      plane gives at the target; the value of the plane at the target,
+      ``plane_at_target``, and ``d``, ``plane_change`` (None for a file),
+      are both recorded.
 
     Parameters
     ----------
@@ -3158,12 +3167,13 @@ def psf_at_target(
             declared[mode] = entry
 
     terms: dict[str, Any] = {}
+    gradient: dict[str, Any] | None = None
 
     if route == "stars":
         n_effective = float(check.record["build"]["n_effective"])
         rest = (share or 0.0) * tau2
         field_part = tau2 - rest
-        gradient = _gradient(plane, kernel, (tx, ty))
+        gradient = _gradient(plane, kernel, (tx, ty), len(chosen))
         gradient_term = gradient["value"] ** 2 if gradient["carried"] else 0.0
         terms.update(
             tau_field2=field_part,
@@ -3206,7 +3216,7 @@ def psf_at_target(
             f"above {TARGET_SCATTER_LIMIT:g}."
         )
 
-    witnesses = _witnesses(chosen, tau2, plane, size_psf, warnings)
+    witnesses = _witnesses(chosen, tau2, plane, gradient, size_psf, warnings)
 
     return {
         "route": route,
@@ -3356,14 +3366,18 @@ def _gradient(
     plane: Mapping[str, Any],
     kernel: tuple[float, float],
     target: tuple[float, float],
+    n_stars: int,
 ) -> dict[str, Any]:
     """Return the gradient term of a PSF made from the stars at the target.
 
     ``d = b (x_t - x_K) + c (y_t - y_K)``, the slopes of the plane times the
     step ``g`` from the effective position of the kernel to the target, with
     ``sigma_d**2 = g^T Cov(b, c) g``; carried as ``d**2`` when ``|d|`` lies
-    beyond :data:`PLANE_SIGNIFICANCE` times ``sigma_d``. Without a plane, no
-    term.
+    beyond :data:`PLANE_SIGNIFICANCE` times ``sigma_d``. With ``tau``
+    measured about the weighted mean of the ``n_stars`` size modes,
+    ``|d| / sigma_d`` cannot exceed ``sqrt(n_stars - 1)``: when that is not
+    beyond :data:`PLANE_SIGNIFICANCE`, the reason says that the term cannot
+    be carried. Without a plane, no term.
     """
     step = np.array([target[0] - kernel[0], target[1] - kernel[1]])
     result: dict[str, Any] = {
@@ -3395,18 +3409,26 @@ def _gradient(
     value = float(np.asarray(plane["slopes"]) @ step)
     sigma = math.sqrt(float(step @ np.asarray(plane["slope_covariance"]) @ step))
     carried = abs(value) > PLANE_SIGNIFICANCE * sigma
-    result.update(
-        value=value,
-        sigma=sigma,
-        carried=carried,
-        reason=(
+    ceiling = math.sqrt(n_stars - 1)
+
+    if carried:
+        reason = (
             f"d lies beyond {PLANE_SIGNIFICANCE:g} of its standard deviations: a "
             "gradient that the kernel does not follow at the target, carried as d^2"
-            if carried
-            else f"d lies within {PLANE_SIGNIFICANCE:g} of its standard deviations: "
+        )
+    elif ceiling <= PLANE_SIGNIFICANCE:
+        reason = (
+            f"with {n_stars} stars |d| / sigma_d cannot exceed sqrt(N - 1) = "
+            f"{ceiling:.2f}, not beyond {PLANE_SIGNIFICANCE:g}, since tau is "
+            "measured about the weighted mean: the term cannot be carried"
+        )
+    else:
+        reason = (
+            f"d lies within {PLANE_SIGNIFICANCE:g} of its standard deviations: "
             "no gradient term"
-        ),
-    )
+        )
+
+    result.update(value=value, sigma=sigma, carried=carried, reason=reason)
 
     return result
 
@@ -3415,10 +3437,18 @@ def _witnesses(
     chosen: Sequence[Mapping[str, Any]],
     tau2: float,
     plane: Mapping[str, Any],
+    gradient: Mapping[str, Any] | None,
     target_psf_size: float | None,
     warnings: list[str],
 ) -> dict[str, Any]:
-    """Return the slope on the brightness and the witness of a size map."""
+    """Return the slope on the brightness and the witness of a size map.
+
+    The change that the map predicts is set beside the change of the plane
+    from the effective position of the kernel to the target, the gradient
+    term ``d``, for a PSF made from the stars (``gradient`` its record), and
+    beside the value of the plane at the target for a PSF from a file
+    (``gradient`` None).
+    """
     result: dict[str, Any] = {"brightness": None, "psf_size": None}
     bright = [
         star
@@ -3468,11 +3498,22 @@ def _witnesses(
             "predicted_size": PSFSIZE_SIZE_SLOPE * math.log(ratio),
             "slope": PSFSIZE_SIZE_SLOPE,
             "plane_at_target": plane.get("value"),
+            "plane_change": None if gradient is None else gradient["value"],
             "n_stars": len(sized),
             "rule": (
                 "the change of ln s from the stars to the target that the map of the "
-                "size of the PSF predicts, slope times ln(ratio), beside the size "
-                "mode that the plane of the stars gives at the target"
+                "size of the PSF predicts, slope times ln(ratio), beside "
+                + (
+                    "plane_change, the change of the plane of the stars from the "
+                    "effective position of the kernel to the target, the gradient "
+                    "term d, in which the offset of the common reference cancels; "
+                    "plane_at_target, the value of the plane at the target, holds "
+                    "that offset"
+                    if gradient is not None
+                    else "plane_at_target, the size mode that the plane of the stars "
+                    "gives at the target; plane_change is None, as a PSF from a "
+                    "file has no kernel made from the stars"
+                )
             ),
         }
 
@@ -3517,8 +3558,8 @@ def psf_variants(
     from. A variant whose centring fails or whose width lies outside the
     domain, or both, is yielded with the state of each in its record
     (``record["variant"]["recorded_stop"]``) and a warning for each; a
-    variant whose structure fails, whose width cannot be measured, or which
-    cannot be made, stops with its record.
+    variant whose structure fails, whose centring or width cannot be
+    measured, or which cannot be made, stops with its record.
 
     Parameters
     ----------
@@ -3545,8 +3586,8 @@ def psf_variants(
     ValueError
         If an argument is missing or outside its range.
     PSFStageError
-        If a variant cannot be made, its structure fails or its width cannot
-        be measured.
+        If a variant cannot be made, its structure fails or its centring or
+        width cannot be measured.
     """
     splits = _integer("splits", splits, least=HALF_SPLITS)
 
@@ -3744,8 +3785,8 @@ def _variant_psf(
     or its width lies outside the domain, or both, the state of each check is
     kept in its record, each with a warning, and the variant is returned, as
     the bounds on the leverage and on the inflation of the variance are
-    skipped. A variant whose structure fails, or whose width cannot be
-    measured, is not a kernel, and stops with its record.
+    skipped. A variant whose structure fails, or whose centring or width
+    cannot be measured, is not a kernel, and stops with its record.
     """
     native = cube[_CENTRE, _CENTRE]
 
@@ -3777,8 +3818,12 @@ def _variant_psf(
 
             stops["domain"] = built["domain"]["state"]
         else:
-            # The centring failed: the domain is checked as the common end
-            # would have checked it.
+            # The centring stopped: a centring that failed is recorded and the
+            # domain is checked as the common end would have checked it; a
+            # centring that cannot be measured stops.
+            if "state" not in built["centring"]:
+                raise
+
             stops["centring"] = built["centring"]["state"]
 
             try:
@@ -4083,7 +4128,11 @@ def rule() -> dict[str, Any]:
                 "sigma_d and 0 otherwise or without a plane, d = b (x_t - x_K) + c "
                 "(y_t - y_K) the change of the plane from the effective position of "
                 "the kernel (x_K, y_K) to the target, in which the intercept cancels, "
-                "sigma_d^2 = g^T Cov(b, c) g, g = (x_t - x_K, y_t - y_K); from a "
+                "sigma_d^2 = g^T Cov(b, c) g, g = (x_t - x_K, y_t - y_K); tau is "
+                "measured about the weighted mean, so a gradient across the field "
+                "enters tau as well as G: sigma_sys counts it twice, most near the "
+                "kernel, and d / sigma_d cannot exceed sqrt(N - 1), so that with "
+                "five stars or fewer the term is never carried; from a "
                 "file sigma_sys^2 = m^2 + SE^2 + tau^2 + colour^2, tau^2 only with "
                 "the scatter of the stars; a declared inconclusive mode is recorded "
                 "with sqrt(m^2 + SE^2), None without a mean or a standard error, "
