@@ -2713,6 +2713,18 @@ def decide_gain(
             if veto["vetoes"]:
                 state = "veto"
                 warnings.append(_veto_warning(veto, chosen))
+            elif (
+                veto["rule"] == "none"
+                and veto["z"] is not None
+                and veto["z"] > VETO_SIGMA
+            ):
+                warnings.append(
+                    f"The witness {veto['route']} ({veto['value']:.6g}) differs from "
+                    f"the gain of {chosen.name} ({chosen.value:.6g}) by "
+                    f"{veto['log_ratio']:+.4f} in ln g, more than {VETO_SIGMA:g} "
+                    f"combined sigma ({veto['sigma_combined']:.4f}), and does not "
+                    "veto it: its own checks found its value suspect."
+                )
     else:
         vetoes = ()
 

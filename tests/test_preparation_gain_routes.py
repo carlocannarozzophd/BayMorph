@@ -61,6 +61,7 @@ from baymorph.preparation.gain_routes import (
     ROUTE_NAMES,
     ROUTE_RANKING,
     SDSS_FRAME_DOCUMENTATION,
+    SKY_KERNEL_MINIMUM_PIXELS,
     VETO_RULES,
     VOTING_SIGMA,
     GainRoute,
@@ -815,20 +816,32 @@ def test_the_sky_witness_is_the_statistics_of_the_noise_stage() -> None:
     )
 
 
-def test_the_sky_witness_needs_enough_pixel_pairs() -> None:
-    # A sky of 30 x 30 pixels has fewer than 1000 pairs even at lag 0.
+def test_the_sky_witness_needs_a_large_enough_sky() -> None:
+    # A sky of 30 x 30 pixels is below the 10 000 pixels of the witness; a sky
+    # of 100 x 100 pixels reaches them, and every lag up to 16 then has at
+    # least 84 x 84 pairs.
+    large = np.zeros((SIZE, SIZE), dtype=bool)
+    large[130:230, 130:230] = True
+    computed = _route(weight=True, context=True, sky_region=large).witnesses
+
+    assert computed["sky_pixels"] == 10_000 == SKY_KERNEL_MINIMUM_PIXELS
+    assert computed["sky_kernel_sum"] is not None
+    assert computed["sky_pair_minimum"] >= 84 * 84
+
     sky = np.zeros((SIZE, SIZE), dtype=bool)
     sky[80:110, 50:80] = True
     route = _route(weight=True, context=True, sky_region=sky)
     witnesses = route.witnesses
 
-    assert witnesses["sky_kernel_sum"] is None and witnesses["sky_pair_minimum"] < 1000
+    assert witnesses["sky_kernel_sum"] is None and witnesses["sky_pixels"] == 900
+    assert witnesses["sky_pair_minimum"] is None
     assert witnesses["weight_factor"] is None
     assert witnesses["weight_map"]["kind"] == "unclassified"
     assert witnesses["bracket"]["lower"] is None
     assert witnesses["bracket"]["upper"] is None
     assert any("sky kernel witness is not computed" in n for n in route.notes)
-    assert any("from above (the sky region has too few" in n for n in route.notes)
+    assert any("fewer than the 10000 on which" in n for n in route.notes)
+    assert any("from above (the sky region is too small" in n for n in route.notes)
     assert route.voting and route.veto == "two_sided"
     _assert_json(route)
 

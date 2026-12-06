@@ -1365,8 +1365,11 @@ def order_factors(
     variance that template is flatter than ``t``: where the source dominates
     the variance, a Gaussian of width ``sigma`` becomes a Gaussian of width
     ``sigma sqrt(2)``. The broad templates of the set, the constant, the
-    widest Gaussian and the profiles at the larger radius, are there to bound
-    the factor of such a template: a reasoned bound, not a proven one.
+    widest Gaussian and the profiles at the larger radius, are there to reach
+    the scales on which the factorization errs most. Their largest factor is a
+    lower bound of the largest factor over all templates, ``sqrt`` of the
+    largest eigenvalue of ``Q R``, and not a bound on the factor of
+    ``t / sigma_pix``; neither of the two is computed.
 
     Parameters
     ----------

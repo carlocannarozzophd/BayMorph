@@ -341,7 +341,10 @@ measured.
 A choice, until drizzled images of known gain measure it. The separable model
 takes one scale ratio, input and output grids without rotation, exposures of
 equal weight and random dithers; 3 per cent stands for the rotation of real
-exposures and for their dither pattern. In the model itself, a scale ratio
+exposures and for the departure of their dither pattern from random dithers.
+The sigma of the route adds to it the spread of the factor over random
+dithers, so the dither pattern may be counted twice, which errs towards
+fewer votes. In the model itself, a scale ratio
 off by 1.5 per cent changes the resampling factor by 2.4 to 2.9 per cent, and
 weights unequal by a factor of two between exposures change it by up to 1.3
 per cent.
@@ -434,6 +437,15 @@ choice."""
 BRACKET_WIDTH_NOTE = 0.10
 """The drizzle route adds a note when a witness of its gain lies farther than
 ``ln(1 + BRACKET_WIDTH_NOTE)`` from the gain, or is missing: a choice."""
+
+SKY_KERNEL_MINIMUM_PIXELS = 10_000
+"""Fewest pixels of the sky region on which the drizzle route computes its sky
+kernel witness, the upper side of its bracket: a choice. The bracket judges
+the witness with the sigma of the route alone, so the scatter of the witness
+must stay well below it: on skies of noise resampled by a 3 x 3 filter the
+witness scatters by 9.5, 4.7 and 2.4 per cent at 2 500, 10 000 and 40 000
+pixels (computed on 60 simulated skies of each size), against a sigma of the
+route of about 3.8 per cent."""
 
 WEIGHT_MODE_BIN = 0.01
 """Width of the bins of the histogram of the weights, as a fraction of the
@@ -2882,7 +2894,7 @@ def _witness_bracket(
         lower, no_lower = None, "the weight factor is not computed"
 
     if witnesses["sky_kernel_sum"] is None:
-        upper, no_upper = None, "the sky region has too few pixel pairs"
+        upper, no_upper = None, "the sky region is too small for the sky kernel"
     else:
         upper, no_upper = exposure_time * witnesses["sky_kernel_sum"], None
 
@@ -3044,25 +3056,44 @@ def _sky_kernel_witness(
     :data:`~baymorph.preparation.noise.STABILITY_LAG` and
     :func:`~baymorph.preparation.noise.plateau_statistic` over
     :data:`~baymorph.preparation.noise.PLATEAU_LAGS`, the plateau counted
-    once for each of the lags of the sum. The witness is computed only when
-    every lag up to the largest of the plateau has at least
-    ``MINIMUM_SKY_PAIRS`` pixel pairs, the least that the calibration of the
-    sky correlation accepts.
+    once for each of the lags of the sum. The witness is computed only on a sky
+    region of at least :data:`SKY_KERNEL_MINIMUM_PIXELS` pixels whose every
+    lag up to the largest of the plateau has at least ``MINIMUM_SKY_PAIRS``
+    pixel pairs, the least that the calibration of the sky correlation
+    accepts.
     """
     largest = PLATEAU_LAGS[1]
-    _, pairs = masked_sky_correlation(image, sky, max_lag=largest)
-    lags = (2 * STABILITY_LAG + 1) ** 2
+    pixels = int(np.count_nonzero(sky))
     record: dict[str, Any] = {
         "sky_kernel_max_lag": STABILITY_LAG,
         "sky_plateau_lags": list(PLATEAU_LAGS),
-        "sky_pair_minimum": int(pairs.min()),
+        "sky_pixels": pixels,
+        "sky_kernel_minimum_pixels": SKY_KERNEL_MINIMUM_PIXELS,
+        "sky_pair_minimum": None,
     }
+    lacking = None
 
-    if int(pairs.min()) < MINIMUM_SKY_PAIRS:
-        notes.append(
-            f"The sky region has fewer than {MINIMUM_SKY_PAIRS} pixel pairs at some "
-            f"lag up to {largest}: the sky kernel witness is not computed."
+    if pixels < SKY_KERNEL_MINIMUM_PIXELS:
+        lacking = (
+            f"The sky region holds {pixels} pixels, fewer than the "
+            f"{SKY_KERNEL_MINIMUM_PIXELS} on which the scatter of the sky kernel "
+            "witness stays well below the sigma of the route: the sky kernel "
+            "witness is not computed."
         )
+    else:
+        _, pairs = masked_sky_correlation(image, sky, max_lag=largest)
+        record["sky_pair_minimum"] = int(pairs.min())
+
+        if int(pairs.min()) < MINIMUM_SKY_PAIRS:
+            lacking = (
+                f"The sky region has fewer than {MINIMUM_SKY_PAIRS} pixel pairs at "
+                f"some lag up to {largest}: the sky kernel witness is not computed."
+            )
+
+    lags = (2 * STABILITY_LAG + 1) ** 2
+
+    if lacking is not None:
+        notes.append(lacking)
         record.update(
             {
                 "sky_short_lag_sum": None,
@@ -3175,6 +3206,7 @@ __all__ = [
     "ROUTE_NAMES",
     "ROUTE_RANKING",
     "SDSS_FRAME_DOCUMENTATION",
+    "SKY_KERNEL_MINIMUM_PIXELS",
     "VETO_RULES",
     "VOTING_SIGMA",
     "WCS_SCALE_TOLERANCE",

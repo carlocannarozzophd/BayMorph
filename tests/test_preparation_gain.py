@@ -1074,6 +1074,24 @@ def test_a_sky_level_thirty_per_cent_low_or_a_suspect_measured_route_never_vetoe
         assert not decision.vetoes[0]["vetoes"]
 
 
+def test_a_suspect_witness_far_from_the_gain_is_shown_without_a_veto() -> None:
+    # ln(2000 / 1000) = 0.693 lies 0.693 / hypot(0.02, 0.01) = 31 combined
+    # sigma from the gain, ln(1100 / 1000) = 0.0953 lies 4.3; ln(1050 / 1000)
+    # = 0.0488 lies 2.2, below the 3 of the warning.
+    correct = _route("native_frame", 1000.0, 0.02)
+
+    for value, warned in ((2000.0, True), (1100.0, True), (1050.0, False)):
+        suspect = _route("measured", value, 0.01, voting=False, veto="none")
+        decision = decide_gain([correct, suspect])
+        shown = [w for w in decision.warnings if "does not veto it" in w]
+
+        assert decision.state == "unconfirmed" and not decision.vetoes[0]["vetoes"]
+        assert len(shown) == int(warned)
+
+        if warned:
+            assert "witness measured" in shown[0] and "suspect" in shown[0]
+
+
 def test_one_route_that_votes_is_unconfirmed() -> None:
     # A sigma of exactly 0.05 votes. The witness, 5 per cent off with sigma
     # 0.08, lies within 3 sqrt(0.05**2 + 0.08**2) = 0.283 of it.
