@@ -883,12 +883,23 @@ def test_an_image_without_noise_stops_with_the_remedy(tmp_path) -> None:
         "scatter about its plane"
     )
     detection = f"^{remedy} The detection finds no scatter about the sky plane"
+    # A larger exponential leaves its faint wings in the far sky in steps of
+    # the precision of the pixels, so that most neighbours are equal.
+    quantized = (
+        r"^The image is quantized more coarsely than its noise\..* A mock "
+        "without noise stops here too.*add noise to the mock"
+    )
 
     for name, image, message in (
         ("exponential.fits", exponential, far_sky),
         ("exponential_on_sky.fits", exponential + 10.0, constant),
         ("flat.fits", np.full(shape, 10.0), detection),
         ("index_4_on_sky.fits", index_4 + 10.0, far_sky),
+        (
+            "exponential_30_on_sky.fits",
+            _sersic(shape, *CENTRE, re=30.0) + 10.0,
+            quantized,
+        ),
     ):
         opened, target = _inputs(tmp_path, image, name=name)
 

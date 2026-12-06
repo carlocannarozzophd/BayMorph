@@ -1484,8 +1484,9 @@ def _check_noise(
     gradient of the plane, a constant offset that the median absolute
     deviation does not see. The share of the differences that are exactly 0
     is recorded: when it exceeds one half, the robust scale is 0 and the
-    message names a quantization coarser than the noise; otherwise it names
-    smooth light, or noise correlated over many pixels.
+    message names a quantization coarser than the noise, or a mock without
+    noise whose faint wings step by the precision of its pixels; otherwise it
+    names smooth light, or noise correlated over many pixels.
     """
     data = np.asarray(image, dtype=float)
     pairs = region[:, 1:] & region[:, :-1]
@@ -1526,7 +1527,9 @@ def _check_noise(
                 "noise, as in an image of fewer than about 0.4 counts per pixel or "
                 "one quantized coarsely without dither, for which the Gaussian "
                 "noise model of the fit does not hold. Use the image before its "
-                "quantization."
+                "quantization. A mock without noise stops here too when the faint "
+                "wings of its galaxy reach the far sky in steps of the precision of "
+                "its pixels: add noise to the mock."
             )
 
         raise ValueError(
