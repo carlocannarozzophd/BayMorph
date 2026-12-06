@@ -257,7 +257,7 @@ def test_decided_constants():
     assert EXTENSION_FACTOR == 4
     assert PARETO_K_UNRELIABLE == 0.7
     assert CATASTROPHIC_EFFECTIVE_SAMPLE_SIZE == 100.0
-    assert FAST_METHOD == "logit_cube_laplace_psis_v3"
+    assert FAST_METHOD == "cube_laplace_psis_v4"
     np.testing.assert_allclose(PRECISION_LEVELS, LEVELS, rtol=1e-15, atol=0.0)
 
 

@@ -19,10 +19,24 @@ bound keeps a finite mode in ``z``. The steps are:
    ``log p(z)``, in coordinates scaled by a probe of the curvature;
 3. maxima closer than three standard deviations are merged;
 4. the Hessian at each distinct mode gives a Student-t component of an
-   importance proposal, beside a defensive component equal to the prior;
+   importance proposal, beside a defensive component equal to the prior.
+   The component is drawn in the cube coordinates ``u`` for every
+   coordinate that is not cyclic and whose curvature the likelihood
+   dominates: by the chain rule, the curvature and the gradient of
+   ``log p`` at the mode in ``z`` give the Gaussian approximation of the
+   likelihood in ``u``, whose centre may lie beyond a face of the cube, and
+   the draws that leave the cube are discarded before any likelihood call.
+   A posterior pressed on a bound is then approximated in the coordinates
+   in which it is smooth, and a degeneracy straight in the cube stays
+   straight. Beside each mode, a share of its mass goes to components in
+   which one cyclic coordinate is drawn from its prior, uniform over its
+   period, which cover a position angle that a nearly round shape leaves
+   free;
 5. draws from the proposal are weighted by the exact posterior and the
-   weights are Pareto-smoothed; one moment-matched adaptation follows when
-   the Pareto shape exceeds 0.5;
+   weights are Pareto-smoothed; when the Pareto shape exceeds 0.5 the
+   proposal is adapted once, each component keeping half its mass beside a
+   component moment-matched to the weighted draws, and the components
+   uniform in a cyclic coordinate keeping their mass;
 6. a bootstrap of the weighted draws estimates the Monte Carlo error of the
    ends of the 68 % and 95 % credible intervals of the quantities that the
    problem declares, by default every parameter; when an error exceeds the
@@ -47,6 +61,7 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.linalg import solve_triangular
 from scipy.optimize import minimize
 from scipy.special import expit, gammaln, logit, logsumexp, ndtr
 from scipy.stats import qmc
@@ -65,7 +80,7 @@ from baymorph.stats.weighted import periodic_branch_values
 FloatArray = NDArray[np.float64]
 
 FAST_BACKEND_NAME = "fast"
-FAST_METHOD = "logit_cube_laplace_psis_v3"
+FAST_METHOD = "cube_laplace_psis_v4"
 
 FAST_DEFAULTS: dict[str, Any] = {
     "seed": 42,
@@ -140,6 +155,44 @@ RESCALE_FACTOR = 3.0
 PROBE_ROUNDS = 8
 PROBE_LARGEST_STEP = 3.0
 PROBE_SMALLEST_STEP = 1e-9
+PRIOR_DOMINATED_SHARE = 0.9
+"""Share of the curvature of ``log p(z)`` in one coordinate at a mode, carried
+by the Jacobian of the logit, above which the coordinate is drawn in ``z``.
+
+The likelihood then contributes less than a tenth of that curvature, and its
+curvature in the cube, the difference of the two, would be dominated by the
+error of the finite differences."""
+CENTRE_BEYOND_FACE = 3.0
+"""Largest distance of the centre of a component beyond a face of the cube, in
+scale units of the component, in a coordinate drawn in the cube.
+
+A centre further out, where the likelihood peaks beyond the face, is moved
+back to that distance along the regression of the other coordinates on the
+moved ones, so that the shape of the component at the face is kept."""
+SMALLEST_ACCEPTANCE = 1e-3
+"""Smallest share of the draws of a component that fall inside the cube.
+
+Below it, the coordinate drawn in the cube that its draws leave most often is
+drawn in ``z`` instead, and the component is built again. The draws outside
+the cube cost no likelihood call: this guard bounds the work of discarding
+them, not the statistics, since the weights of the mixture compensate the
+share discarded."""
+ACCEPTANCE_DRAWS = 20000
+"""Draws of a component alone that estimate the share of its draws inside the
+cube, with no likelihood call."""
+ACCEPTANCE_SEED = 20261205
+"""Seed of those draws: the estimate depends on the component only, and draws
+nothing from the generator of the fit."""
+UNIFORM_ANGLE_FRACTION = 0.10
+"""Share of the mass of each mode given to its components in which one cyclic
+coordinate is drawn from its prior, split equally over the cyclic coordinates.
+
+A position angle loses its constraint as a shape becomes round, so its spread
+grows with the axis ratio and no component centred at the mode covers it;
+these components do, and keep their mass in the adaptation."""
+SAMPLING_CHUNK = 65536
+"""Largest number of draws of the proposal made at once, before those outside
+the cube are discarded."""
 
 _FAST_KEYS = {"name", "seed", "starts", "scan", "draws", "max_iterations", "execution"}
 
@@ -325,6 +378,13 @@ def log_jacobian(z: FloatArray) -> FloatArray:
     z = np.atleast_2d(np.asarray(z, dtype=float))
 
     return -np.sum(np.logaddexp(0.0, -z) + np.logaddexp(0.0, z), axis=1)
+
+
+def _log_jacobian_terms(z: FloatArray) -> FloatArray:
+    """Return ``log[sigmoid(z) (1 - sigmoid(z))]`` element by element."""
+    z = np.asarray(z, dtype=float)
+
+    return -(np.logaddexp(0.0, -z) + np.logaddexp(0.0, z))
 
 
 class _Evaluator:
@@ -822,98 +882,494 @@ def _distinct(
 # ---------------------------------------------------------------------------
 
 
-class _Proposal:
-    """Mixture of Student-t components and the prior, in ``z`` coordinates."""
+def _symmetric(matrix: FloatArray) -> FloatArray:
+    """Return the symmetric part of a square matrix."""
+    matrix = np.asarray(matrix, dtype=float)
+
+    return 0.5 * (matrix + matrix.T)
+
+
+class _Component:
+    """One Student-t component of the importance proposal.
+
+    Each coordinate is drawn in one of three ways: in the cube coordinate
+    ``u = sigmoid(z)``, in ``z``, or from its prior, ``u`` uniform and
+    independent of the other coordinates. The Student-t, of
+    :data:`STUDENT_DEGREES_OF_FREEDOM` degrees of freedom, has ``location``
+    and ``scale`` over the coordinates not drawn from their prior, each in its
+    own coordinate, ``u`` or ``z``. A draw whose cube coordinates leave
+    ``(0, 1)`` has no ``z`` and is discarded, so the density of the component
+    in ``z``, the density in its own coordinates times the Jacobian of the
+    logit of the coordinates drawn in the cube or from their prior,
+    integrates to its acceptance, the share of its draws inside the cube.
+
+    Parameters
+    ----------
+    location : ndarray
+        Centre, shape ``(ndim,)``; its entries for the coordinates drawn from
+        their prior are not used.
+    scale : ndarray
+        Scale matrix, shape ``(ndim, ndim)``; its block over the coordinates
+        not drawn from their prior must be positive definite, and the rest is
+        not used.
+    cube : ndarray of bool
+        Coordinates drawn in the cube.
+    uniform : ndarray of bool
+        Coordinates drawn from their prior.
+    acceptance : float, optional
+        Share of the draws inside the cube, in ``(0, 1]``. Without it, it is
+        estimated from :data:`ACCEPTANCE_DRAWS` draws of the component, and may
+        then be 0, or is 1 when no coordinate is drawn in the cube.
+    """
 
     def __init__(
         self,
-        locations: FloatArray,
-        covariances: FloatArray,
-        component_weights: FloatArray,
+        location: FloatArray,
+        scale: FloatArray,
+        cube: NDArray[np.bool_],
+        uniform: NDArray[np.bool_],
+        acceptance: float | None = None,
     ) -> None:
-        self.locations = np.atleast_2d(np.asarray(locations, dtype=float))
-        self.scales = np.asarray(covariances, dtype=float).reshape(
-            (self.locations.shape[0],) + (self.locations.shape[1],) * 2
+        self.location = np.array(location, dtype=float)
+        self.scale = _symmetric(scale)
+        self.cube = np.array(cube, dtype=bool)
+        self.uniform = np.array(uniform, dtype=bool)
+
+        if np.any(self.cube & self.uniform):
+            raise ValueError(
+                "A coordinate cannot be drawn both in the cube and from its prior."
+            )
+
+        self.free = ~self.uniform
+        dimension = int(np.count_nonzero(self.free))
+        nu = STUDENT_DEGREES_OF_FREEDOM
+        self.cholesky = np.linalg.cholesky(self.scale[np.ix_(self.free, self.free)])
+        self.log_determinant = 2.0 * float(np.sum(np.log(np.diag(self.cholesky))))
+        self.constant = float(
+            gammaln(0.5 * (nu + dimension))
+            - gammaln(0.5 * nu)
+            - 0.5 * dimension * np.log(nu * np.pi)
         )
-        weights = np.asarray(component_weights, dtype=float)
-        self.component_weights = weights / np.sum(weights)
-        self.cholesky = np.stack([np.linalg.cholesky(scale) for scale in self.scales])
-        self.log_determinants = 2.0 * np.sum(
-            np.log(np.diagonal(self.cholesky, axis1=1, axis2=2)), axis=1
-        )
+        self.marginal_acceptance = np.ones(self.ndim)
+
+        if acceptance is not None:
+            if not 0.0 < float(acceptance) <= 1.0:
+                raise ValueError(
+                    "The acceptance of a component must lie in (0, 1], got "
+                    f"{acceptance!r}."
+                )
+
+            self.acceptance = float(acceptance)
+        elif np.any(self.cube):
+            self.acceptance, self.marginal_acceptance = self._inside_shares()
+        else:
+            self.acceptance = 1.0
 
     @property
     def ndim(self) -> int:
-        return int(self.locations.shape[1])
+        return int(self.location.size)
 
-    def sample(self, rng: np.random.Generator, count: int) -> FloatArray:
-        """Draw ``count`` points."""
+    def _student(self, rng: np.random.Generator, count: int) -> FloatArray:
+        """Return ``count`` Student-t draws of the coordinates not drawn
+        from their prior, in their own coordinates."""
         nu = STUDENT_DEGREES_OF_FREEDOM
-        defensive = rng.random(count) < DEFENSIVE_FRACTION
-        components = rng.choice(
-            self.component_weights.size, size=count, p=self.component_weights
-        )
-        normal = rng.standard_normal((count, self.ndim))
+        normal = rng.standard_normal((count, self.cholesky.shape[0]))
         chi = rng.chisquare(nu, size=count) / nu
-        uniform = rng.random((count, self.ndim))
-        tiny = np.finfo(float).tiny
-        prior_draws = logit(np.clip(uniform, tiny, 1.0 - np.finfo(float).epsneg))
-        student = (
-            self.locations[components]
-            + np.einsum("kij,kj->ki", self.cholesky[components], normal)
-            / np.sqrt(chi)[:, None]
+
+        return self.location[self.free] + (normal @ self.cholesky.T) / np.sqrt(chi)[
+            :, None
+        ]
+
+    def _inside_shares(self) -> tuple[float, FloatArray]:
+        """Return the share of the draws inside the cube, and that share in
+        each coordinate alone, from draws that do not touch the fit's
+        generator."""
+        draws = self._student(
+            np.random.default_rng(ACCEPTANCE_SEED), ACCEPTANCE_DRAWS
+        )
+        values = draws[:, self.cube[self.free]]
+        within = (values > 0.0) & (values < 1.0)
+        marginal = np.ones(self.ndim)
+        marginal[self.cube] = np.mean(within, axis=0)
+
+        return float(np.mean(np.all(within, axis=1))), marginal
+
+    def with_uniform(self, index: int) -> "_Component":
+        """Return the component with coordinate ``index`` drawn from its prior."""
+        uniform = self.uniform.copy()
+        uniform[index] = True
+
+        return _Component(
+            self.location, self.scale, self.cube, uniform, acceptance=self.acceptance
         )
 
-        return np.where(defensive[:, None], prior_draws, student)
+    def coordinates(self, z: FloatArray) -> FloatArray:
+        """Return the points ``z`` in the coordinates of the component."""
+        values = np.array(np.atleast_2d(z), dtype=float)
+        values[:, self.cube] = expit(values[:, self.cube])
+
+        return values
+
+    def draw(
+        self, rng: np.random.Generator, count: int
+    ) -> tuple[FloatArray, NDArray[np.bool_]]:
+        """Return ``count`` draws in ``z`` and whether each lies in the cube.
+
+        A draw outside the cube gets the placeholder ``z = 0`` in the
+        coordinates it leaves and must be discarded.
+        """
+        z = np.empty((count, self.ndim))
+        z[:, self.free] = self._student(rng, count)
+
+        if np.any(self.uniform):
+            uniform = rng.random((count, int(np.count_nonzero(self.uniform))))
+            z[:, self.uniform] = logit(
+                np.clip(uniform, np.finfo(float).tiny, 1.0 - np.finfo(float).epsneg)
+            )
+
+        inside = np.ones(count, dtype=bool)
+
+        if np.any(self.cube):
+            values = z[:, self.cube]
+            within = (values > 0.0) & (values < 1.0)
+            inside = np.all(within, axis=1)
+            z[:, self.cube] = logit(np.where(within, values, 0.5))
+
+        return z, inside
 
     def log_density(self, z: FloatArray) -> FloatArray:
-        """Return the log-density of the proposal."""
+        """Return the log-density of the component in ``z``."""
+        z = np.atleast_2d(np.asarray(z, dtype=float))
+        values = self.coordinates(z)[:, self.free]
+        whitened = solve_triangular(
+            self.cholesky, (values - self.location[self.free]).T, lower=True
+        ).T
+        distance = np.sum(whitened**2, axis=1)
+        nu = STUDENT_DEGREES_OF_FREEDOM
+        dimension = self.cholesky.shape[0]
+        result = (
+            self.constant
+            - 0.5 * self.log_determinant
+            - 0.5 * (nu + dimension) * np.log1p(distance / nu)
+        )
+        jacobian = self.cube | self.uniform
+
+        if np.any(jacobian):
+            result = result + np.sum(_log_jacobian_terms(z[:, jacobian]), axis=1)
+
+        return result
+
+
+class _Proposal:
+    """Mixture of Student-t components and the prior, in ``z`` coordinates.
+
+    ``weights`` are the shares of the components among the draws kept, which
+    the defensive share :data:`DEFENSIVE_FRACTION` of the prior joins. The
+    draws come from the mixture whose weights divide those shares by the
+    acceptance of each component, and the draws outside the cube, or outside
+    the coordinates that double precision represents, are discarded, so
+    that the kept draws carry those shares on average. Their density is that
+    of the mixture restricted to the support, up to a constant that cancels
+    in normalized importance weights. The acceptance only chooses the
+    weights of the mixture, so its error changes the efficiency of the draws,
+    not their density.
+    """
+
+    def __init__(self, components: list[_Component], weights: FloatArray) -> None:
+        self.components = list(components)
+        weights = np.asarray(weights, dtype=float)
+
+        if (
+            not self.components
+            or weights.shape != (len(self.components),)
+            or not np.all(np.isfinite(weights))
+            or not np.all(weights > 0.0)
+        ):
+            raise ValueError(
+                "A proposal needs one positive finite weight per component."
+            )
+
+        acceptances = np.array([component.acceptance for component in self.components])
+
+        if not np.all(acceptances > 0.0):
+            raise ValueError(
+                "A proposal needs components some of whose draws fall inside the "
+                "cube."
+            )
+
+        self.design_weights = weights / np.sum(weights)
+        drawn = (1.0 - DEFENSIVE_FRACTION) * self.design_weights / acceptances
+        total = float(np.sum(drawn)) + DEFENSIVE_FRACTION
+        self.component_weights = drawn / total
+        self.defensive_weight = DEFENSIVE_FRACTION / total
+        self.acceptance = float(
+            np.sum(self.component_weights * acceptances) + self.defensive_weight
+        )
+        self.raw_draws = 0
+
+    @property
+    def ndim(self) -> int:
+        return self.components[0].ndim
+
+    def _draw(
+        self, rng: np.random.Generator, count: int
+    ) -> tuple[FloatArray, NDArray[np.bool_]]:
+        """Return ``count`` draws of the mixture and whether each is kept."""
+        choices = rng.choice(
+            len(self.components) + 1,
+            size=count,
+            p=np.append(self.component_weights, self.defensive_weight),
+        )
+        z = np.empty((count, self.ndim))
+        inside = np.ones(count, dtype=bool)
+
+        for index, component in enumerate(self.components):
+            rows = np.flatnonzero(choices == index)
+
+            if rows.size:
+                z[rows], inside[rows] = component.draw(rng, rows.size)
+
+        rows = np.flatnonzero(choices == len(self.components))
+
+        if rows.size:
+            uniform = rng.random((rows.size, self.ndim))
+            z[rows] = logit(
+                np.clip(uniform, np.finfo(float).tiny, 1.0 - np.finfo(float).epsneg)
+            )
+
+        cube = expit(z)
+
+        return z, inside & np.all((cube > 0.0) & (cube < 1.0), axis=1)
+
+    def sample(self, rng: np.random.Generator, count: int) -> FloatArray:
+        """Draw ``count`` points inside the support."""
+        pieces = []
+        kept = 0
+
+        while kept < count:
+            need = count - kept
+            size = int(min(SAMPLING_CHUNK, np.ceil(1.1 * need / self.acceptance) + 16))
+            z, inside = self._draw(rng, size)
+            self.raw_draws += size
+            pieces.append(z[inside])
+            kept += int(np.count_nonzero(inside))
+
+        return np.concatenate(pieces)[:count]
+
+    def log_density(self, z: FloatArray) -> FloatArray:
+        """Return the log-density of the proposal, up to a constant."""
         z = np.atleast_2d(np.asarray(z, dtype=float))
 
         return np.logaddexp(
-            np.log1p(-DEFENSIVE_FRACTION) + logsumexp(self.component_terms(z), axis=0),
-            np.log(DEFENSIVE_FRACTION) + log_jacobian(z),
+            logsumexp(self.component_terms(z), axis=0),
+            np.log(self.defensive_weight) + log_jacobian(z),
         )
 
     def component_terms(self, z: FloatArray) -> FloatArray:
-        """Return ``log w_k + log t_k(z)`` for every Student-t component."""
+        """Return ``log w_k + log q_k(z)`` for every Student-t component."""
         z = np.atleast_2d(np.asarray(z, dtype=float))
-        nu = STUDENT_DEGREES_OF_FREEDOM
-        ndim = self.ndim
-        constant = (
-            gammaln(0.5 * (nu + ndim))
-            - gammaln(0.5 * nu)
-            - 0.5 * ndim * np.log(nu * np.pi)
+
+        return np.stack(
+            [
+                np.log(weight) + component.log_density(z)
+                for component, weight in zip(
+                    self.components, self.component_weights, strict=True
+                )
+            ]
         )
-        terms = []
 
-        for location, cholesky, log_determinant, weight in zip(
-            self.locations,
-            self.cholesky,
-            self.log_determinants,
-            self.component_weights,
-            strict=True,
-        ):
-            whitened = np.linalg.solve(cholesky, (z - location).T).T
-            distance = np.sum(whitened**2, axis=1)
-            terms.append(
-                np.log(weight)
-                + constant
-                - 0.5 * log_determinant
-                - 0.5 * (nu + ndim) * np.log1p(distance / nu)
+
+def _curvature_measured(mode: "_Mode") -> bool:
+    """Return whether the covariance of a mode inverts a finite-difference
+    Hessian, inside the support, none of whose eigenvalues was floored."""
+    if not mode.positive_definite or mode.hessian_outside_support:
+        return False
+
+    eigenvalues = np.linalg.eigvalsh(_symmetric(mode.covariance))
+
+    # A floored eigenvalue of the Hessian makes the ratio of the extreme
+    # eigenvalues of the covariance equal EIGENVALUE_FLOOR.
+    return bool(
+        eigenvalues[0] > 0.0
+        and eigenvalues[0] > (1.0 + 1e-6) * EIGENVALUE_FLOOR * eigenvalues[-1]
+    )
+
+
+def _capped_centre(
+    centre: FloatArray, scale: FloatArray, cube: NDArray[np.bool_]
+) -> tuple[FloatArray, NDArray[np.bool_]]:
+    """Return a centre no further than :data:`CENTRE_BEYOND_FACE` beyond a face.
+
+    A coordinate drawn in the cube whose centre lies further beyond a face of
+    the cube, in scale units of the component, is moved back to that
+    distance, and every other coordinate moves along its regression on the
+    moved ones, as the conditional mean of the component does. The second
+    value marks the moved coordinates.
+    """
+    centre = np.array(centre, dtype=float)
+    deviation = np.sqrt(np.diag(scale))
+    lower = -CENTRE_BEYOND_FACE * deviation
+    upper = 1.0 + CENTRE_BEYOND_FACE * deviation
+    capped = np.zeros(centre.size, dtype=bool)
+
+    for _ in range(centre.size):
+        beyond = cube & ~capped & ((centre < lower) | (centre > upper))
+
+        if not np.any(beyond):
+            break
+
+        capped |= beyond
+        moved = np.flatnonzero(capped)
+        target = np.clip(centre[moved], lower[moved], upper[moved])
+        centre = centre + scale[:, moved] @ np.linalg.solve(
+            scale[np.ix_(moved, moved)], target - centre[moved]
+        )
+
+    return centre, capped
+
+
+def _cube_component(
+    mode: "_Mode", cyclic: NDArray[np.bool_]
+) -> tuple[_Component, dict[str, Any]]:
+    """Return the component of one mode and the record of how it was built.
+
+    Let ``log p(z) = l(u(z)) + sum_i log J_i(z_i)``, with ``u = sigmoid(z)``
+    and ``J_i = sigmoid(z_i) (1 - sigmoid(z_i))``, and let ``H`` be the
+    inverse of the Laplace covariance of the mode in ``z``. At the mode the
+    gradient in ``z`` vanishes, so the gradient of the likelihood in ``u`` is
+    ``g_i = -(1 - 2 sigmoid_i) / J_i``, and its curvature, in the mixed
+    coordinates that take ``u`` in the set ``S`` and ``z`` elsewhere, is
+    ``A (H - D_S) A``, with ``A`` the diagonal of ``1 / J_i`` in ``S`` and 1
+    elsewhere and ``D_S`` that of ``1 - 2 sigmoid_i + 2 sigmoid_i^2``, the
+    curvature of the logit's Jacobian, in ``S``. The component is the
+    Student-t at the Newton centre of that Gaussian approximation, which may
+    lie beyond a face of the cube.
+
+    ``S`` holds the coordinates that are not cyclic and whose share
+    ``D_ii / H_ii`` of the curvature is at most
+    :data:`PRIOR_DOMINATED_SHARE`. While the curvature in the mixed
+    coordinates is not positive definite, the coordinate of ``S`` with the
+    largest share is drawn in ``z`` instead. The centre is then held within
+    :data:`CENTRE_BEYOND_FACE` of the faces, and while fewer than
+    :data:`SMALLEST_ACCEPTANCE` of the draws fall inside the cube, the
+    coordinate that the draws leave most often is drawn in ``z`` instead. A
+    mode whose curvature is a fallback, or a floored Hessian, keeps the
+    Student-t of its Laplace covariance in ``z``, as does a mode whose set
+    ``S`` empties.
+    """
+    ndim = mode.z.size
+    covariance = _symmetric(mode.covariance)
+    none = np.zeros(ndim, dtype=bool)
+    in_z = _Component(mode.z, covariance, none, none)
+    record: dict[str, Any] = {
+        "curvature_measured": False,
+        "cube": [],
+        "prior_dominated": [],
+        "released": [],
+        "capped": [],
+        "acceptance": 1.0,
+    }
+
+    if not _curvature_measured(mode):
+        return in_z, record
+
+    record["curvature_measured"] = True
+    precision = _symmetric(np.linalg.inv(covariance))
+    sigmoid = expit(mode.z)
+    jacobian = sigmoid * (1.0 - sigmoid)
+    logit_curvature = 1.0 - 2.0 * sigmoid + 2.0 * sigmoid**2
+    share = logit_curvature / np.diag(precision)
+    cube = ~cyclic & (share <= PRIOR_DOMINATED_SHARE)
+    record["prior_dominated"] = np.flatnonzero(~cyclic & ~cube).tolist()
+    released: list[int] = []
+
+    while np.any(cube):
+        factor = np.where(cube, 1.0 / jacobian, 1.0)
+        mixed_precision = _symmetric(
+            factor[:, None]
+            * (precision - np.diag(np.where(cube, logit_curvature, 0.0)))
+            * factor[None, :]
+        )
+
+        if not np.all(np.linalg.eigvalsh(mixed_precision) > 0.0):
+            candidates = np.flatnonzero(cube)
+            worst = int(candidates[np.argmax(share[candidates])])
+            cube[worst] = False
+            released.append(worst)
+            continue
+
+        scale = _symmetric(np.linalg.inv(mixed_precision))
+        gradient = np.where(cube, -(1.0 - 2.0 * sigmoid) / jacobian, 0.0)
+        centre = np.where(cube, sigmoid, mode.z) + scale @ gradient
+        centre, capped = _capped_centre(centre, scale, cube)
+        component = _Component(centre, scale, cube, none)
+
+        if component.acceptance >= SMALLEST_ACCEPTANCE:
+            record.update(
+                cube=np.flatnonzero(cube).tolist(),
+                released=released,
+                capped=np.flatnonzero(capped).tolist(),
+                acceptance=float(component.acceptance),
             )
+            return component, record
 
-        return np.stack(terms)
+        candidates = np.flatnonzero(cube)
+        worst = int(candidates[np.argmin(component.marginal_acceptance[candidates])])
+        cube[worst] = False
+        released.append(worst)
+
+    record["released"] = released
+
+    return in_z, record
+
+
+def _initial_proposal(
+    modes: list["_Mode"], cyclic: NDArray[np.bool_]
+) -> tuple[_Proposal, list[dict[str, Any]]]:
+    """Return the proposal of the modes and the records of their components.
+
+    Each mode has the share of its Laplace mass among the modes. Of it,
+    :data:`UNIFORM_ANGLE_FRACTION` goes to one component per cyclic
+    coordinate, the component of the mode with that coordinate drawn from its
+    prior, in equal parts, and the rest to the component of the mode.
+    """
+    log_masses = np.array([mode.log_mass for mode in modes])
+    masses = np.exp(log_masses - np.max(log_masses))
+    masses = masses / np.sum(masses)
+    angles = np.flatnonzero(cyclic)
+    uniform_share = UNIFORM_ANGLE_FRACTION if angles.size else 0.0
+    components: list[_Component] = []
+    weights: list[float] = []
+    records = []
+
+    for mode, mass in zip(modes, masses, strict=True):
+        component, record = _cube_component(mode, cyclic)
+        components.append(component)
+        weights.append((1.0 - uniform_share) * float(mass))
+
+        for angle in angles:
+            components.append(component.with_uniform(int(angle)))
+            weights.append(uniform_share * float(mass) / angles.size)
+
+        records.append(record)
+
+    return _Proposal(components, np.asarray(weights)), records
 
 
 def _adapted_proposal(batch: "_Batch", proposal: _Proposal) -> _Proposal | None:
-    """Return the proposal moment-matched to the weighted draws, or None.
+    """Return the proposal adapted to the weighted draws, or None.
 
-    Every Student-t component takes the weighted mean and covariance of the
-    draws in proportion to its responsibility for them. A component with
-    fewer than five effective draws per dimension keeps its location, scale
-    and weight, and a covariance that is not positive definite cancels the
-    adaptation.
+    Every component that draws no coordinate from its prior takes, in
+    proportion to its responsibility for the draws, their weighted mean and
+    covariance in its own coordinates; the adapted proposal holds it at half
+    the mass it takes beside the moment-matched component at the other half,
+    so that the coverage of the first is kept. A component with fewer than
+    five effective draws per dimension, or whose moment-matched component
+    would keep fewer than :data:`SMALLEST_ACCEPTANCE` of its draws inside the
+    cube, is kept whole, with the mass it takes, and a covariance that is not
+    positive definite cancels the adaptation.
+    The components that draw a coordinate from its prior are kept with their
+    share of the proposal.
     """
     weights = np.exp(batch.log_weights)
     kept = weights > 0.0
@@ -922,32 +1378,52 @@ def _adapted_proposal(batch: "_Batch", proposal: _Proposal) -> _Proposal | None:
     terms = proposal.component_terms(z)
     responsibilities = np.exp(terms - logsumexp(terms, axis=0))
     ndim = proposal.ndim
-    locations, scales, masses = [], [], []
+    adapted: list[_Component] = []
+    masses: list[float] = []
+    uniform: list[_Component] = []
+    uniform_weights: list[float] = []
 
-    for index in range(responsibilities.shape[0]):
-        component = weights * responsibilities[index]
-        total = float(np.sum(component))
-        effective = total**2 / float(np.sum(component**2)) if total > 0 else 0.0
+    for index, component in enumerate(proposal.components):
+        if np.any(component.uniform):
+            uniform.append(component)
+            uniform_weights.append(float(proposal.design_weights[index]))
+            continue
+
+        share = weights * responsibilities[index]
+        total = float(np.sum(share))
+        effective = total**2 / float(np.sum(share**2)) if total > 0 else 0.0
 
         if effective < 5.0 * ndim:
-            locations.append(proposal.locations[index])
-            scales.append(proposal.scales[index])
+            adapted.append(component)
             masses.append(max(total, 1e-12))
             continue
 
-        mean = component @ z / total
-        centred = z - mean
-        covariance = (component[:, None] * centred).T @ centred / total
-        covariance = 0.5 * (covariance + covariance.T)
+        values = component.coordinates(z)
+        mean = share @ values / total
+        centred = values - mean
+        covariance = _symmetric((share[:, None] * centred).T @ centred / total)
 
         if not np.all(np.linalg.eigvalsh(covariance) > 0.0):
             return None
 
-        locations.append(mean)
-        scales.append(covariance)
-        masses.append(total)
+        matched = _Component(mean, covariance, component.cube, np.zeros(ndim, dtype=bool))
 
-    return _Proposal(np.stack(locations), np.stack(scales), np.asarray(masses))
+        if matched.acceptance < SMALLEST_ACCEPTANCE:
+            adapted.append(component)
+            masses.append(total)
+            continue
+
+        adapted.extend([component, matched])
+        masses.extend([0.5 * total, 0.5 * total])
+
+    masses_array = np.asarray(masses)
+    masses_array = (1.0 - float(np.sum(uniform_weights))) * masses_array / np.sum(
+        masses_array
+    )
+
+    return _Proposal(
+        adapted + uniform, np.concatenate([masses_array, uniform_weights])
+    )
 
 
 @dataclass
@@ -987,11 +1463,16 @@ def _weighted_batch(
 
 @dataclass
 class _Stage:
-    """The importance draws of one fit: a first batch and one adaptation."""
+    """The importance draws of one fit: a first batch and one adaptation.
+
+    ``raw_draws`` counts the draws of the proposals before those outside the
+    support were discarded; they cost no likelihood call.
+    """
 
     batch: _Batch
     adapted: bool
     pareto_k_before_adaptation: float
+    raw_draws: int = 0
 
 
 def _importance_stage(
@@ -1001,20 +1482,27 @@ def _importance_stage(
     count: int,
 ) -> _Stage:
     """Draw ``count`` weighted points, adapting the proposal once if needed."""
+    started = proposal.raw_draws
     batch = _weighted_batch(evaluate, proposal, rng, count)
+    raw_draws = proposal.raw_draws - started
     first_pareto_k = batch.pareto_k
     adapted = False
 
-    # One moment-matched adaptation of every component.
+    # One adaptation of the components, each kept at half its mass beside its
+    # moment-matched update.
     if batch.pareto_k > PARETO_K_ADAPT:
         adapted_proposal = _adapted_proposal(batch, proposal)
 
         if adapted_proposal is not None:
             batch = _weighted_batch(evaluate, adapted_proposal, rng, count)
+            raw_draws += adapted_proposal.raw_draws
             adapted = True
 
     return _Stage(
-        batch=batch, adapted=adapted, pareto_k_before_adaptation=first_pareto_k
+        batch=batch,
+        adapted=adapted,
+        pareto_k_before_adaptation=first_pareto_k,
+        raw_draws=int(raw_draws),
     )
 
 
@@ -1726,17 +2214,14 @@ def run_fast_inference(
             key=lambda mode: -mode.log_mass,
         )
 
-        # 5. Importance draws, with one adaptation.
-        log_masses = np.array([mode.log_mass for mode in modes])
-        proposal = _Proposal(
-            np.stack([mode.z for mode in modes]),
-            np.stack([mode.covariance for mode in modes]),
-            np.exp(log_masses - np.max(log_masses)),
-        )
+        # 5. Importance draws, with one adaptation. Building the proposal
+        # draws nothing from the generator and calls no likelihood.
+        proposal, component_records = _initial_proposal(modes, evaluate.cyclic)
         # The extension repeats the draws from this state of the generator, so
         # that an extended fit is the fit of that many draws with this seed.
         state = copy.deepcopy(rng.bit_generator.state)
         stage = _importance_stage(evaluate, proposal, rng, settings.draws)
+        raw_draws = stage.raw_draws
         counts["draws"] = evaluate.count - counts["scan"] - counts["optimization"]
         counts["extension"] = 0
         geometry = {
@@ -1786,6 +2271,7 @@ def run_fast_inference(
                 extension_rng,
                 EXTENSION_FACTOR * settings.draws,
             )
+            raw_draws += stage.raw_draws
             counts["extension"] = evaluate.count - before
             posterior, flags, reliable, precision = _judged_stage(
                 problem, stage, geometry, ranges, settings.seed
@@ -1844,6 +2330,28 @@ def run_fast_inference(
             }
         )
 
+    names = problem.parameter_names
+
+    def named(indices: list[int]) -> list[str]:
+        return [names[index] for index in indices]
+
+    proposal_record = {
+        "uniform_fraction": (
+            float(UNIFORM_ANGLE_FRACTION) if problem.cyclic_coordinates else 0.0
+        ),
+        "modes": [
+            {
+                "curvature_measured": bool(record["curvature_measured"]),
+                "cube_parameters": named(record["cube"]),
+                "prior_dominated": named(record["prior_dominated"]),
+                "released": named(record["released"]),
+                "capped": named(record["capped"]),
+                "acceptance": float(record["acceptance"]),
+            }
+            for record in component_records
+        ],
+        "raw_draws": int(raw_draws),
+    }
     diagnostics = {
         "backend": FAST_BACKEND_NAME,
         "method": FAST_METHOD,
@@ -1862,6 +2370,7 @@ def run_fast_inference(
         "ess": float(batch.effective_sample_size),
         "precision": _precision_record(problem, precision),
         "modes": mode_records,
+        "proposal": proposal_record,
         "starts_merged": int(merged),
         "starts_parked": int(len(parked)),
         "hessian_steps_capped": int(steps_capped),
