@@ -115,40 +115,40 @@ and the project follows Semantic Versioning in spirit.
   kernel only within its reach; taken per unit window flux of the file,
   which holds its padding or its taper there, it would scale every wing by
   the share of the window's light that the file holds. The stars sit at
-  random positions within their pixels, so their profile is compared with
-  the file's mean over the whole of each ring about its centre, inside the
-  square of the support, which the 121 sub-pixel positions of the kernel
-  give, a position whose cell of 1/11 px straddles the edge of a ring counted
-  in it by the share of the cell inside. Compared with the file at its
-  centred position alone, whose pixels lie closer to the centre within each
-  ring, the ratio came out about 5 per cent too low on the PSF of HST ACS in
-  F814W, for stars that sit anywhere in their pixels, and the light of the
-  kernel from 8 px out to the reach of the file, about 16 px there, about 4
-  per cent too faint. Without a far wing, the wings record the radius beyond
-  which the kernel is zero, so that the flux within the support is the flux
-  within that radius. A file that holds a sample exactly equal to zero within
-  its reach, or, without a declared reach, where the stars are compared with
-  it or the kernel takes it, stops the stage, which names the largest reach
-  that leaves those zeros out; the search stops on any exact zero and catches
-  a file padded with zeros, not one tapered to zero. Three limits: the
-  profile of the stars, interpolated linearly between the means of its rings,
-  puts too much light in a convex wing, in both ways, about one per cent
-  beyond 16 px for an HST wing falling as `r^-2.9` and up to 2.6 per cent for
-  a steeper one, as `r^-4.5`; its sigma-clipped rings lower its ratio to a
-  file, most at 8 to 10 px, and the fitted c0 the more the brighter the
-  stars: on the PSF of HST ACS in F814W by 1.4 per cent for noiseless stars,
-  1.1 per cent at a peak signal-to-noise ratio of 3000 per pixel, 0.3 per
-  cent at 1000 and not measurably at 300; and the ratio takes the stars to
-  sit at positions spread evenly over their pixels, so that a few stars carry
-  the scatter of their own positions, about 0.8 per cent for one star on that
-  PSF, which the errors of the ratio do not hold. `far_wing` continues the
-  PSF beyond the reach of the stars from a published encircled energy that
-  the caller declares, with its source, its effective wavelength or the
-  reason none is given, and the radius where the far wing starts; the package
-  holds no table. The far wing is the surface brightness `EE'(r) / (2 pi r)`
-  of a monotone interpolation of the table, its amplitude set so that the
-  kernel holds the encircled energy of the table within that radius, the far
-  wing inside it counted by its integral, and the profile of the stars is
+  random positions within their pixels, so their profile is compared, on the
+  rings inside the square of the support, with the file's mean over the whole
+  of each ring about its centre, which the 121 sub-pixel positions of the
+  kernel give, a position whose cell of 1/11 px straddles the edge of a ring
+  counted in it by the share of the cell inside. Compared with the file at
+  its centred position alone, whose pixels lie closer to the centre within
+  each ring, the ratio came out about 5 per cent too low on the PSF of HST
+  ACS in F814W, for stars that sit anywhere in their pixels, and the light of
+  the kernel from 8 px out to the reach of the file, about 16 px there, about
+  4 per cent too faint. Without a far wing, the wings record the radius
+  beyond which the kernel is zero, so that the flux within the support is the
+  flux within that radius. A file that holds a sample exactly equal to zero
+  within its reach, or, without a declared reach, where the stars are
+  compared with it or the kernel takes it, stops the stage, which names the
+  largest reach that leaves those zeros out; the search stops on any exact
+  zero and catches a file padded with zeros, not one tapered to zero. Three
+  limits: the profile of the stars, interpolated linearly between the means
+  of its rings, puts too much light in a convex wing, in both ways, about one
+  per cent beyond 16 px for an HST wing falling as `r^-2.9` and up to 2.6 per
+  cent for a steeper one, as `r^-4.5`; its sigma-clipped rings lower its
+  ratio to a file, most at 8 to 10 px, and the fitted c0 the more the
+  brighter the stars: on the PSF of HST ACS in F814W by 1.4 per cent for
+  noiseless stars, 1.1 per cent at a peak signal-to-noise ratio of 3000 per
+  pixel, 0.3 per cent at 1000 and not measurably at 300; and the ratio takes
+  the stars to sit at positions spread evenly over their pixels, so that a
+  few stars carry the scatter of their own positions, about 0.8 per cent for
+  one star on that PSF, which the errors of the ratio do not hold. `far_wing`
+  continues the PSF beyond the reach of the stars from a published encircled
+  energy that the caller declares, with its source, its effective wavelength
+  or the reason none is given, and the radius where the far wing starts; the
+  package holds no table. The far wing is the surface brightness `EE'(r) / (2
+  pi r)` of a monotone interpolation of the table, its amplitude set so that
+  the kernel holds the encircled energy of the table within that radius, the
+  far wing inside it counted by its integral, and the profile of the stars is
   used only out to it, so that a kernel of 257 px can take the profile
   measured with the settings of the 129 px kernel. The record keeps the
   surface brightness of the kernel and of the far wing where they meet, with

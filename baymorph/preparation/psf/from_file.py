@@ -3004,7 +3004,7 @@ def wings_from_stars(
             f"{FOOTPRINT_MARGIN:g} = {band[1]:.2f} px inside the support, within "
             f"{half + 0.5:g} px of its centre (reach = {reach:.2f} px, {known}): "
             "the ratio of the stars to the file cannot be measured. Supply a larger "
-            'file, or use wings: "file".',
+            'file or a larger support, or use wings: "file".',
             record=section,
         )
 

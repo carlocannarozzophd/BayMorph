@@ -2702,20 +2702,20 @@ def test_a_phase_whose_core_holds_no_light_stops(psf_reference, truths) -> None:
     # The ratio puts each phase on the flux of its core in the window of the
     # stars, (1 - b1) K within 8 px of its centre: a phase whose core holds no
     # light there cannot be compared with the stars, and the stage stops,
-    # naming the phase, before any division by that flux.
+    # naming the phase as (x, y), before any division by that flux.
     exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
     edges = np.arange(8.0, 32.0)
     profile = _star_profile(exact, edges[:-1], edges[1:])
     offsets = np.arange(65) - 32
     hollow = exact.copy()
-    hollow[0, 0][
-        np.hypot(offsets[None, :] + PHASES[0], offsets[:, None] + PHASES[0]) < 8.0
+    hollow[0, 10][
+        np.hypot(offsets[None, :] + PHASES[10], offsets[:, None] + PHASES[0]) < 8.0
     ] = 0.0
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)
 
-        with pytest.raises(PSFStageError, match=r"phase \(-0\.455, -0\.455\)"):
+        with pytest.raises(PSFStageError, match=r"phase \(\+0\.455, -0\.455\)"):
             wings_from_stars(hollow, profile, footprint_radius=40.0)
 
 
