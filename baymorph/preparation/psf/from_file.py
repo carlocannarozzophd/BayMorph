@@ -42,7 +42,10 @@ stage never guesses what the file holds. :func:`psf_from_file` is the route:
     from its centre to the nearest edge of its array
     (:func:`wings_from_stars`). The profile of the stars, per unit flux in
     their window, is taken per unit window flux of the kernel itself, so that
-    the file enters the kernel only within its reach. A declared reach is a
+    the file enters the kernel only within its reach. The stars sit at random
+    sub-pixel phases, so their profile is compared with the file's mean over
+    the annulus of each ring, from its 121 phases, not with its zero phase
+    alone, whose pixels lie closer to the centre within each ring. A declared reach is a
     radius: beyond it the profile of the stars replaces the file on every
     support, out to the corners of the square. A file that holds a sample
     exactly equal to zero within its reach, or, without a declared reach,
@@ -890,8 +893,11 @@ def wings_rule() -> dict[str, Any]:
             "ratio rings: the rings of the stars between ratio_inner_radius and "
             "reach - footprint_margin inside the support, reach the declared "
             "reach of the file or else r_in; ratio = stars / file on each ring, the "
-            "stars' ring mean over their flux in their window and the file's over "
-            "F_0, the flux of the kernel in that window below; ratio(r) = c0 + c1 "
+            "stars' ring mean over their flux in their window and the file's mean "
+            "over the annulus of the ring, from its 121 phases, each pixel weighted "
+            "by the share of its cell of 1/11 px inside the ring along the radius "
+            "and each phase put on the flux sum_w (1 - b1) K of the zero phase, "
+            "over F_0, the flux of the kernel in that window below; ratio(r) = c0 + c1 "
             "ln(r / r_ref) by weighted least squares, a constant with fewer than "
             "ratio_minimum_rings rings; kernel = (1 - b1) K + b1 ((1 - b2) "
             "ratio(d) K + b2 W(d)), b1 = clip((d - wing_start) / wing_blend, 0, "
@@ -2703,6 +2709,71 @@ def _floored(value: float) -> float:
 # --- Step 10: the wings from the stars ---------------------------------------------
 
 
+def _annulus_means(
+    cube: FloatArray, inner: FloatArray, outer: FloatArray, scales: FloatArray
+) -> tuple[FloatArray, FloatArray]:
+    """Return the mean of a cube over each annulus, as stars at random
+    sub-pixel phases see it, and the weight of each mean.
+
+    A star takes the pixels whose centres lie in a ring about its centre,
+    and a profile that pools the rings of stars spread evenly over the pixel
+    samples the effective PSF uniformly over the annulus. The 121 phases of
+    the cube sample it on a lattice of ``1 / 11`` px that holds its centre:
+    each pixel of each phase stands for its cell of that lattice and enters
+    the ring with the share of the cell inside it, the cell taken ``1 / 11``
+    px wide along the radius, ``clip(1/2 + 11 (d - inner), 0, 1) - clip(1/2 +
+    11 (d - outer), 0, 1)``, ``d = |k + p|``. On the effective PSFs of a
+    Moffat profile, of two Gaussians and of HST ACS in F814W, these means
+    match the means over the annuli within 3e-4 at 8 to 20 px; the pixels of
+    the 121 phases taken whole, as a lattice that holds the centre lies
+    closer to it within each ring, give means 0.1 to 0.3 per cent too high,
+    and those of the zero phase alone 2 to 9 per cent too high at 8 to 14
+    px.
+
+    Parameters
+    ----------
+    cube : ndarray
+        The cube, of shape ``(11, 11, side, side)``.
+    inner, outer : ndarray
+        The radii of the rings, in pixels.
+    scales : ndarray
+        The factor of each phase, of shape ``(11, 11)``.
+
+    Returns
+    -------
+    means : ndarray
+        The mean of the cube, each phase times its factor, over each annulus;
+        zero where the weight is zero.
+    weights : ndarray
+        The summed shares of the cells inside each ring, zero for a ring that
+        no pixel of the cube reaches.
+    """
+    half = cube.shape[-1] // 2
+    extent = min(half, math.ceil(float(np.max(outer))) + 1)
+    crop = slice(half - extent, half + extent + 1)
+    sums = np.zeros(len(inner))
+    weights = np.zeros(len(inner))
+
+    for j in range(_FACTOR):
+        for i in range(_FACTOR):
+            values = scales[j, i] * cube[j, i, crop, crop]
+            scaled = _FACTOR * _blend_distance(
+                2 * extent + 1, (_PHASES[i], _PHASES[j])
+            )
+
+            for place, (low, high) in enumerate(zip(inner, outer)):
+                share = np.clip(0.5 + scaled - _FACTOR * low, 0.0, 1.0) - np.clip(
+                    0.5 + scaled - _FACTOR * high, 0.0, 1.0
+                )
+                sums[place] += float((share * values).sum())
+                weights[place] += float(share.sum())
+
+    means = np.zeros_like(sums)
+    np.divide(sums, weights, out=means, where=weights > 0.0)
+
+    return means, weights
+
+
 def wings_from_stars(
     cube: FloatArray,
     star_profile: StarProfile,
@@ -2718,8 +2789,20 @@ def wings_from_stars(
     and ``reach - FOOTPRINT_MARGIN`` and inside the support, ``reach`` the
     declared reach of the file or else ``footprint_radius``: on each, the
     profile of the stars, per unit flux in their square window, over the
-    mean of the zero phase on the ring, ``ratio_1``. The profile is then
-    taken per unit flux of the kernel itself in that window, ``F``, so that
+    file's mean over the annulus of the ring, ``ratio_1``. The stars sit at
+    random sub-pixel phases, so their profile, which pools the pixels of
+    their rings, follows the PSF over each annulus, which the 121 phases of
+    the cube give on a lattice of ``1 / 11`` px, each phase put on the flux
+    of its core in the window, ``sum_w (1 - b1) K``, scaled to the zero
+    phase's, as each star is taken over the flux in its own window; that sum
+    holds the file only within its reach and does not depend on the
+    support. The zero phase alone, whose pixels sit closer to the centre in
+    each ring, holds 2 to 9 per cent more light there at 8 to 14 px and would
+    lower the ratio by as much. Stars that all sit at one phase, such as
+    synthetic stars placed on pixel centres, carry the lattice of that phase
+    instead, and the ratio then comes out too high by as much. The profile
+    is then taken per unit flux of the kernel itself in that window, ``F``,
+    so that
     the file enters only within its reach: ``F_0 = sum_w (1 - b1) K_0 / (1 -
     sum_w b1 [(1 - b2) ratio_1 K_0 + b2 s])`` at the zero phase, ``s`` the
     profile of the stars out to its last ring, and ``ratio = F_0 ratio_1``,
@@ -2748,13 +2831,21 @@ def wings_from_stars(
     normalised to unit sum. The file's two-dimensional structure, its spikes
     and asymmetries, is kept inside its reach.
 
-    Two limits: the profile of the stars, interpolated linearly between the
-    means of its rings, puts too much light in a convex wing where the rings
-    widen, about one per cent beyond 16 px for an HST wing falling as
+    Three limits: the profile of the stars, interpolated linearly between
+    the means of its rings, puts too much light in a convex wing where the
+    rings widen, about one per cent beyond 16 px for an HST wing falling as
     ``r**-2.9`` and up to 2.6 per cent for a steeper one, as ``r**-4.5``, in
-    both ways; and its rings are sigma-clipped means of the stars while the
-    file's are plain means, which can lower the ratio of this way by a
-    fraction of a per cent at 8 to 10 px.
+    both ways; its rings are sigma-clipped means of the stars while the
+    file's are plain means, which lowers the ratio of this way most at 8 to
+    10 px, and the more the higher the signal-to-noise ratio of the stars:
+    on the PSF of HST ACS in F814W, c0 by 1.4 per cent for noiseless stars,
+    1.1 per cent at a peak signal-to-noise ratio of 3000 per pixel, 0.3 per
+    cent at 1000 and not measurably at 300; and the ratio takes the phases
+    of the stars to be spread evenly over the pixel, so that the profile of
+    a few stars follows their own phases: c0 from one noiseless star
+    scatters by 0.9 per cent with its phase on that PSF, and by about that
+    over the square root of their number for several, a scatter that the
+    errors of the rings, from the noise of their pixels alone, do not hold.
 
     A check of the wings can rebuild the result with a profile that leaves
     one star out.
@@ -2908,21 +2999,31 @@ def wings_from_stars(
         )
 
     file_window = float(zero[window, window].sum())
-    rings = []
+    selected = np.flatnonzero(used)
+    # Each phase put on the flux of the core of the zero phase in the window,
+    # sum_w (1 - b1) K, as each star is taken per unit flux in its window: a
+    # sum that holds the file only within its reach and does not depend on
+    # the support, over which every phase of the cube is normalised.
+    cores = np.empty((_FACTOR, _FACTOR))
 
-    for index in np.flatnonzero(used):
-        ring = (distance >= inner[index]) & (distance < outer[index])
-
-        if not ring.any():
-            raise PSFStageError(
-                f"Ring {index} of the stars, from {inner[index]:g} to "
-                f"{outer[index]:g} px, holds no pixel of the kernel.",
-                record=section,
+    for j in range(_FACTOR):
+        for i in range(_FACTOR):
+            at = _blend_distance(side, (_PHASES[i], _PHASES[j]))
+            cores[j, i] = float(
+                ((1.0 - _wing_weight(at)) * cube[j, i])[window, window].sum()
             )
 
-        rings.append(float(zero[ring].mean()))
+    rings, shares = _annulus_means(
+        cube, inner[selected], outer[selected], cores[_CENTRE, _CENTRE] / cores
+    )
 
-    rings = np.asarray(rings)
+    if not np.all(shares > 0.0):
+        index = int(selected[np.flatnonzero(~(shares > 0.0))[0]])
+        raise PSFStageError(
+            f"Ring {index} of the stars, from {inner[index]:g} to "
+            f"{outer[index]:g} px, holds no pixel of the kernel.",
+            record=section,
+        )
 
     if not np.all(rings > 0.0):
         raise PSFStageError(
@@ -3142,7 +3243,9 @@ def wings_from_stars(
         "normalisation; the ratio, its errors and its coefficients, the ratio "
         "of the stars to the file per unit window flux of the kernel, 1 for a "
         "correct file, the errors of the rings at a fixed F_0 and the "
-        "covariance of the coefficients propagated through F_0"
+        "covariance of the coefficients propagated through F_0; file_profile, "
+        "the file's means over the annuli of the rings, from its 121 phases, "
+        "per unit window flux of the kernel"
     )
 
     return result, section

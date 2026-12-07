@@ -50,6 +50,7 @@ import pytest
 from astropy.io import fits
 from scipy.integrate import trapezoid
 from scipy.interpolate import PchipInterpolator
+from scipy.special import ndtr
 
 import baymorph.preparation.opening as opening
 import baymorph.preparation.psf.domain as domain
@@ -57,6 +58,7 @@ import baymorph.preparation.psf.from_file as from_file
 from baymorph.pipeline.empirical_psf_builder import BuilderSettings, window_centroid
 from baymorph.preparation.identity import array_sha256
 from baymorph.preparation.opening import open_image
+from baymorph.preparation.psf.builder import StarsBuildSettings, star_profile
 from baymorph.preparation.psf.from_file import (
     CLIPPED_LIMIT,
     FAR_WING_BLEND,
@@ -1403,27 +1405,46 @@ def test_the_arguments_of_the_route_are_checked(tmp_path, psf_reference) -> None
 # --- The wings from the stars ---------------------------------------------------------
 
 
-def _rings(zero, inner, outer):
-    """Return the mean radius and the mean value of a kernel in rings."""
-    half = zero.shape[0] // 2
-    offsets = np.arange(zero.shape[0]) - half
-    distance = np.hypot(*np.meshgrid(offsets, offsets))
-    radius, value = [], []
+def _rings(cube, inner, outer, window_half_size):
+    """Return the mean radius and the mean value, per unit flux in the square
+    window of the given half-size, of stars spread evenly over the sub-pixel
+    phases of the exact cube ``cube``, in rings.
 
-    for low, high in zip(inner, outer):
-        ring = (distance >= low) & (distance < high)
-        radius.append(distance[ring].mean())
-        value.append(zero[ring].mean())
-
-    return np.array(radius), np.array(value)
-
-
-def _star_profile(zero, inner, outer, *, window_half_size=13, relative_error=0.01):
-    """Return the profile of stars equal to the exact PSF ``zero``."""
-    half = zero.shape[0] // 2
+    A star takes the pixels whose centres lie in a ring about its centre, so
+    stars spread over the pixel see the PSF over the whole annulus: the 121
+    phases pooled, each pixel weighted by the share of its cell of 1/11 px
+    that lies inside the ring along the radius, each phase over its flux in
+    the window, as each star is taken over its own.
+    """
+    half = cube.shape[-1] // 2
     window = slice(half - window_half_size, half + window_half_size + 1)
-    radius, value = _rings(zero, inner, outer)
-    value = value / zero[window, window].sum()
+    offsets = np.arange(-half, half + 1, dtype=float)
+    low = np.asarray(inner, dtype=float)[:, None, None]
+    high = np.asarray(outer, dtype=float)[:, None, None]
+    radius = np.zeros(low.shape[0])
+    value = np.zeros(low.shape[0])
+    share = np.zeros(low.shape[0])
+
+    for j in range(SUBPIXEL_FACTOR):
+        for i in range(SUBPIXEL_FACTOR):
+            distance = np.hypot(
+                offsets[None, :] + PHASES[i], offsets[:, None] + PHASES[j]
+            )
+            kernel = cube[j, i] / cube[j, i][window, window].sum()
+            weight = np.clip(
+                0.5 + SUBPIXEL_FACTOR * (distance - low), 0.0, 1.0
+            ) - np.clip(0.5 + SUBPIXEL_FACTOR * (distance - high), 0.0, 1.0)
+            radius += (weight * distance).sum(axis=(1, 2))
+            value += (weight * kernel).sum(axis=(1, 2))
+            share += weight.sum(axis=(1, 2))
+
+    return radius / share, value / share
+
+
+def _star_profile(cube, inner, outer, *, window_half_size=13, relative_error=0.01):
+    """Return the profile of stars equal to the PSF of the exact cube ``cube``,
+    spread evenly over the sub-pixel phases."""
+    radius, value = _rings(cube, inner, outer, window_half_size)
 
     return StarProfile(
         radius=radius,
@@ -1442,9 +1463,10 @@ def test_stars_equal_to_the_file_give_a_ratio_of_one(
 ) -> None:
     """A file equal to the true PSF of the stars, which covers the support.
 
-    The profile of the stars is the exact effective PSF in rings of 1 px from
-    8 to 31 px, divided by its flux in the square window of half-size 13 px,
-    with errors of 1 % of each value. Independent answer: a ratio of 1 at
+    The profile of the stars is that of stars spread evenly over the
+    sub-pixel phases of the exact effective PSF, in rings of 1 px from 8 to
+    31 px, each over its flux in the square window of half-size 13 px, with
+    errors of 1 % of each value. Independent answer: a ratio of 1 at
     every ring within its error, and c0 = 1, c1 = 0 within three standard
     errors; the cube then matches the exact cube within 1e-5 of the peak.
     """
@@ -1454,7 +1476,7 @@ def test_stars_equal_to_the_file_give_a_ratio_of_one(
     path = _write(tmp_path, values)
     exact = truths("Moffat 2.34", transfer, support=65)
     edges = np.arange(8.0, 32.0)
-    profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
+    profile = _star_profile(exact, edges[:-1], edges[1:])
 
     psf = _run(
         _declare(path, 4, pixel_response="box", wings="stars"),
@@ -1481,8 +1503,9 @@ def test_a_truncated_file_receives_the_wings_of_the_stars(
     """An optical Moffat file of 1.7 px at n = 5 that reaches r_in = 20.8 px.
 
     Its light at r_in lies below 2e-6 of the peak, so it passes the guard,
-    while 3.7e-4 of its flux lies beyond r_in. The stars give the exact
-    profile in rings of 1 px from 8 to 48 px with errors of 1 %. Independent
+    while 3.7e-4 of its flux lies beyond r_in. The stars, spread evenly over
+    the sub-pixel phases, give the exact profile in rings of 1 px from 8 to 48
+    px with errors of 1 %. Independent
     answers: beyond r_in - 2 px the kernel follows the exact PSF within the
     deviation of the stars' profile, interpolated linearly in radius, from
     the exact PSF on the same pixels, so the blend adds no step of its own;
@@ -1504,7 +1527,7 @@ def test_a_truncated_file_receives_the_wings_of_the_stars(
     support = 65
     half = support // 2
     exact = truths("Moffat 1.7", transfer, support=support)
-    wide = _exact_samples(psf_reference, transfer, 129, [(0.0, 0.0)])[0]
+    wide = truths("Moffat 1.7", transfer, support=129)
     edges = np.arange(8.0, 49.0)
     profile = _star_profile(wide, edges[:-1], edges[1:])
 
@@ -1552,15 +1575,19 @@ def test_wings_from_stars_is_public_and_rebuilds_the_wings(
     psf_reference, truths
 ) -> None:
     # The function that rescales the wings takes the converted cube and the
-    # profile of the stars, so a check can rebuild it with fewer stars.
+    # profile of the stars, so a check can rebuild it with fewer stars. Stars
+    # spread over the phases are each taken over their own window flux, and
+    # each phase of the file over the flux of its core in the window, whose
+    # share of the window flux varies with the phase by -1.3e-5 here: c0 is 1
+    # within 2e-5 and the cube the exact one within 1e-6 of its peak (3.0e-7).
     exact = truths("Moffat 2.34", psf_reference.moffat(2.34), support=65)
     edges = np.arange(8.0, 32.0)
-    profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
+    profile = _star_profile(exact, edges[:-1], edges[1:])
 
     cube, record = wings_from_stars(np.array(exact), profile, footprint_radius=40.0)
 
-    assert record["ratio"]["c0"] == pytest.approx(1.0, abs=1e-9)
-    assert np.abs(cube - exact).max() <= 1e-9 * exact.max()
+    assert record["ratio"]["c0"] == pytest.approx(1.0, abs=2e-5)
+    assert np.abs(cube - exact).max() <= 1e-6 * exact.max()
 
     with pytest.raises(PSFStageError, match="No ring of the stars"):
         wings_from_stars(np.array(exact), profile, footprint_radius=9.0)
@@ -1572,22 +1599,23 @@ def test_the_negative_rings_of_the_stars_are_recorded_with_the_wings(
     """Negative rings of the stars, in the blend at the reach of the file and beyond.
 
     The exact Moffat of 2.34 px is the converted cube, and its own profile, in
-    rings of 1 px from 8 to 31 px, that of the stars; the file reaches r_in =
-    20.8 px, so the profile of the stars enters the zero phase with the weight
-    b1 b2 times the window flux, b1 = clip((d - 6) / 2, 0, 1) and b2 =
+    rings of 1 px from 8 to 31 px, that of the stars spread over its phases;
+    the file reaches r_in = 20.8 px, so the profile of the stars enters the
+    zero phase with the weight b1 b2 times the window flux of the kernel,
+    F_0, b1 = clip((d - 6) / 2, 0, 1) and b2 =
     clip((d - 18.8) / 2, 0, 1). The rings from 19 to 20 px, inside that blend,
     and from 23 to 24 px, beyond it, are made negative: setting them to zero
     changes neither the cube nor the ratio of the stars to the file, fitted
     inside r_in - 2 px, so only the record shows it. Independent answer: the
     flux that setting them to zero adds to the zero phase is minus their
-    values times the window flux times the sum over the pixels of b1 b2 times
+    values times F_0 times the sum over the pixels of b1 b2 times
     their weights in the linear interpolation in radius, over the sum of the
     zero phase before the normalisation; 0 without a negative ring.
     Tolerance: 1e-12 relative.
     """
     exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
     edges = np.arange(8.0, 32.0)
-    profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
+    profile = _star_profile(exact, edges[:-1], edges[1:])
     rings = [11, 15]
     changed = {}
 
@@ -1617,10 +1645,9 @@ def test_the_negative_rings_of_the_stars_are_recorded_with_the_wings(
     blend = np.clip((distance - 6.0) / 2.0, 0.0, 1.0) * np.clip(
         (distance - 18.8) / 2.0, 0.0, 1.0
     )
-    window = slice(half - 13, half + 14)
     expected = (
         (blend * np.interp(distance, profile.radius, lost)).sum()
-        * exact[5, 5][window, window].sum()
+        * record["window_flux"]["kernel"]
         / record["kernel_sum_before_normalisation"]
     )
     inner = np.interp(distance, profile.radius, np.eye(len(profile.radius))[11]) > 0
@@ -1636,7 +1663,7 @@ def test_the_negative_rings_of_the_stars_are_recorded_with_the_wings(
 
 
 def test_negative_rings_of_the_stars_above_their_limit_warn(
-    tmp_path, psf_reference
+    tmp_path, psf_reference, truths
 ) -> None:
     # The truncated optical Moffat file of 1.7 px of the test above, whose wings
     # beyond r_in = 20.8 px come from the stars, with the profile of the stars
@@ -1654,7 +1681,7 @@ def test_negative_rings_of_the_stars_above_their_limit_warn(
         period=FILE_PERIOD * 5,
     )[0]
     path = _write(tmp_path, np.clip(odd[:-1, :-1], 0.0, None))
-    wide = _exact_samples(psf_reference, transfer, 129, [(0.0, 0.0)])[0]
+    wide = truths("Moffat 1.7", transfer, support=129)
     edges = np.arange(8.0, 49.0)
     profile = _star_profile(wide, edges[:-1], edges[1:])
     lowered = StarProfile(
@@ -1785,17 +1812,36 @@ def _padded_values():
 
 
 @pytest.fixture(scope="module")
-def far_stars(psf_reference):
-    """Return the profile of stars equal to the PSF of the far-wing tests: the
-    exact effective PSF on the rings of the empirical PSF builder from 8 px to
-    the edge of its 129 px kernel, 64 px, with errors of 1 %."""
-    exact = _exact_samples(
-        psf_reference, _core_and_wing_transfer(psf_reference), 129, [(0.0, 0.0)]
-    )[0]
+def far_profile(psf_reference):
+    """Return ``far_profile(window_half_size)``, the profile of stars equal to
+    the PSF of the far-wing tests, spread evenly over the sub-pixel phases of
+    its exact effective cube on the 129 px kernel, on the rings of the
+    empirical PSF builder from 8 px to the edge of that kernel, 64 px, with
+    errors of 1 %, measured in a window of the given half-size; each computed
+    once per module."""
+    exact = psf_reference.effective_cube(
+        _core_and_wing_transfer(psf_reference), support=129
+    )
     edges = BuilderSettings().ring_edges
     edges = edges[edges >= 8.0]
+    kept: dict = {}
 
-    return _star_profile(exact, edges[:-1], edges[1:])
+    def profile(window_half_size):
+        if window_half_size not in kept:
+            kept[window_half_size] = _star_profile(
+                exact, edges[:-1], edges[1:], window_half_size=window_half_size
+            )
+
+        return kept[window_half_size]
+
+    return profile
+
+
+@pytest.fixture(scope="module")
+def far_stars(far_profile):
+    """Return the profile of stars equal to the PSF of the far-wing tests,
+    ``far_profile`` measured in a window of half-size 13 px."""
+    return far_profile(13)
 
 
 def _far_table(wing=1.0):
@@ -1878,8 +1924,8 @@ def test_a_padded_file_stops_without_its_reach_and_passes_with_it(
     equal to zero from 8 px to below r_in = 26.125 px from the centre, 10292,
     and the nearest of them, from the samples of the file. With its reach
     declared, 16 px, the band ends at 14 px and holds the six rings of 1 px
-    from 8 px, on which the stars and the exact file agree (c0 = 0.99994 and
-    c1 = 2.4e-7, within three standard errors of 1 and 0); the profile of the
+    from 8 px, on which the stars and the exact file agree (c0 = 1.00011 and
+    c1 = -1.0e-8, within three standard errors of 1 and 0); the profile of the
     stars is blended in from 14 to 16 px; and the reach enters the
     declarations and the identity.
     """
@@ -1986,7 +2032,7 @@ def test_a_padded_file_stops_without_its_reach_on_a_smaller_support(
 
 
 def test_a_declared_reach_blends_the_stars_in_out_to_the_corners_of_every_support(
-    tmp_path, psf_reference, far_stars
+    tmp_path, psf_reference, far_stars, truths
 ) -> None:
     """The padded file with its reach of 16 px on supports of 33 and 41 px,
     and an effective Moffat file of 2.34 px with stars of 2.8 px and a reach
@@ -2024,9 +2070,9 @@ def test_a_declared_reach_blends_the_stars_in_out_to_the_corners_of_every_suppor
 
     effective = psf_reference.with_pixel(psf_reference.moffat(2.34))
     moffat = _write(tmp_path, _file(psf_reference, effective, 4, 33.0), "moffat.fits")
-    exact = _exact_samples(psf_reference, psf_reference.moffat(2.8), 129, [(0, 0)])
+    exact = truths("Moffat 2.8", psf_reference.moffat(2.8), support=129)
     edges = np.arange(8.0, 33.0)
-    stars = _star_profile(exact[0], edges[:-1], edges[1:])
+    stars = _star_profile(exact, edges[:-1], edges[1:])
     corner = 16.5 * math.sqrt(2.0)
     changes = {}
 
@@ -2129,20 +2175,6 @@ def test_zeros_where_the_kernel_takes_the_file_stop_the_stage(
     assert passed.record["wings"]["blend_radii"]["footprint"] is None
 
 
-def _far_profile(psf_reference, window_half_size):
-    """Return the profile of stars equal to the PSF of the far-wing tests, as
-    ``far_stars``, measured in a window of the given half-size."""
-    exact = _exact_samples(
-        psf_reference, _core_and_wing_transfer(psf_reference), 129, [(0.0, 0.0)]
-    )[0]
-    edges = BuilderSettings().ring_edges
-    edges = edges[edges >= 8.0]
-
-    return _star_profile(
-        exact, edges[:-1], edges[1:], window_half_size=window_half_size
-    )
-
-
 def _far_file(weight=None, half=60):
     """Return point samples of the PSF of the far-wing tests on an array of
     ``half`` px, ``FAR_N`` per pixel, times ``weight(r)`` when one is given;
@@ -2160,12 +2192,13 @@ def _far_file(weight=None, half=60):
 
 
 def test_the_wings_follow_the_stars_per_unit_window_flux_of_the_kernel(
-    tmp_path, psf_reference
+    tmp_path, psf_reference, far_profile
 ) -> None:
     """The padded file, its PSF exact out to its declared reach of 16 px and
     zero from 21.85 px, and the same PSF unpadded on an array of 60 px with
-    the same reach, with the profile of stars equal to the PSF measured in
-    windows of 13 and 24 px, on a support of 65 px.
+    the same reach, with the profile of stars equal to the PSF, spread over
+    its sub-pixel phases, measured in windows of 13 and 24 px, on a support of
+    65 px.
 
     The profile of the stars is per unit flux in their window; the kernel
     takes it per unit flux of its own window, F, which holds the file only
@@ -2173,14 +2206,14 @@ def test_the_wings_follow_the_stars_per_unit_window_flux_of_the_kernel(
     file does not enter the kernel: the padded and the unpadded files give
     the same kernel at every phase within 1e-8 of the peak, the coupling of
     the conversion of the file within the reach to its samples beyond
-    (4.2e-10 here), and the same ratio c0 within 1e-7 (2.7e-9); (2) the
-    window of the stars does not change the kernel: c0 within 5e-4 (3.3e-4)
-    and the kernels within 2e-4 of the peak (3.9e-5) between the windows of
+    (3.3e-10 here), and the same ratio c0 within 1e-7 (3.0e-10); (2) the
+    window of the stars does not change the kernel: c0 within 5e-4 (-2.7e-4)
+    and the kernels within 2e-4 of the peak (3.2e-5) between the windows of
     13 and 24 px; (3) with stars equal to the PSF, c0 is 1 within 1e-3
-    (1.00035 with 24 px, the excess of the profile interpolated linearly
+    (1.00038 with 24 px, the excess of the profile interpolated linearly
     between the means of its rings) and the light of the zero phase at 8 to
     16 px, the band and the blend, matches the exact effective PSF within
-    1e-3 relative (+4.1e-4). The file's own window flux, recorded, holds
+    1e-3 relative (+4.4e-4). The file's own window flux, recorded, holds
     0.98810 of the kernel's in the window of 24 px, the light that the
     padded file lacks beyond its model: normalising the stars by it, as
     before, gave c0 0.98845, the light at 8 to 16 px 1.0 per cent low and
@@ -2190,7 +2223,7 @@ def test_the_wings_follow_the_stars_per_unit_window_flux_of_the_kernel(
     """
     padded = _write(tmp_path, _padded_values(), "padded.fits")
     unpadded = _write(tmp_path, _far_file(), "unpadded.fits")
-    profiles = {window: _far_profile(psf_reference, window) for window in (13, 24)}
+    profiles = {window: far_profile(window) for window in (13, 24)}
     runs = {
         (name, window): _padded_run(
             _padded_declare(path, reach=16.0), tmp_path, profiles[window]
@@ -2228,7 +2261,7 @@ def test_the_wings_follow_the_stars_per_unit_window_flux_of_the_kernel(
 
 
 def test_a_file_with_wrong_wings_is_rescaled_to_the_stars(
-    tmp_path, psf_reference
+    tmp_path, psf_reference, far_profile
 ) -> None:
     """A file of the PSF of the far-wing tests whose light beyond 8 px is 0.9
     of the truth, the PSF times ``1 - 0.1 b1(r)``, ``b1`` the blend of the
@@ -2237,9 +2270,9 @@ def test_a_file_with_wrong_wings_is_rescaled_to_the_stars(
     on 65 px.
 
     Independent answer: the stars hold 1 / 0.9 of the file's light where
-    both hold their wings, so c0 = 1.11111 within 1e-3 relative (-3.2e-5 and
-    -3.4e-5 here), and the light of the zero phase at 8 to 16 px matches the
-    exact effective PSF within 2e-3 relative (+1.4e-4): the stars are taken
+    both hold their wings, so c0 = 1.11111 within 1e-3 relative (+1.1e-4 and
+    +5.4e-5 here), and the light of the zero phase at 8 to 16 px matches the
+    exact effective PSF within 2e-3 relative (+4.2e-4): the stars are taken
     per unit window flux of the kernel, which holds their wings, not of the
     file, which holds the wrong ones; normalised by the file's window flux,
     as before, c0 was 1.1009 and 1.0983 and that light 0.8 and 1.0 per cent
@@ -2261,7 +2294,7 @@ def test_a_file_with_wrong_wings_is_rescaled_to_the_stars(
         psf = _padded_run(
             _padded_declare(path, reach=None),
             tmp_path,
-            _far_profile(psf_reference, window),
+            far_profile(window),
         )
         c0 = psf.record["wings"]["ratio"]["c0"]
 
@@ -2269,8 +2302,199 @@ def test_a_file_with_wrong_wings_is_rescaled_to_the_stars(
         assert abs(psf.cube[5, 5][band].sum() / exact[band].sum() - 1.0) <= 2e-3
 
 
+RANDOM_PHASE_PSF = ((0.75, 2.5), (0.25, 12.0))
+"""The PSF of the tests of stars at random phases: the share of the flux and
+the FWHM, in pixels, of each of its two Gaussians, a core and a broad wing.
+It holds no light that counts beyond 40 px, where the stars measure their
+sky."""
+
+
+def _two_gaussians(x, y):
+    """Return the effective PSF of the tests of stars at random phases at the
+    offsets ``(x, y)`` from its centre: each Gaussian integrated over the
+    square pixel, the product along the two axes of the differences of the
+    normal integral at the edges of the pixel."""
+    total = 0.0
+
+    for share, fwhm in RANDOM_PHASE_PSF:
+        sigma = fwhm / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+        along_x = ndtr((x + 0.5) / sigma) - ndtr((x - 0.5) / sigma)
+        along_y = ndtr((y + 0.5) / sigma) - ndtr((y - 0.5) / sigma)
+        total = total + share * along_x * along_y
+
+    return total
+
+
+def _two_gaussians_file(weight=None, half=60):
+    """Return point samples of the optical PSF of the tests of stars at random
+    phases, ``FAR_N`` per pixel, on an array of ``half`` px, times
+    ``weight(r)`` when one is given; each sample times the area of a
+    sample."""
+    side = 2 * half * FAR_N + 1
+    offsets = (np.arange(side) - side // 2) / FAR_N
+    radius = np.hypot(*np.meshgrid(offsets, offsets))
+    values = 0.0
+
+    for share, fwhm in RANDOM_PHASE_PSF:
+        sigma = fwhm / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+        values = values + share * np.exp(-(radius**2) / (2.0 * sigma**2)) / (
+            2.0 * math.pi * sigma**2
+        )
+
+    if weight is not None:
+        values = values * weight(radius)
+
+    return values / FAR_N**2
+
+
+def _stars_at_random_phases(phases, cell=129):
+    """Return an image of stars of the PSF of the tests of stars at random
+    phases, of flux 1000, one in each cell of ``cell`` px, eight cells to a
+    row, at the given sub-pixel phases, with its segmentation and the stars
+    as the selection holds them; a white noise of 1e-9 gives their sky rings
+    a noise. The phase of a star is the offset of its nearest pixel from its
+    centre."""
+    columns = 8
+    image = np.zeros((-(-len(phases) // columns) * cell, columns * cell))
+    labels = np.zeros(image.shape, dtype=np.int64)
+    offsets = np.arange(cell, dtype=float)
+    stars = []
+
+    for index, (phase_x, phase_y) in enumerate(phases):
+        x, y = cell // 2 - phase_x, cell // 2 - phase_y
+        dx, dy = offsets[None, :] - x, offsets[:, None] - y
+        top, left = (index // columns) * cell, (index % columns) * cell
+        image[top : top + cell, left : left + cell] = 1000.0 * _two_gaussians(dx, dy)
+        labels[top : top + cell, left : left + cell] = np.where(
+            np.hypot(dx, dy) < 15.0, index + 1, 0
+        )
+        stars.append({"label": index + 1, "x": left + x, "y": top + y, "half_size": 24})
+
+    image += np.random.default_rng(3).normal(size=image.shape) * 1e-9
+
+    return image, labels, stars
+
+
+def test_the_rings_of_a_file_are_its_means_over_their_annuli() -> None:
+    """The file's ring means of the ratio of the stars to the file, from the
+    121 phases of its cube, against the means of its PSF over the annuli.
+
+    Stars spread evenly over the sub-pixel phases see the effective PSF over
+    the whole annulus of each ring. The cube is the effective PSF of the tests
+    of stars at random phases, in closed form, at the 121 phases on 65 px.
+    Independent answer: its mean over each annulus, rings of 1 px from 8 to
+    20 px and of 2 px to 24 px, by the trapezoidal rule in radius (401
+    points) and in angle (720 points) of the closed form: the ring means
+    match within 3e-4 relative (2.9e-4 at 22 to 24 px, 1.9e-4 or less out to
+    20 px). The pixels of the 121 phases taken whole, a lattice of 1/11 px
+    that holds the centre, give means 1.4e-3 to 2.6e-3 too high, and the
+    zero phase alone 4 to 9 per cent too high at 8 to 14 px.
+    """
+    offsets = np.arange(65, dtype=float) - 32.0
+    cube = np.array(
+        [
+            [
+                _two_gaussians(
+                    offsets[None, :] + PHASES[i], offsets[:, None] + PHASES[j]
+                )
+                for i in range(SUBPIXEL_FACTOR)
+            ]
+            for j in range(SUBPIXEL_FACTOR)
+        ]
+    )
+    edges = np.concatenate([np.arange(8.0, 21.0), [22.0, 24.0]])
+    inner, outer = edges[:-1], edges[1:]
+    means, weights = from_file._annulus_means(
+        cube, inner, outer, np.ones((SUBPIXEL_FACTOR, SUBPIXEL_FACTOR))
+    )
+    angle = np.linspace(0.0, 2.0 * math.pi, 721)[:-1]
+    expected = []
+
+    for low, high in zip(inner, outer):
+        radius = np.linspace(low, high, 401)
+        values = _two_gaussians(
+            radius[None, :] * np.cos(angle)[:, None],
+            radius[None, :] * np.sin(angle)[:, None],
+        )
+        expected.append(
+            trapezoid(values.mean(axis=0) * radius, radius) / ((high**2 - low**2) / 2)
+        )
+
+    assert np.all(weights > 0.0)
+    assert np.abs(means / np.array(expected) - 1.0).max() <= 3e-4
+
+
+def test_stars_at_random_phases_give_the_ratio_of_their_psf_to_the_file(
+    tmp_path,
+) -> None:
+    """Noiseless stars at random sub-pixel phases, measured as the way from
+    the stars measures them, and files of their PSF.
+
+    The PSF of the tests of stars at random phases; 64 stars, each at a phase
+    drawn uniformly in its own cell of an 8 x 8 grid of the pixel (seed 5),
+    drawn exactly from the closed form of the effective PSF; their profile
+    from ``star_profile``, sky ring at 40 to 60 px, in windows of 24 and 10
+    px, the sigma clipping of its rings left on, which does not act on this
+    circular PSF (it moves c0 by 4e-6). Two files of point samples of the
+    PSF, 4 per pixel, on 60 px, so that no reach is blended in the windows:
+    the PSF itself, and the PSF times ``1 - 0.1 b1(r)``, ``b1`` the blend of
+    the core into the wings from 6 to 8 px, whose light beyond 8 px is 0.9
+    times the stars'. Independent answers: c0 = 1 and 1 / 0.9 within 2e-3
+    relative (+5.9e-5 and -5.0e-4 here; at most 1.0e-3 and 1.4e-3 over the
+    seeds 0 to 9), and c0 the same in both windows within 3e-4 (1.7e-4 and
+    1.7e-4). Divided by the ring means of the zero phase of the file alone,
+    as before, c0 came out 5.1 and 5.2 per cent low and 1.6e-3 and 1.7e-3
+    apart between the windows.
+    """
+    rng = np.random.default_rng(5)
+    cells = np.array([(a, b) for b in range(8) for a in range(8)], dtype=float)
+    image, labels, stars = _stars_at_random_phases(
+        (cells + rng.uniform(size=cells.shape)) / 8.0 - 0.5
+    )
+    settings = StarsBuildSettings(
+        support=65,
+        gain=None,
+        source_variance_absent=True,
+        noise_correlation=None,
+        floor_bootstrap=0,
+        sky_inner_radius=40.0,
+        sky_outer_radius=60.0,
+    )
+    profiles = {
+        window: star_profile(
+            image,
+            stars,
+            labels=labels,
+            excluded=np.zeros(image.shape, dtype=bool),
+            half=window,
+            settings=settings,
+        )
+        for window in (24, 10)
+    }
+    wrong = _two_gaussians_file(lambda r: 1.0 - 0.1 * np.clip((r - 6.0) / 2.0, 0, 1))
+    files = {
+        1.0: _write(tmp_path, _two_gaussians_file(), "exact.fits"),
+        1.0 / 0.9: _write(tmp_path, wrong, "wrong.fits"),
+    }
+
+    for truth, path in files.items():
+        c0 = {
+            window: _run(
+                _declare(path, FAR_N, wings="stars", pixel_scale=FAR_SCALE / FAR_N),
+                tmp_path,
+                image_pixel_scale=FAR_SCALE,
+                support=65,
+                star_profile=profiles[window],
+            ).record["wings"]["ratio"]["c0"]
+            for window in (24, 10)
+        }
+
+        assert abs(c0[24] / truth - 1.0) <= 2e-3, (truth, c0)
+        assert abs(c0[10] - c0[24]) <= 3e-4, (truth, c0)
+
+
 def test_a_far_wing_leaves_the_kernel_inside_its_blend_unchanged(
-    tmp_path, psf_reference
+    tmp_path, far_profile
 ) -> None:
     """The padded file with its reach of 16 px and stars equal to the PSF in a
     window of 24 px, on 65 px, with and without the far wing of its table
@@ -2286,7 +2510,7 @@ def test_a_far_wing_leaves_the_kernel_inside_its_blend_unchanged(
     light of the stars beyond it in the window and move the kernel there.
     """
     path = _write(tmp_path, _padded_values())
-    profile = _far_profile(psf_reference, 24)
+    profile = far_profile(24)
     alone = _padded_run(_padded_declare(path), tmp_path, profile)
     far = _padded_run(_padded_declare(path, far_wing=_far_wing()), tmp_path, profile)
     offsets = np.arange(65) - 32
@@ -2326,7 +2550,7 @@ def test_the_band_and_the_blend_move_with_the_reach(psf_reference, truths) -> No
     """
     exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
     edges = np.arange(8.0, 32.0)
-    profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
+    profile = _star_profile(exact, edges[:-1], edges[1:])
     half = exact.shape[-1] // 2
     offsets = np.arange(exact.shape[-1]) - half
     distance = np.hypot(*np.meshgrid(offsets, offsets))
@@ -2383,7 +2607,7 @@ def test_a_window_flux_that_cannot_be_found_or_a_short_profile_stops(
     # stars out of that flux: the stage stops before.
     exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
     edges = np.arange(8.0, 32.0)
-    profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
+    profile = _star_profile(exact, edges[:-1], edges[1:])
     swollen = StarProfile(
         radius=profile.radius,
         value=np.where(profile.radius > 12.0, 2.2e3, 1.0) * profile.value,
@@ -2400,7 +2624,7 @@ def test_a_window_flux_that_cannot_be_found_or_a_short_profile_stops(
 
     assert stop.value.record["window_flux"]["denominator"] <= 0.0
 
-    short = _star_profile(exact[5, 5], edges[:10], edges[1:11])
+    short = _star_profile(exact, edges[:10], edges[1:11])
 
     assert short.outer[-1] == 18.0
 
@@ -2434,7 +2658,7 @@ def test_a_reach_is_refused_outside_its_range(
     assert stop.value.record["reach"]["footprint_radius"] == 26.125
 
     exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
-    profile = _star_profile(exact[5, 5], np.arange(8.0, 31.0), np.arange(9.0, 32.0))
+    profile = _star_profile(exact, np.arange(8.0, 31.0), np.arange(9.0, 32.0))
 
     for reach in (10.0, 40.5):
         with pytest.raises(ValueError, match="reach of the file must exceed"):
@@ -2795,7 +3019,7 @@ def test_the_cube_of_the_alternative_far_wing_is_kept_by_its_digest(
 
 
 def test_a_far_wing_is_refused_where_it_cannot_be_built(
-    tmp_path, psf_reference, far_stars
+    tmp_path, psf_reference, far_stars, truths
 ) -> None:
     # A far wing needs the wings of the stars, no declared reference of the
     # flux, a table that is a share of the flux in its reference aperture,
@@ -2906,9 +3130,9 @@ def test_a_far_wing_is_refused_where_it_cannot_be_built(
     # 31.125 px, beyond a start of 25 px: the stage stops.
     effective = psf_reference.with_pixel(psf_reference.moffat(2.34))
     moffat = _write(tmp_path, _file(psf_reference, effective, 4, 33.0), "moffat.fits")
-    exact = _exact_samples(psf_reference, psf_reference.moffat(2.34), 129, [(0, 0)])
+    exact = truths("Moffat 2.34", psf_reference.moffat(2.34), support=129)
     edges = np.arange(8.0, 33.0)
-    stars = _star_profile(exact[0], edges[:-1], edges[1:])
+    stars = _star_profile(exact, edges[:-1], edges[1:])
 
     with pytest.raises(PSFStageError, match="not beyond the outer edge") as stop:
         _run(
@@ -3052,14 +3276,14 @@ def test_the_identity_follows_the_file_and_the_declarations(
     transfer = psf_reference.moffat(2.34)
     moffat = _file(psf_reference, psf_reference.with_pixel(transfer), 4, 33.0)
     stars = _write(tmp_path, moffat, "stars.fits")
-    zero = truths("Moffat 2.34", transfer)[5, 5]
+    exact = truths("Moffat 2.34", transfer)
     edges = np.arange(8.0, 22.0)
     identities = [
         _run(
             _declare(stars, 4, pixel_response="box", wings="stars"),
             tmp_path,
             star_profile=_star_profile(
-                zero, edges[:-1], edges[1:], relative_error=relative_error
+                exact, edges[:-1], edges[1:], relative_error=relative_error
             ),
         ).identity
         for relative_error in (0.01, 0.02)
