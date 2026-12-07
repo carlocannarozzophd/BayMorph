@@ -2954,8 +2954,9 @@ def _kept_words(mode: str, route: str, declared: bool) -> str:
         )
     elif route == "stars":
         words = (
-            "an inconclusive size mode does not stop a PSF made from the stars, "
-            "and adds nothing to the size systematic at the target"
+            "an inconclusive size mode does not stop a PSF made from the stars; "
+            "the square of its mean enters the size systematic at the target, its "
+            "standard error does not"
         )
     else:
         return "accept_inconclusive was declared"
@@ -3051,15 +3052,21 @@ its standard error: the intrinsic scatter of the stars about the models,
 ``"stars"``, or nothing, ``"none"``."""
 
 _SIZE_MODE_WORDS = (
-    "a PSF made from the stars carries no term for its size mode, whatever its "
-    "state: the scatter of the stars reaches the target through tau and the "
-    "plane; the mean of the mode, an offset common to the kernels made without "
-    "each star, which tau and the plane do not hold, is recorded with its "
-    "standard error and not carried while the comparison is not calibrated on "
-    "synthetic fields"
+    "a PSF made from the stars carries the square of the mean of its size mode, "
+    "whatever its state, and not its standard error: the mean is the offset "
+    "common to the kernels made without each star, the build's own offset, which "
+    "tau and the plane do not hold; the standard error holds the scatter of the "
+    "stars, which reaches the target through tau and the plane"
 )
-"""Why the size systematic of a PSF made from the stars has no term for its
-size mode, in words."""
+"""Why the size systematic of a PSF made from the stars carries the square of
+the mean of its size mode and not its standard error, in words."""
+
+_SIZE_MODE_UNMEASURED = (
+    "no star measured the size mode, so it has no mean and carries no offset to "
+    "the target"
+)
+"""Why the size systematic of a PSF made from the stars has no term for a size
+mode without a mean, in words."""
 
 
 def psf_at_target(
@@ -3110,7 +3117,7 @@ def psf_at_target(
       covariance and their significance are recorded;
     - for a PSF made from the stars, the size systematic
       ``sigma_sys**2 = tau_field**2 + tau_rest**2 / N_eff + sigma_plane**2 +
-      G``, ``tau_field**2 + tau_rest**2 = tau_+**2`` and ``N_eff`` the
+      G + m**2``, ``tau_field**2 + tau_rest**2 = tau_+**2`` and ``N_eff`` the
       effective number of stars of the build: the target is one more star,
       so the scatter it shares with the field enters whole, and the part
       that belongs to each star alone, ``tau_rest``, averages over the stars
@@ -3127,13 +3134,15 @@ def psf_at_target(
       twice ``sigma_d``, a gradient that the kernel does not follow at the
       target, and 0 otherwise; ``d``, ``sigma_d``, ``(x_K, y_K)`` and the
       reason are recorded. When the positions of the stars do not determine
-      a plane, there is no gradient term, recorded. A PSF made from the stars
-      carries no term for its size mode, whatever its state: the scatter of
-      the stars reaches the target through ``tau_+`` and the plane; the mean
-      of the mode, an offset common to the kernels made without each star,
-      which ``tau_+`` and the plane do not hold, is recorded with its
-      standard error and not carried while the comparison is not calibrated
-      on synthetic fields;
+      a plane, there is no gradient term, recorded. ``m`` is the mean of the
+      size mode, whatever its state: the offset common to the kernels made
+      without each star, the build's own offset, which ``tau_+`` and the
+      plane do not hold, since ``tau`` is measured about the weighted mean,
+      the plane's variance holds the variances alone and ``d`` cancels its
+      intercept. Its standard error, which holds the scatter of the stars
+      that ``tau_+`` and the plane carry, is recorded and not added; without
+      a mean, when no star measured the mode, the term is 0, with the
+      reason;
     - for a PSF from a file, ``sigma_sys**2 = m**2 + SE**2 + tau_+**2 +
       colour**2``, ``m`` and ``SE`` the mean size mode and its standard
       error: how well the stars confirm the size of the model, the scatter
@@ -3145,19 +3154,25 @@ def psf_at_target(
       than two stars measured it, so that it has no mean or no standard
       error; for a PSF from a file the size systematic already holds it,
       ``m**2 + SE**2``; the size mode of a PSF made from the stars is
-      recorded with None and the rule above, as it enters no term;
+      recorded with ``|m|``, the offset that the size systematic holds by
+      the rule above, or with None and the reason without a mean;
     - every mode in a state other than pass, none of which stopped the
       comparison, since a comparison that stops returns no check, is
       recorded in ``kept_modes``, declared or not: a shear or the wing mode
       that fails or is inconclusive, and an inconclusive size mode, with its
       state, its mean ``m``, its standard error ``SE``, ``sqrt(m**2 +
       SE**2)`` (None without a mean or a standard error), whether
-      ``accept_inconclusive`` declared its inconclusive state and whether
-      ``sigma_sys`` already holds it, ``in_sigma_sys``: true for the size
-      mode of a PSF from a file, whose ``m**2 + SE**2`` enters ``sigma_sys``
-      above, false otherwise. Recording them adds no term to ``sigma_sys``:
-      the uncertainties of the results read these modes from here and must
-      not count twice a mode whose ``in_sigma_sys`` is true;
+      ``accept_inconclusive`` declared its inconclusive state, whether
+      ``sigma_sys`` already holds it, ``in_sigma_sys``, and whether the
+      uncertainties of the results must still carry it beyond
+      ``sigma_sys``, ``enters_bars``. ``in_sigma_sys`` is true for the size
+      mode, whose ``m**2 + SE**2`` for a PSF from a file and ``m**2`` for a
+      PSF made from the stars enter ``sigma_sys`` above, and
+      ``enters_bars`` false for it; for the shears and the wing mode, which
+      a systematic of the size does not hold, the reverse. The entries of
+      ``declared`` carry the same two flags. Recording them adds no term to
+      ``sigma_sys``, and a mode whose ``enters_bars`` is false must not be
+      added to the uncertainties of the results again;
     - a warning when ``sigma_sys`` exceeds 0.01;
     - the witnesses of a coadd: the slope of the size modes on the logarithm
       of the peak signal-to-noise ratio of the stars with its 95 per cent
@@ -3206,13 +3221,14 @@ def psf_at_target(
         carries, the carried bound as ``tau_field2`` and ``tau_rest2`` for a
         PSF made from the stars, as ``scatter2`` for a PSF from a file (0
         with ``route_f_target_scatter`` ``"none"``), for a PSF made from the
-        stars the gradient term in ``gradient`` and the size mode, which
-        enters no term, in ``size_mode``; ``declared``, the declared
-        inconclusive modes with ``sqrt(m**2 + SE**2)``; ``kept_modes``,
-        every mode in a state other than pass, with ``state``, ``mean``,
-        ``se``, ``root_sum_square``, ``sqrt(m**2 + SE**2)`` or None,
-        ``declared`` and ``in_sigma_sys``, true only for the size mode of a
-        PSF from a file, which ``sigma_sys`` already holds; ``witnesses``;
+        stars the gradient term in ``gradient`` and the size mode, its
+        ``term`` ``m**2``, in ``size_mode``; ``declared``, the declared
+        inconclusive modes with ``sqrt(m**2 + SE**2)``, or ``|m|`` for the
+        size mode of a PSF made from the stars; ``kept_modes``, every mode
+        in a state other than pass, with ``state``, ``mean``, ``se``,
+        ``root_sum_square``, ``sqrt(m**2 + SE**2)`` or None, ``declared``,
+        ``in_sigma_sys``, true for the size mode, which ``sigma_sys``
+        already holds, and ``enters_bars``, its opposite; ``witnesses``;
         ``warnings``; and the words of the rule.
 
     Raises
@@ -3323,6 +3339,12 @@ def psf_at_target(
         "not the carried bound"
     )
     size = check.modes["size"]
+    size_mean = size.get("mean")
+    # A PSF made from the stars carries the square of the mean of its size
+    # mode, the build's own offset, whatever its state, and not its standard
+    # error, which holds the scatter that tau and the plane carry.
+    size_term = 0.0 if size_mean is None else size_mean**2
+    size_words = _SIZE_MODE_WORDS if size_mean is not None else _SIZE_MODE_UNMEASURED
     declared_modes = check.record["settings"]["accept_inconclusive"]
     declared: dict[str, Any] = {}
 
@@ -3334,7 +3356,10 @@ def psf_at_target(
             entry: dict[str, Any] = {"mean": mode_mean, "se": mode_se}
 
             if route == "stars" and mode == "size":
-                entry.update(carried=None, reason=_SIZE_MODE_WORDS)
+                entry.update(
+                    carried=None if mode_mean is None else abs(mode_mean),
+                    reason=size_words,
+                )
             elif mode_mean is None or mode_se is None:
                 missing = "no mean" if mode_mean is None else "no standard error"
                 entry.update(
@@ -3347,12 +3372,15 @@ def psf_at_target(
             else:
                 entry["carried"] = math.hypot(mode_mean, mode_se)
 
+            entry.update(_bars_flags(mode))
             declared[mode] = entry
 
     # Every mode in a state other than pass did not stop the comparison, which
     # returns no check when it stops; recording them adds no term to
-    # sigma_sys, which already holds m**2 + SE**2 of the size mode of a PSF
-    # from a file: in_sigma_sys marks it.
+    # sigma_sys, which already holds the size mode: m**2 + SE**2 for a PSF
+    # from a file, m**2 for a PSF made from the stars. in_sigma_sys marks it,
+    # and enters_bars says whether the uncertainties of the results must
+    # still carry a mode, so that none is counted twice.
     kept_modes: dict[str, Any] = {}
 
     for mode in MODES:
@@ -3373,7 +3401,7 @@ def psf_at_target(
                 else math.hypot(mode_mean, mode_se)
             ),
             "declared": state == "inconclusive" and mode in declared_modes,
-            "in_sigma_sys": route == "file" and mode == "size",
+            **_bars_flags(mode),
         }
 
     terms: dict[str, Any] = {}
@@ -3395,13 +3423,19 @@ def psf_at_target(
             star_level_share=share,
             size_mode={
                 "state": size["state"],
-                "mean": size.get("mean"),
+                "mean": size_mean,
                 "se": size.get("se"),
-                "term": 0.0,
-                "reason": _SIZE_MODE_WORDS,
+                "term": size_term,
+                "reason": size_words,
             },
         )
-        variance = field_part + rest / n_effective + plane["variance"] + gradient_term
+        variance = (
+            field_part
+            + rest / n_effective
+            + plane["variance"]
+            + gradient_term
+            + size_term
+        )
     else:
         se = size.get("se") or 0.0
         scatter = carried if route_f_target_scatter == "stars" else 0.0
@@ -3477,6 +3511,21 @@ def _colour(value: Any) -> dict[str, Any] | None:
         raise ValueError("colour_term['source'] must say where the term comes from.")
 
     return {"value": _finite("colour_term['value']", value["value"]), "source": source}
+
+
+def _bars_flags(mode: str) -> dict[str, bool]:
+    """Return whether the size systematic at the target holds a mode,
+    ``in_sigma_sys``, and whether the uncertainties of the results must still
+    carry it beyond the size systematic, ``enters_bars``.
+
+    The size systematic holds the size mode in both ways, ``m**2 + SE**2``
+    for a PSF from a file and ``m**2`` for a PSF made from the stars; the
+    shears and the wing mode, which a systematic of the size does not hold,
+    are left to the uncertainties of the results.
+    """
+    held = mode == "size"
+
+    return {"in_sigma_sys": held, "enters_bars": not held}
 
 
 def _q_statistic(values: FloatArray, variances: FloatArray, tau2: float) -> float:
@@ -4479,8 +4528,8 @@ def rule() -> dict[str, Any]:
                 "it; a plane a + b x + c y centred on the target, weights 1 / "
                 "(sigma_i^2 + tau^2) at the Paule-Mandel tau^2, its intercept "
                 "variance sigma_plane^2; from the stars sigma_sys^2 = tau_field^2 + "
-                "tau_rest^2 / N_eff + sigma_plane^2 + G, tau_field^2 + tau_rest^2 = "
-                "tau_+^2, G = d^2 when |d| exceeds plane_significance "
+                "tau_rest^2 / N_eff + sigma_plane^2 + G + m^2, tau_field^2 + "
+                "tau_rest^2 = tau_+^2, G = d^2 when |d| exceeds plane_significance "
                 "sigma_d and 0 otherwise or without a plane, d = b (x_t - x_K) + c "
                 "(y_t - y_K) the change of the plane from the effective position of "
                 "the kernel (x_K, y_K) to the target, in which the intercept cancels, "
@@ -4488,13 +4537,18 @@ def rule() -> dict[str, Any]:
                 "tau_+ are measured about the weighted mean, so a gradient across the "
                 "field enters them as well as G: sigma_sys counts it twice, most near "
                 "the kernel, and d / sigma_d cannot exceed sqrt(N - 1), so that with "
-                "five stars or fewer the term is never carried; from the stars no "
-                "term for the size mode, whatever its state, its mean and standard "
-                "error recorded; from a file sigma_sys^2 = m^2 + SE^2 + tau_+^2 + "
-                "colour^2, tau_+^2 only with the scatter of the stars; a declared "
-                "inconclusive mode is recorded with sqrt(m^2 + SE^2), None without a "
-                "mean or a standard error and for the size mode of a PSF made from "
-                "the stars; a warning above target_scatter_limit; variants: the "
+                "five stars or fewer the term is never carried; from the stars m "
+                "the mean of the size mode, whatever its state, the offset common "
+                "to the kernels without each star, its standard error recorded and "
+                "not added, m^2 = 0 without a mean; from a file sigma_sys^2 = m^2 + "
+                "SE^2 + tau_+^2 + colour^2, tau_+^2 only with the scatter of the "
+                "stars; a declared inconclusive mode is recorded with sqrt(m^2 + "
+                "SE^2), |m| for the size mode of a PSF made from the stars, None "
+                "without a mean or a standard error that it needs; every mode that "
+                "does not pass and every declared one is marked in_sigma_sys, true "
+                "for the size mode, which sigma_sys holds, and enters_bars, its "
+                "opposite, whether the uncertainties of the results must still "
+                "carry it; a warning above target_scatter_limit; variants: the "
                 "kernels without one star below leave_one_out_limit stars, else "
                 "half_splits random halves, and the model dilated by exp(+/-SE) for "
                 "a file, a centring that fails or a width outside the domain "

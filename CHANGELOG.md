@@ -67,7 +67,8 @@ and the project follows Semantic Versioning in spirit.
   sub-pixel phase, with a floor for the scatter of the stars about it,
   bounds on the leverage of a star and on the coverage of the phases, a
   robust clipping of outlying pixels such as cosmic rays, tested only where
-  at least eight stars are left, and wings from the azimuthal profile of the
+  at least eight stars are left, with a warning that counts the pixels of
+  the core where fewer are left, and wings from the azimuthal profile of the
   stars; the gain and the correlation of the noise of the image have no
   default and are declared, `None` declaring white noise; the share of each
   phase that setting its negative values to zero removes is recorded, with
@@ -82,14 +83,20 @@ and the project follows Semantic Versioning in spirit.
   wings, each mode passing, failing or inconclusive. Only the size mode
   stops a PSF: when it fails, and, for a PSF from a file, when it is
   inconclusive and not declared; the shears and the wings, whose tolerances
-  are interim, and an inconclusive size mode of a PSF made from the stars,
-  which adds nothing to the uncertainty at the target, warn and are recorded
-  when they do not pass. `psf_at_target` gives the uncertainty of its size
-  at the target, from the scatter of the sizes of the stars, carried as its
-  one-sided 80 per cent upper bound, a plane through them across the field
-  and, for a PSF made from the stars, the change of that plane from the
-  effective position of its kernel to the target, and `psf_variants` with
-  `jackknife_sd` give the spread that the PSF carries into a result. The
+  are interim, and an inconclusive size mode of a PSF made from the stars
+  warn and are recorded when they do not pass. `psf_at_target` gives the
+  uncertainty of its size at the target, from the scatter of the sizes of
+  the stars, carried as its one-sided 80 per cent upper bound, a plane
+  through them across the field and the mean size mode: for a PSF from a
+  file with its standard error, and for a PSF made from the stars, whatever
+  its state, without it, since that mean is the offset common to its
+  kernels, which the scatter and the plane do not see, and its standard
+  error holds the scatter already carried; for a PSF made from the stars it
+  adds the change of the plane from the effective position of its kernel to
+  the target. Each mode that does not pass is marked with whether that
+  uncertainty already holds it and whether the uncertainties of a result
+  must still carry it, so that no mode is counted twice; and `psf_variants`
+  with `jackknife_sd` give the spread that the PSF carries into a result. The
   products of the stage have version 1 (`PSF_VERSION`): no earlier version
   made a PSF product, so none is invalidated. `psf_from_product` refuses a
   stored product whose record lacks its identity or the centring of its
@@ -100,13 +107,17 @@ and the project follows Semantic Versioning in spirit.
   `PSFFile`. `reach` is the radius out to which a file padded with zeros
   beyond its model holds the PSF: the ratio of the profile of the stars to
   the file is fitted only inside it, and the profile of the stars is
-  blended in at it. Without it, a file that holds a sample exactly equal to
-  zero where the stars are compared with it stops the stage, since the
-  comparison would reach into its padding. `far_wing` continues the PSF
-  beyond the reach of the stars from a published encircled energy that the
-  caller declares, with its source, its effective wavelength and the radius
-  where the far wing starts; the package holds no table. The far wing is
-  the surface brightness `EE'(r) / (2 pi r)` of a monotone interpolation of
+  blended in at it, by radius, on every support, out to the corners of the
+  square. A file that holds a sample exactly equal to zero within its
+  reach, or, without a declared reach, where the stars are compared with it
+  or the kernel takes it, stops the stage until a reach short of those
+  zeros is declared; the search catches a file padded with zeros, not one
+  tapered to zero. `far_wing` continues the PSF beyond the reach of the
+  stars from a published encircled energy that the caller declares, with
+  its source, its effective wavelength or the reason none is given, and the
+  radius where the far wing starts; the package holds no table. The far
+  wing is the surface brightness `EE'(r) / (2 pi r)` of a monotone
+  interpolation of
   the table, its amplitude set so that the kernel holds the encircled energy
   of the table within that radius, the far wing inside it counted by its
   integral, and the profile of the stars is used only out to it, so that a
@@ -114,7 +125,8 @@ and the project follows Semantic Versioning in spirit.
   129 px kernel. The record keeps the surface brightness of the kernel and
   of the far wing where they meet, with a warning when they differ by more
   than a quarter, and the light beyond the support, with a warning above
-  0.005; an alternative table gives its share of the flux beside the first.
+  0.005; an alternative table gives its share of the flux and the digest of
+  its kernel beside the first.
   Every product of the stage records its flux convention,
   `flux_convention`, with the same keys in every form:
   `reference_aperture_arcsec`, `source`, `factor`, `factor_alternative`,

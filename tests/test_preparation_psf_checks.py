@@ -1861,15 +1861,15 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
     # the right model fails e1, and a model short of 2 per cent of its wings
     # fails the wing mode, without a declaration of either; an inconclusive
     # size mode of a PSF made from stars whose sizes scatter by 2 per cent
-    # stops neither, and adds nothing to the size systematic at the target,
-    # which records its mean and its standard error. Each mode in a state
-    # other than pass is named in a warning with its state, its mean and its
+    # does not stop either, and the size systematic at the target carries the
+    # square of its mean, not its standard error. Each mode in a state other
+    # than pass is named in a warning with its state, its mean and its
     # standard error, and kept as a limitation; the PSF at the target records
-    # every such mode, with sqrt(m^2 + SE^2), its declaration and whether its
-    # size systematic already holds it, true only for the size mode of a PSF
-    # from a file, whose m^2 + SE^2 it carries; recording them adds no term to
-    # it. A size mode that fails still stops a PSF made from the stars,
-    # declared or not.
+    # every such mode, with sqrt(m^2 + SE^2), its declaration, whether its
+    # size systematic already holds it, true for the size mode of both ways,
+    # and whether the uncertainties of the results must still carry it, the
+    # opposite; recording them adds no term to it. A size mode that fails
+    # still stops a PSF made from the stars, declared or not.
     short = _model(_wing_deficit(exact["cube"]), "a kernel short of wings")
     size_only = StarCheckSettings(accept_inconclusive=("size",))
 
@@ -1919,6 +1919,7 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
             "root_sum_square": math.hypot(summary["mean"], summary["se"]),
             "declared": False,
             "in_sigma_sys": False,
+            "enters_bars": True,
         }
 
         for name, entry in kept.items():
@@ -1926,6 +1927,7 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
                 name == "size" and entry["state"] == "inconclusive"
             ), name
             assert entry["in_sigma_sys"] is (name == "size"), name
+            assert entry["enters_bars"] is (name != "size"), name
 
         assert terms["variance"] == pytest.approx(
             terms["mean2"] + terms["se2"] + terms["scatter2"] + terms["colour2"]
@@ -1947,6 +1949,8 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
         size_entry = marked["kept_modes"]["size"]
 
         assert size_entry["declared"] is True and size_entry["in_sigma_sys"] is True
+        assert size_entry["enters_bars"] is False
+        assert marked["declared"]["size"]["enters_bars"] is False
         assert size_entry["root_sum_square"] ** 2 == pytest.approx(
             marked["systematic"]["mean2"] + marked["systematic"]["se2"], rel=1.0e-12
         )
@@ -1987,11 +1991,10 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
     assert size["state"] == "inconclusive"
     assert limitation["declaration"] is None
     assert any("does not stop a PSF made from the stars" in t for t in check.warnings)
-    assert terms["size_mode"]["term"] == 0.0
+    assert terms["size_mode"]["term"] == size["mean"] ** 2
     assert terms["size_mode"]["mean"] == size["mean"]
     assert terms["size_mode"]["se"] == size["se"]
-    assert "no term for its size mode" in terms["size_mode"]["reason"]
-    assert "twice" not in terms["size_mode"]["reason"]
+    assert "square of the mean of its size mode" in terms["size_mode"]["reason"]
     assert result["declared"] == {}
     assert set(result["kept_modes"]) == {
         name for name in MODES if check.modes[name]["state"] != "pass"
@@ -2002,13 +2005,15 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
         "se": size["se"],
         "root_sum_square": math.hypot(size["mean"], size["se"]),
         "declared": False,
-        "in_sigma_sys": False,
+        "in_sigma_sys": True,
+        "enters_bars": False,
     }
     assert terms["variance"] == pytest.approx(
         terms["tau_field2"]
         + terms["tau_rest2"] / terms["n_effective"]
         + terms["plane2"]
         + terms["gradient2"]
+        + size["mean"] ** 2
     )
 
     original = checks._mode_summary
@@ -2090,10 +2095,13 @@ def test_a_mode_that_no_star_measures_has_no_mean(exact, monkeypatch) -> None:
         "se": None,
         "root_sum_square": None,
         "in_sigma_sys": False,
+        "enters_bars": True,
     }
 
     assert result["declared"]["wing"]["carried"] is None
     assert "no mean" in result["declared"]["wing"]["reason"]
+    assert result["declared"]["wing"]["in_sigma_sys"] is False
+    assert result["declared"]["wing"]["enters_bars"] is True
     assert result["kept_modes"]["wing"] == {**unmeasured, "declared": True}
     assert psf_at_target(undeclared, target=(150.0, 150.0))["kept_modes"][
         "wing"
@@ -2544,22 +2552,25 @@ def test_the_size_systematic_follows_each_way() -> None:
         target=target,
     )
 
-    # A PSF made from the stars carries no term for its size mode, declared
-    # or not: the mode is recorded with its mean and its standard error, and
-    # its declaration carries nothing either.
+    # A PSF made from the stars carries the square of the mean of its size
+    # mode, declared or not, and not its standard error: the declaration
+    # carries |m|, which the size systematic holds.
     size_mode = declared["systematic"]["size_mode"]
 
-    assert declared["declared"]["size"]["carried"] is None
+    assert declared["declared"]["size"]["carried"] == 0.02
     assert declared["declared"]["size"]["reason"] == size_mode["reason"]
+    assert declared["declared"]["size"]["in_sigma_sys"] is True
+    assert declared["declared"]["size"]["enters_bars"] is False
     assert (size_mode["mean"], size_mode["se"], size_mode["term"]) == (
         -0.02,
         0.006,
-        0.0,
+        pytest.approx(4.0e-4, rel=1.0e-12),
     )
     assert size_mode["state"] == "inconclusive"
-    assert "no term for its size mode" in size_mode["reason"]
-    assert "twice" not in size_mode["reason"]
-    assert declared["systematic"]["variance"] == pytest.approx(tau2 + plane2)
+    assert "square of the mean of its size mode" in size_mode["reason"]
+    assert declared["systematic"]["variance"] == pytest.approx(
+        tau2 + plane2 + 4.0e-4
+    )
 
     model = _synthetic_check(
         "file", sizes, ERRORS, x, y, size={"mean": 0.004, "se": 0.002}
@@ -2624,6 +2635,124 @@ def test_the_size_systematic_follows_each_way() -> None:
     ):
         with pytest.raises(error):
             psf_at_target(check, target=target, **changes)
+
+
+def test_a_psf_from_the_stars_carries_the_offset_of_its_size_mode_not_its_error() -> (
+    None
+):
+    """The size systematic of a PSF made from the stars, its size mode offset
+    by 0.02, whatever the state and the standard error of the mode.
+
+    Sixteen stars of equal standard error 0.009 at random positions in a
+    field of 300 px (seed 5300), their size modes drawn with a scatter of
+    0.01, the target at the effective position of the kernel, so that the
+    change of the plane from the kernel to the target, ``d``, is zero and no
+    gradient term is carried. Independent answers, in closed form with equal
+    errors ``sigma``: the Paule-Mandel ``tau**2 = max(0, S / (N - 1) -
+    sigma**2)`` and the carried bound ``tau_+**2 = max(0, S / chi2_(N-1)(0.20)
+    - sigma**2)``, ``S`` the sum of the squares of the size modes about their
+    mean; the variance of the plane at the target, ``(sigma**2 + tau**2)``
+    times the first diagonal element of ``(X^T X)^-1``, ``X`` the rows ``(1,
+    x - x_t, y - y_t)`` of ordinary least squares with equal weights; and the
+    size systematic ``tau_+**2 + sigma_plane**2 + m**2``, ``m`` = 0.02 the
+    mean of the size mode. Tolerance: 1e-12 relative, rounding. The same for
+    a standard error of the mode of 0.009 or 0.05 and a state pass,
+    inconclusive or inconclusive and declared: the mean is the offset common
+    to the kernels made without each star, which ``tau`` and the plane do not
+    hold, and the standard error holds the scatter of the stars, which they
+    carry. A declared mode carries ``|m|``; the mode, kept when it does not
+    pass, is held by the size systematic and must not enter the bars again.
+    """
+    rng = np.random.default_rng(5300)
+    count, sigma, offset = 16, 0.009, 0.02
+    errors = np.full(count, sigma)
+    sizes = rng.normal(0.0, 0.01, count) + rng.normal(0.0, sigma, count)
+    x, y = rng.uniform(0.0, 300.0, (2, count))
+    target = (140.0, 165.0)
+    spread = float(np.sum((sizes - sizes.mean()) ** 2))
+    tau2 = max(0.0, spread / (count - 1) - sigma**2)
+    level = float(stats.chi2.ppf(0.20, count - 1))
+    carried = max(0.0, spread / level - sigma**2)
+    design = np.column_stack([np.ones(count), x - target[0], y - target[1]])
+    plane2 = (sigma**2 + tau2) * float(np.linalg.inv(design.T @ design)[0, 0])
+    expected = carried + plane2 + offset**2
+    variances = set()
+
+    for state, declared in (
+        ("pass", ()),
+        ("inconclusive", ()),
+        ("inconclusive", ("size",)),
+    ):
+        for se in (0.009, 0.05):
+            result = psf_at_target(
+                _synthetic_check(
+                    "stars",
+                    sizes,
+                    errors,
+                    x,
+                    y,
+                    kernel=target,
+                    declared=declared,
+                    size={"state": state, "mean": offset, "se": se},
+                ),
+                target=target,
+            )
+            terms = result["systematic"]
+
+            assert not terms["gradient"]["carried"]
+            assert terms["gradient2"] == 0.0
+            assert terms["size_mode"]["term"] == pytest.approx(offset**2, rel=1e-15)
+            assert terms["variance"] == pytest.approx(expected, rel=1.0e-12)
+            variances.add(terms["variance"])
+
+            if state == "pass":
+                assert result["kept_modes"] == {}
+                continue
+
+            kept = result["kept_modes"]["size"]
+
+            assert kept["in_sigma_sys"] is True and kept["enters_bars"] is False
+            assert kept["declared"] is bool(declared)
+
+            if declared:
+                entry = result["declared"]["size"]
+
+                assert entry["carried"] == offset
+                assert entry["in_sigma_sys"] is True
+                assert entry["enters_bars"] is False
+
+    assert len(variances) == 1
+
+
+def test_the_mean_size_mode_of_a_psf_from_the_stars_holds_little_of_their_scatter(
+    scattered_two,
+) -> None:
+    """The mean of the held-out size modes over the 40 fields whose stars
+    scatter by 2 per cent in size (the fixture of the tests above).
+
+    The held-out size modes are deleted residuals of the regression of the
+    build, ``m_i = (y_i - yhat_i) / (1 - h_i) - b``, ``b`` an offset common to
+    the kernels; weighted as the comparison weighs them, the normal equations
+    give ``mbar = -b``: the scatter of the stars cancels from the mean and
+    stays in its jackknife standard error. Independent answer: that identity,
+    which makes the spread of the mean over the fields small against the
+    standard error. Tolerance: the standard deviation of the mean over the
+    fields at most 0.35 times the median standard error; about 0.17 on 40
+    fields of this build, and about 1 if the mean carried the scatter. So
+    the size systematic of a PSF made from the stars may carry
+    the square of the mean without counting the scatter twice.
+    """
+    fields, _ = scattered_two
+    summaries = [field["record"]["modes"]["size"] for field in fields]
+    means = np.array([summary["mean"] for summary in summaries], dtype=float)
+    errors = np.array([summary["se"] for summary in summaries], dtype=float)
+
+    assert len(fields) == 40
+    assert np.all(np.isfinite(means)) and np.all(errors > 0.0)
+    assert np.std(means, ddof=1) <= 0.35 * np.median(errors), (
+        np.std(means, ddof=1),
+        np.median(errors),
+    )
 
 
 def test_a_gradient_at_the_target_enters_the_size_systematic() -> None:

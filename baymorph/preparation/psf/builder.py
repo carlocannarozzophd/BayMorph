@@ -32,7 +32,9 @@ that :func:`~baymorph.preparation.psf.stars.select_psf_stars` selected, with
    flagged, one star per pixel and pass as well; a pixel is tested only
    where at least eight stars are left, two more than the coefficients of
    the phase quadratic, and a residual whose standardised value is not
-   defined is not tested, both recorded; the flux of a star with
+   defined is not tested, both recorded, with a warning that counts the
+   pixels of the core left with fewer than eight stars, all of them when
+   fewer stars are kept; the flux of a star with
    clipped or flagged pixels is restored from the share of the kernel that
    its other pixels hold; the floor is solved again on the pixels left after
    each pass; a star with more than ``max_clipped_share`` of its core clipped
@@ -648,7 +650,10 @@ def rule() -> dict[str, Any]:
             "(g F_i), V and the weights again; the floor is solved again on the "
             "pixels left, removed from both sides; at most clip_passes passes; a "
             "star with more than max_clipped_share of its core clipped is dropped "
-            "and the steps run again from the floor and the original fluxes"
+            "and the steps run again from the floor and the original fluxes; the "
+            "pixels of the core where fewer than testable_stars stars are left "
+            "at the end, at which no outlier is tested any more, all of them "
+            "with fewer stars kept, are counted and warned of"
         ),
         "coverage": (
             "the spread of the phases along each axis, the standard deviation "
@@ -1666,6 +1671,20 @@ def _untested(clip: NDArray[np.bool_], undefined: NDArray[np.bool_]) -> dict[str
             "a star at a tested pixel that were not defined, never read as zero"
         ),
     }
+
+
+def _untested_core(clip: NDArray[np.bool_], core: NDArray[np.bool_]) -> int:
+    """Return the number of pixels of the core where fewer than
+    :data:`TESTABLE_STARS` stars are left at the end of the clipping.
+
+    ``clip`` marks the pixels out of the fit of each star, ``(N, P)``, and
+    ``core`` the pixels of the core, ``(P,)``. No outlier is tested at such a
+    pixel any more; with fewer than :data:`TESTABLE_STARS` stars kept, at
+    none of the core.
+    """
+    left = np.count_nonzero(~clip, axis=0)
+
+    return int(np.count_nonzero(core & (left < TESTABLE_STARS)))
 
 
 def _listed_pixels(
@@ -2783,6 +2802,27 @@ def build_psf_from_stars(
             f"exceed {settings.clip_sigma:g} standard deviations."
         )
 
+    # A pixel of the core with fewer than TESTABLE_STARS stars left is not
+    # tested for an outlier any more: with fewer stars kept, none of the core
+    # is, and an outlier of one star enters the kernel unseen.
+    untested = _untested_core(fit.clip, flat_core)
+    core_pixels = int(flat_core.sum())
+
+    if untested:
+        reason = (
+            f"only {count} stars are kept, fewer than {TESTABLE_STARS}, so the "
+            "clipping tested none of the core"
+            if count < TESTABLE_STARS
+            else f"the clipping left fewer than {TESTABLE_STARS} stars there, so it "
+            "tested them only until then"
+        )
+        warnings.append(
+            f"No outlier is tested any more at {untested} of the {core_pixels} "
+            f"pixels of the core: {reason}. A cosmic ray or a companion in one star "
+            "would enter the kernel there unseen; the record of the clipping lists "
+            f"those pixels. Use more stars ({PRACTICAL_MINIMUM})."
+        )
+
     record["floor"] = {
         **_floor_record(step),
         "before_clip": fit.floor_before_clip,
@@ -2815,6 +2855,8 @@ def build_psf_from_stars(
         "phases": fit.coverage["phases"],
         "practical_minimum": PRACTICAL_MINIMUM,
         "clip_converged": fit.clip_converged,
+        "untested_core_pixels": untested,
+        "core_pixels": core_pixels,
     }
 
     # 7. The profile of the stars, from the stars kept, each over its flux

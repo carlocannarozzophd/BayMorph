@@ -40,13 +40,18 @@ stage never guesses what the file holds. :func:`psf_from_file` is the route:
     of the image, and replaced by it beyond the reach of the file, the radius
     out to which it holds the PSF: its declared reach, or else the distance
     from its centre to the nearest edge of its array
-    (:func:`wings_from_stars`). A file that holds a sample exactly equal to
-    zero where the profile of the stars is compared with it, as a file padded
-    with zeros beyond its model does, stops the stage until its reach is
-    declared. The stage warns when setting the negative rings of that profile
-    to zero adds more than 1e-3 of the flux, as the way from the stars does;
+    (:func:`wings_from_stars`). A declared reach is a radius: beyond it the
+    profile of the stars replaces the file on every support, out to the
+    corners of the square. A file that holds a sample exactly equal to zero
+    within its reach, or, without a declared reach, anywhere in the square of
+    the support that it covers, as a file padded with zeros beyond its model
+    does, stops the stage until a reach short of those zeros is declared; the
+    search catches such padding, not a model tapered to zero. The stage warns
+    when setting the negative rings of that profile to zero adds more than
+    1e-3 of the flux, as the way from the stars does;
 11. optionally, beyond the reach of the stars, a far wing is taken from a
-    published encircled energy that the caller declares with its source, its
+    published encircled energy that the caller declares with its source and
+    its effective wavelength, or the reason why none is given, its
     amplitude set so that the kernel holds the encircled energy at its start,
     the far wing inside it counted by its integral; the share of the flux
     in the reference aperture of the table that falls within the support is
@@ -97,6 +102,7 @@ from baymorph.pipeline.empirical_psf_builder import (
     window_centroid,
 )
 from baymorph.preparation.identity import (
+    array_sha256,
     canonical_value,
     file_identity,
     stage_identity,
@@ -377,7 +383,7 @@ FAR_WING_FIELDS = (
     "start_px",
 )
 """The fields of the declaration of a far wing, :attr:`PSFFile.far_wing`,
-besides the optional ``alternative``."""
+besides the optional ``alternative`` and ``wavelength_reason``."""
 
 FAR_WING_TABLE_FIELDS = (
     "radius_arcsec",
@@ -479,13 +485,16 @@ class PSFFile:
         whose model ends inside its array and is padded with zeros. The
         rings of the ratio of the stars to the file then lie between
         :data:`RATIO_INNER_RADIUS` and ``reach - FOOTPRINT_MARGIN``, and the
-        profile of the stars is blended in at the reach
-        (:func:`wings_from_stars`). It must exceed
+        profile of the stars is blended in at the reach, by radius, on every
+        support (:func:`wings_from_stars`). It must exceed
         ``RATIO_INNER_RADIUS + FOOTPRINT_MARGIN``, 10 px, where that band
         has a positive width, and :func:`psf_from_file` refuses a reach
         beyond ``r_in``, the distance from the declared centre to the
         nearest edge of the array. None takes ``r_in``. A file that holds a
-        sample exactly equal to zero inside the band stops the stage.
+        sample exactly equal to zero within the reach, from
+        :data:`RATIO_INNER_RADIUS` on, stops the stage. The search catches
+        a file padded with zeros, not one tapered to zero: the reach is
+        declared where the model of the file ends.
     far_wing : Mapping, optional
         With ``wings: "stars"`` only: a far wing from a published encircled
         energy, beyond the reach of the stars, declared by the caller with
@@ -497,7 +506,9 @@ class PSFFile:
         the radius of the table where the encircled energy is exactly 1;
         ``source``, the paper, its table and its page, for example a table
         of Sirianni et al. (2005, PASP 117, 1049); ``wavelength_nm``, the
-        effective wavelength the table is used for, or None; ``start_px``,
+        effective wavelength the table is used for, or None with
+        ``wavelength_reason``, why none is given, a text that is refused
+        beside a wavelength; ``start_px``,
         the start ``r_far`` of the far wing in image pixels, beyond the
         outer edge of the band of the ratio, ``reach - FOOTPRINT_MARGIN``,
         and inside the half-side of the support; and, optionally,
@@ -871,7 +882,9 @@ def wings_rule() -> dict[str, Any]:
             "ratio_minimum_rings rings; kernel = (1 - b1) K + b1 ((1 - b2) "
             "ratio(d) K + b2 W(d)), b1 = clip((d - wing_start) / wing_blend, 0, "
             "1), b2 = clip((d - (reach - footprint_margin)) / footprint_margin, "
-            "0, 1) or 0 when the reach is at least the half-side of the support, "
+            "0, 1) on every support when the reach is declared, and without a "
+            "declaration when r_in is below the half-side of the support; b2 = "
+            "0 otherwise, the square of the support lying within the file; "
             "W the profile of the stars interpolated linearly in radius, zero "
             "where negative, beyond its last ring and from profile_end on, the "
             "end of its use when one is given, times the window flux of the "
@@ -1006,10 +1019,15 @@ def rule() -> dict[str, Any]:
             "with wings: stars, reach = the declared reach of the file, or r_in "
             "without one; a declared reach beyond r_in, or at most "
             "ratio_inner_radius + footprint_margin, is refused; the stage stops "
-            "when the file holds a sample exactly equal to zero at a distance "
-            "from its declared centre, in image pixels, from ratio_inner_radius "
-            "to reach - footprint_margin: the band of the ratio would reach into "
-            "the zero padding of the file"
+            "when the file holds a sample exactly equal to zero at a distance d "
+            "from its declared centre, in image pixels, with ratio_inner_radius "
+            "<= d < reach, or, without a declared reach when r_in is at least "
+            "the half-side h of the support, anywhere in the square of the "
+            "support, |x| and |y| at most h + 1/2, from ratio_inner_radius on: "
+            "the samples that the band of the ratio and the kernel take from the "
+            "file, which the zero padding beyond its model would replace; the "
+            "search catches padding, not a taper, so the reach is declared where "
+            "the model of the file ends"
         ),
         "far_wing_blend": FAR_WING_BLEND,
         "far_wing_ring": FAR_WING_RING,
@@ -1039,8 +1057,9 @@ def rule() -> dict[str, Any]:
             "<= far_wing_ring recorded, with a warning when their ratio differs "
             "from one by more than far_wing_mismatch_limit, and the light beyond "
             "the support, 1 - f, recorded, with a warning and a limitation above "
-            "missing_light_limit; an alternative table gives its f and the "
-            "encircled energy of its zero phase beside them, without a cube"
+            "missing_light_limit; an alternative table gives its f, the "
+            "encircled energy of its zero phase and the SHA-256 of its cube, "
+            "built in the same way and not kept, beside them"
         ),
         "flux_convention": (
             "every form holds reference_aperture_arcsec, source, factor, "
@@ -1355,7 +1374,9 @@ def psf_from_file(
     record["far_wing"] = None
 
     if declarations.wings == "stars":
-        reach = _check_reach(declarations, oriented, centre, n, footprint, record)
+        reach = _check_reach(
+            declarations, oriented, centre, n, footprint, half, record
+        )
 
         edge = reach - FOOTPRINT_MARGIN
         known = "declared" if declarations.reach is not None else "r_in of the array"
@@ -2529,26 +2550,44 @@ def _check_reach(
     centre: tuple[float, float],
     n: int,
     footprint: float,
+    half: int,
     record: dict[str, Any],
 ) -> float:
     """Return the reach of the file and write its check in ``record``.
 
     The reach is the declared one, refused beyond ``r_in``, or ``r_in``. The
     stage stops when the oriented file holds a sample exactly equal to zero
-    at a distance from its declared centre, in image pixels, inside the band
-    of the ratio of the stars to the file, ``[RATIO_INNER_RADIUS,
-    reach - FOOTPRINT_MARGIN]``: the band of a file padded with zeros beyond
-    its model would compare the stars with the padding.
+    at a distance ``d`` from its declared centre, in image pixels, with
+    ``RATIO_INNER_RADIUS <= d < reach``, or, without a declared reach when
+    ``r_in`` is at least the half-side ``half`` of the support, anywhere in
+    the square of the support, ``|x|`` and ``|y|`` at most ``half + 0.5``,
+    from ``RATIO_INNER_RADIUS`` on: the samples that the band of the ratio
+    and the kernel take from the file. Beyond a declared reach the profile
+    of the stars replaces the file, so zeros there are the padding the
+    declaration leaves out. The search catches a file padded with zeros
+    beyond its model, not one tapered to zero.
     """
     declared = declarations.reach
     reach = footprint if declared is None else float(declared)
     band = [RATIO_INNER_RADIUS, reach - FOOTPRINT_MARGIN]
+    square = declared is None and footprint >= half
     section: dict[str, Any] = {
         "value": reach,
         "source": "array" if declared is None else "declared",
         "footprint_radius": footprint,
         "band": band,
-        "zero_samples_in_band": None,
+        "searched": {
+            "from": RATIO_INNER_RADIUS,
+            "below": reach,
+            "support_square": half + 0.5 if square else None,
+            "words": (
+                "the samples from ratio_inner_radius to below the reach, and, "
+                "without a declared reach when r_in is at least the half-side of "
+                "the support, every sample from ratio_inner_radius on whose "
+                "offsets lie within support_square on both axes"
+            ),
+        },
+        "zero_samples": None,
         "nearest_zero": None,
         "unit": "image pixels, from the declared centre of the file",
     }
@@ -2567,22 +2606,44 @@ def _check_reach(
     x = (np.arange(columns) - centre[0]) / n
     y = (np.arange(rows) - centre[1]) / n
     distance = np.hypot(x[None, :], y[:, None])
-    zeros = (distance >= band[0]) & (distance <= band[1]) & (values == 0.0)
+    searched = distance < reach
+
+    if square:
+        searched |= (np.abs(x)[None, :] <= half + 0.5) & (
+            np.abs(y)[:, None] <= half + 0.5
+        )
+
+    zeros = searched & (distance >= RATIO_INNER_RADIUS) & (values == 0.0)
     count = int(np.count_nonzero(zeros))
-    section["zero_samples_in_band"] = count
+    section["zero_samples"] = count
 
     if count:
         nearest = float(distance[zeros].min())
         section["nearest_zero"] = nearest
-        known = "declared" if declared is not None else "r_in of the array"
+
+        if declared is not None:
+            raise PSFStageError(
+                f"The file holds {count} samples exactly equal to zero within its "
+                f"declared reach, {reach:.3f} px, from {RATIO_INNER_RADIUS:g} px of "
+                f"its centre on, the nearest at {nearest:.3f} px: the reach takes "
+                "the zero padding of the file, beyond its model, as the PSF. "
+                f"Declare a reach of at most {nearest:.3f} px, where the model of "
+                "the file ends.",
+                record=record,
+            )
+
+        where = (
+            f"within r_in = {reach:.3f} px of its centre or in the square of the "
+            f"support of half-side {half} px"
+            if square
+            else f"within r_in = {reach:.3f} px of its centre"
+        )
         raise PSFStageError(
-            f"The file holds {count} samples exactly equal to zero inside the band "
-            f"of the ratio of the stars to the file, from {band[0]:g} to "
-            f"{band[1]:.3f} px from its centre (reach = {reach:.3f} px, {known}), "
-            f"the nearest at {nearest:.3f} px: the band reaches into the zero "
-            "padding of the file, beyond its model. Declare the file's reach, the "
-            "radius out to which it holds the PSF; a reach below "
-            f"{nearest + FOOTPRINT_MARGIN:.3f} px keeps these zeros out of the band.",
+            f"The file holds {count} samples exactly equal to zero {where}, from "
+            f"{RATIO_INNER_RADIUS:g} px on, the nearest at {nearest:.3f} px: the "
+            "zero padding of a file beyond its model, so that r_in is not the "
+            "radius out to which it holds the PSF. Declare the file's reach, that "
+            f"radius, of at most {nearest:.3f} px.",
             record=record,
         )
 
@@ -2617,8 +2678,11 @@ def wings_from_stars(
 
     with ``d = |k + p|`` the distance from the centre of the PSF,
     ``b1 = clip((d - WING_START) / WING_BLEND, 0, 1)``,
-    ``b2 = clip((d - (reach - FOOTPRINT_MARGIN)) / FOOTPRINT_MARGIN, 0, 1)``,
-    zero when the reach is at least the half-side of the support, and ``W``
+    ``b2 = clip((d - (reach - FOOTPRINT_MARGIN)) / FOOTPRINT_MARGIN, 0, 1)``
+    on every support when the reach is declared, a radius, so out to the
+    corners of the square; without a declaration, when ``footprint_radius``
+    is at least the half-side of the support, the file's array covers the
+    square of the support and ``b2`` is zero. ``W`` is
     the profile of the stars interpolated linearly in radius, zero where
     negative, beyond the last ring and from ``profile_end`` on, times the
     window flux of the phase; each phase is then normalised to unit sum. The
@@ -2659,7 +2723,8 @@ def wings_from_stars(
         or ``"array"``; the band of the ratio, ``band``; ``profile_end``; the
         rings used, the raw ratios and their errors, ``c0``, ``c1``, their
         covariance and the chi-square, the blend radii (``footprint``, the
-        blend at the reach), the flux the profile of the stars adds beyond the
+        blend at the reach, None where ``b2`` is zero), the flux the profile
+        of the stars adds beyond the
         reach, the flux that setting its negative rings to zero adds to the
         zero phase, ``negative_rings_flux``, and the encircled energy of the
         zero phase at :data:`ENCIRCLED_RADII`.
@@ -2703,6 +2768,11 @@ def wings_from_stars(
     end = None if profile_end is None else _positive("profile_end", profile_end)
     side = cube.shape[-1]
     half = side // 2
+    # A declared reach is a radius: the profile of the stars is blended in at
+    # it on every support, out to the corners of the square. Without one, the
+    # file's array covers the square of the support when r_in reaches its
+    # half-side, and the file is kept there.
+    blend_at_reach = source == "declared" or reach < half
     window_half = star_profile.window_half_size
     band = [RATIO_INNER_RADIUS, reach - FOOTPRINT_MARGIN]
     section: dict[str, Any] = {
@@ -2718,7 +2788,7 @@ def wings_from_stars(
         "blend_radii": {
             "core": [WING_START, WING_START + WING_BLEND],
             "footprint": (
-                None if reach >= half else [reach - FOOTPRINT_MARGIN, reach]
+                [reach - FOOTPRINT_MARGIN, reach] if blend_at_reach else None
             ),
         },
     }
@@ -2818,7 +2888,7 @@ def wings_from_stars(
             distance = _blend_distance(side, (_PHASES[i], _PHASES[j]))
             core = _wing_weight(distance)
 
-            if reach >= half:
+            if not blend_at_reach:
                 beyond = np.zeros_like(distance)
             else:
                 beyond = np.clip(
@@ -3010,7 +3080,8 @@ def _with_far_wing(
     The rule is :func:`rule` ``["far_wing"]``. The amplitudes are compared on
     the ring ``|d - r_far| <= FAR_WING_RING`` of the zero phase; the
     alternative table, when declared, is built at every phase in the same way
-    and only its numbers are kept.
+    and only its numbers and the SHA-256 of its cube, ``cube_sha256``, are
+    kept: the same declaration with the two tables swapped makes that cube.
     """
     side = cube.shape[-1]
     start = float(far_wing["start_px"])
@@ -3032,6 +3103,9 @@ def _with_far_wing(
         over_blend = energy.over_blend(start)
         alphas = np.empty((_FACTOR, _FACTOR))
         factors = np.empty((_FACTOR, _FACTOR))
+        # The cube of the table, made in the same way for both; that of the
+        # alternative is kept only by its digest.
+        made = result if name == "main" else np.empty_like(cube)
 
         for j in range(_FACTOR):
             for i in range(_FACTOR):
@@ -3041,9 +3115,7 @@ def _with_far_wing(
                 )
                 alphas[j, i] = alpha
                 factors[j, i] = kernel.sum()
-
-                if name == "main":
-                    result[j, i] = kernel / factors[j, i]
+                made[j, i] = kernel / factors[j, i]
 
                 if i == _CENTRE and j == _CENTRE:
                     ring = np.abs(distance - start) <= FAR_WING_RING
@@ -3077,6 +3149,9 @@ def _with_far_wing(
             },
             "encircled_energy": encircled,
         }
+
+        if name == "alternative":
+            built[name]["cube_sha256"] = array_sha256(made)
 
     main = built["main"]
     section = {
@@ -3387,12 +3462,31 @@ def _far_wing_declaration(value: Any) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise TypeError(f"{name} must be a mapping; got {type(value).__name__}.")
 
-    _fields(name, value, FAR_WING_FIELDS, optional=("alternative",))
+    _fields(
+        name, value, FAR_WING_FIELDS, optional=("alternative", "wavelength_reason")
+    )
     table = _encircled_table(name, value)
     wavelength = value["wavelength_nm"]
+    reason = value.get("wavelength_reason")
 
     if wavelength is not None:
         wavelength = _positive(f"{name}.wavelength_nm", wavelength)
+
+        if reason is not None:
+            raise ValueError(
+                f"{name}.wavelength_reason says why no wavelength is given; "
+                f"{name}.wavelength_nm is given, {wavelength:g} nm. Declare one "
+                "of them."
+            )
+    elif reason is None:
+        raise ValueError(
+            f"{name}.wavelength_nm is None without a wavelength_reason: the "
+            "encircled energy of a table depends on the wavelength, so give the "
+            "effective wavelength the table is used for, or say why it is not "
+            "given."
+        )
+    else:
+        reason = _text(f"{name}.wavelength_reason", reason)
 
     alternative = value.get("alternative")
 
@@ -3421,6 +3515,7 @@ def _far_wing_declaration(value: Any) -> Mapping[str, Any]:
         {
             **table,
             "wavelength_nm": wavelength,
+            "wavelength_reason": reason,
             "start_px": _positive(f"{name}.start_px", value["start_px"]),
             "alternative": alternative,
         }

@@ -917,6 +917,68 @@ def test_a_pixel_with_fewer_than_eight_stars_left_is_not_tested(
                 assert np.ptp(sizes) <= 1.0e-9 * sizes.max()
 
 
+def test_a_build_warns_of_the_pixels_of_its_core_that_go_untested(
+    grid_light,
+) -> None:
+    """The 25 stars without noise at the 5 x 5 phases of the grid, built from
+    the 7, 8 and 25 stars nearest to the centre of the field with the bounds
+    of the geometry open and the gain of the test of the exact cube.
+
+    Independent answer: the clipping tests a pixel only where at least
+    eight stars are left, two more than the six coefficients of the phase
+    quadratic, so with seven stars it tests none of the core, the pixels of
+    the footprint within 8 px of its centre, counted here from the geometry
+    of the footprint: the build records all of them as untested and warns,
+    naming the seven stars. With 8 and 25 stars the record counts the pixels
+    of the core where fewer than eight stars are left after the clipping,
+    from the clipped pixels of the fit, and the build warns exactly when that
+    count is not zero: zero here, since stars without noise leave no outlier.
+    """
+    image, labels, excluded = _grid_field(
+        grid_light, flux=1.0e5, ring_noise=1.0e-3, seed=5
+    )
+    settings = StarsBuildSettings(
+        support=SUPPORT,
+        gain=1.0e-5,
+        gain_source="declared above the error of the phase model",
+        noise_correlation=None,
+        floor_bootstrap=0,
+        max_leverage=1.0,
+        max_vif=1.0e12,
+        min_effective_stars=1.0,
+        min_phase_spread=0.0,
+        **RING,
+    )
+
+    for kept in (7, 8, 25):
+        selection = _select(
+            image, labels, excluded, scale=1.0, target_n_candidates=kept
+        )
+        build = build_psf_from_stars(
+            image, selection, labels=labels, excluded=excluded, settings=settings
+        )
+        record = build.psf.record
+        half = record["footprint"]["half_size"]
+        offsets = np.arange(-half, half + 1)
+        core = np.hypot(*np.meshgrid(offsets, offsets)) <= 8.0
+        left = np.count_nonzero(~build.fit.clipped, axis=0)
+        untested = int(np.count_nonzero(core & (left < 8)))
+        warned = [text for text in build.psf.warnings if "No outlier is tested" in text]
+
+        assert len(selection.stars) == kept
+        assert record["regression"]["n_stars"] == kept
+        assert record["regression"]["core_pixels"] == int(core.sum())
+        assert record["regression"]["untested_core_pixels"] == untested
+        assert len(warned) == (1 if untested else 0)
+
+        if kept == 7:
+            assert untested == int(core.sum())
+            assert "only 7 stars are kept" in warned[0]
+            assert f"at {untested} of the {untested} pixels" in warned[0]
+        else:
+            assert untested == 0
+
+
 def test_an_undefined_residual_is_not_read_as_zero() -> None:
     # A standardised residual that is not defined, at a pixel where enough
     # stars are left, is not tested: it is neither clipped nor read as zero,

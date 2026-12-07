@@ -54,6 +54,7 @@ import baymorph.preparation.opening as opening
 import baymorph.preparation.psf.domain as domain
 import baymorph.preparation.psf.from_file as from_file
 from baymorph.pipeline.empirical_psf_builder import BuilderSettings, window_centroid
+from baymorph.preparation.identity import array_sha256
 from baymorph.preparation.opening import open_image
 from baymorph.preparation.psf.from_file import (
     CLIPPED_LIMIT,
@@ -1819,6 +1820,7 @@ def _far_wing(wing=1.0, **changes):
         "normalised_at_arcsec": 5.5,
         "source": FAR_SOURCE,
         "wavelength_nm": None,
+        "wavelength_reason": "the table of these tests is a closed form",
         "start_px": FAR_START,
     }
     declaration.update(changes)
@@ -1869,9 +1871,10 @@ def test_a_padded_file_stops_without_its_reach_and_passes_with_it(
     the edge of its array, 26.125 px from its centre.
 
     Without a reach, the band of the ratio of the stars to the file runs from
-    8 px to r_in - 2 = 24.125 px, into the padding: the stage stops before the
-    wings, naming the file's reach. Independent answers: the count of the
-    samples exactly equal to zero at 8 to 24.125 px from the centre, 5232,
+    8 px to r_in - 2 = 24.125 px, into the padding, and the samples searched
+    for zeros run from 8 px to r_in: the stage stops before the wings, naming
+    the file's reach. Independent answers: the count of the samples exactly
+    equal to zero from 8 px to below r_in = 26.125 px from the centre, 10292,
     and the nearest of them, from the samples of the file. With its reach
     declared, 16 px, the band ends at 14 px and holds the six rings of 1 px
     from 8 px, on which the stars and the exact file agree (c0 = 0.99994 and
@@ -1885,7 +1888,7 @@ def test_a_padded_file_stops_without_its_reach_and_passes_with_it(
     offsets = (np.arange(side) - side // 2) / FAR_N
     distance = np.hypot(*np.meshgrid(offsets, offsets))
     footprint = (side // 2 + 0.5) / FAR_N
-    zeros = (distance >= 8.0) & (distance <= footprint - 2.0) & (values == 0.0)
+    zeros = (distance >= 8.0) & (distance < footprint) & (values == 0.0)
 
     with pytest.raises(PSFStageError, match="Declare the file's reach") as stop:
         _padded_run(_padded_declare(path, reach=None), tmp_path, far_stars)
@@ -1895,7 +1898,9 @@ def test_a_padded_file_stops_without_its_reach_and_passes_with_it(
     assert footprint == 26.125
     assert found["source"] == "array" and found["value"] == footprint
     assert found["band"] == [8.0, footprint - 2.0]
-    assert found["zero_samples_in_band"] == np.count_nonzero(zeros) > 0
+    assert found["searched"]["below"] == footprint
+    assert found["searched"]["support_square"] is None
+    assert found["zero_samples"] == np.count_nonzero(zeros) == 10292
     assert found["nearest_zero"] == pytest.approx(distance[zeros].min(), abs=1e-12)
     assert "wings" not in stop.value.record
 
@@ -1909,7 +1914,7 @@ def test_a_padded_file_stops_without_its_reach_and_passes_with_it(
     assert reach["source"] == "declared" and reach["value"] == 16.0
     assert reach["footprint_radius"] == footprint
     assert reach["band"] == [8.0, 14.0]
-    assert reach["zero_samples_in_band"] == 0 and reach["nearest_zero"] is None
+    assert reach["zero_samples"] == 0 and reach["nearest_zero"] is None
     assert wings["reach"] == 16.0 and wings["reach_source"] == "declared"
     assert wings["footprint_radius"] == footprint and wings["profile_end"] is None
     assert wings["band"] == [8.0, 14.0]
@@ -1935,10 +1940,12 @@ def test_a_padded_file_stops_without_its_reach_on_a_smaller_support(
     21 px; but its taper, from 16 px, lies inside them, and the kernel reads
     the file out to the corners of the support, since r_in exceeds its
     half-side: the zeros show that r_in is not the reach of the file, and the
-    stage stops, naming the file's reach, wherever in the band they lie.
-    Independent answers: the count of the samples exactly equal to zero at 8
-    to 24.125 px from the centre, 5232, and the nearest of them, from the
-    samples of the file. With its reach declared, 16 px, the file passes on
+    stage stops, naming the file's reach, wherever they lie within r_in or in
+    the square of the support. Independent answers: the count of the samples
+    exactly equal to zero from 8 px on, below r_in = 26.125 px from the centre
+    or within 20.5 px of it along both axes, 10912, and the nearest of them,
+    from the samples of the file. With its reach declared, 16 px, the file
+    passes on
     the same support: the band ends at 14 px and the profile of the stars is
     blended in from 14 to 16 px.
     """
@@ -1948,7 +1955,10 @@ def test_a_padded_file_stops_without_its_reach_on_a_smaller_support(
     offsets = (np.arange(side) - side // 2) / FAR_N
     distance = np.hypot(*np.meshgrid(offsets, offsets))
     footprint = (side // 2 + 0.5) / FAR_N
-    zeros = (distance >= 8.0) & (distance <= footprint - 2.0) & (values == 0.0)
+    square = (np.abs(offsets)[None, :] <= 20.5) & (np.abs(offsets)[:, None] <= 20.5)
+    zeros = (
+        (distance >= 8.0) & ((distance < footprint) | square) & (values == 0.0)
+    )
 
     with pytest.raises(PSFStageError, match="Declare the file's reach") as stop:
         _padded_run(_padded_declare(path, reach=None), tmp_path, far_stars, 41)
@@ -1958,8 +1968,10 @@ def test_a_padded_file_stops_without_its_reach_on_a_smaller_support(
     assert footprint == 26.125 and stop.value.record["support"]["half_side"] == 20
     assert distance[zeros].min() > 21.0
     assert found["source"] == "array" and found["band"] == [8.0, footprint - 2.0]
-    assert found["zero_samples_in_band"] == np.count_nonzero(zeros) > 0
+    assert found["searched"]["support_square"] == 20.5
+    assert found["zero_samples"] == np.count_nonzero(zeros) == 10912
     assert found["nearest_zero"] == pytest.approx(distance[zeros].min(), abs=1e-12)
+    assert "in the square of the support" in str(stop.value)
     assert "wings" not in stop.value.record
 
     psf = _padded_run(_padded_declare(path), tmp_path, far_stars, 41)
@@ -1967,9 +1979,131 @@ def test_a_padded_file_stops_without_its_reach_on_a_smaller_support(
     wings = psf.record["wings"]
 
     assert reach["source"] == "declared" and reach["band"] == [8.0, 14.0]
-    assert reach["zero_samples_in_band"] == 0 and reach["nearest_zero"] is None
+    assert reach["zero_samples"] == 0 and reach["nearest_zero"] is None
     assert wings["band"] == [8.0, 14.0]
     assert wings["blend_radii"]["footprint"] == [14.0, 16.0]
+
+
+def test_a_declared_reach_blends_the_stars_in_out_to_the_corners_of_every_support(
+    tmp_path, psf_reference, far_stars
+) -> None:
+    """The padded file with its reach of 16 px on supports of 33 and 41 px,
+    and an effective Moffat file of 2.34 px with stars of 2.8 px and a reach
+    at the corners of a support of 33 px.
+
+    A declared reach is a radius: beyond it the profile of the stars replaces
+    the file on every support, out to the corners of the square, also where
+    the reach reaches the half-side of the support, 16 px on 33 px, whose
+    corners hold the taper of the padded file and its zeros. Independent
+    answers: (1) a kernel is a function of the offset alone, normalised over
+    its support, so the kernels of the padded file on 33 and 41 px are
+    proportional at their common offsets: their ratio is constant at every
+    phase within 1e-10 relative; on 33 px the corners kept the taper of the
+    file when the blend skipped a support of half-side 16 px, a ratio that
+    varied there by more than a tenth. (2) The blend is continuous in the
+    reach: declared at (h + 1/2) sqrt(2) less and plus 1e-6 px, h = 16, the
+    corner of the support, the two kernels of the Moffat file differ by at
+    most 1e-9 of their peak, 1e-6 times the largest difference of the
+    stars from the rescaled file, which a blend that stopped at the corners
+    would change by up to 0.97 of itself in the far corner.
+    """
+    path = _write(tmp_path, _padded_values())
+    small = _padded_run(_padded_declare(path), tmp_path, far_stars, 33)
+    large = _padded_run(_padded_declare(path), tmp_path, far_stars, 41)
+
+    assert small.record["wings"]["blend_radii"]["footprint"] == [14.0, 16.0]
+    assert small.record["support"]["half_side"] == 16
+
+    for j in range(SUBPIXEL_FACTOR):
+        for i in range(SUBPIXEL_FACTOR):
+            ratio = small.cube[j, i] / large.cube[j, i][4:-4, 4:-4]
+
+            assert np.ptp(ratio) <= 1e-10 * ratio.mean(), (j, i)
+
+    effective = psf_reference.with_pixel(psf_reference.moffat(2.34))
+    moffat = _write(tmp_path, _file(psf_reference, effective, 4, 33.0), "moffat.fits")
+    exact = _exact_samples(psf_reference, psf_reference.moffat(2.8), 129, [(0, 0)])
+    edges = np.arange(8.0, 33.0)
+    stars = _star_profile(exact[0], edges[:-1], edges[1:])
+    corner = 16.5 * math.sqrt(2.0)
+    kernels = [
+        _run(
+            _declare(moffat, 4, pixel_response="box", wings="stars", reach=reach),
+            tmp_path,
+            star_profile=stars,
+            support=33,
+        ).cube
+        for reach in (corner - 1.0e-6, corner + 1.0e-6)
+    ]
+
+    assert np.abs(kernels[0] - kernels[1]).max() <= 1e-9 * kernels[0].max()
+
+
+def test_zeros_where_the_kernel_takes_the_file_stop_the_stage(
+    tmp_path, far_stars
+) -> None:
+    """The padded file with a reach declared at 22 px, and a file of the PSF
+    of these tests whose model is circular in its square array: times
+    ``exp(-((r - 18) / 2)**2)`` beyond 18 px, so that its edge holds 1e-12 of
+    its peak, and exactly zero from its r_in, 26.125 px, on, in the corners
+    of the array; without a reach.
+
+    Independent answers, from the samples of the files: (1) the padded file
+    holds 292 samples exactly equal to zero from 21.855 px to below 22 px,
+    within the declared reach, where the kernel takes the file: the stage
+    stops and names a reach of at most the nearest of them; before, the
+    search ended at the reach less 2 px and the kernel took the zeros of
+    the padding as the PSF. (2) The circular file on a support of 47 px,
+    whose half-side, 23 px, r_in exceeds, so that the kernel takes the file
+    over the whole square of the support, out to 33.2 px in its corners: the
+    count of its samples exactly equal to zero within 23.5 px of the centre
+    along both axes stops the stage, though none lies within r_in; before,
+    the search ended at r_in less 2 px and the file passed. On 33 px, whose
+    square ends at 23.3 px, inside r_in, it passes.
+    """
+    values = _padded_values()
+    padded = _write(tmp_path, values)
+    side = values.shape[0]
+    offsets = (np.arange(side) - side // 2) / FAR_N
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    zeros = (distance >= 8.0) & (distance < 22.0) & (values == 0.0)
+
+    with pytest.raises(PSFStageError, match="Declare a reach of at most") as stop:
+        _padded_run(_padded_declare(padded, reach=22.0), tmp_path, far_stars)
+
+    found = stop.value.record["reach"]
+    nearest = float(distance[zeros].min())
+
+    assert found["source"] == "declared" and found["searched"]["below"] == 22.0
+    assert found["zero_samples"] == np.count_nonzero(zeros) == 292
+    assert found["nearest_zero"] == pytest.approx(nearest, abs=1e-12)
+    assert f"at most {nearest:.3f} px" in str(stop.value)
+
+    taper = np.exp(-(np.clip(distance - 18.0, 0.0, None) / 2.0) ** 2)
+    circular = np.where(distance < 26.125, _core_and_wing(distance) * taper, 0.0)
+    circular /= FAR_N**2
+    path = _write(tmp_path, circular, "circular.fits")
+    square = (np.abs(offsets)[None, :] <= 23.5) & (np.abs(offsets)[:, None] <= 23.5)
+    inside = (distance >= 8.0) & ((distance < 26.125) | square) & (circular == 0.0)
+
+    assert not np.any((distance < 26.125) & (circular == 0.0))
+    assert np.count_nonzero(inside) > 0
+
+    with pytest.raises(PSFStageError, match="Declare the file's reach") as stop:
+        _padded_run(_padded_declare(path, reach=None), tmp_path, far_stars, 47)
+
+    found = stop.value.record["reach"]
+
+    assert found["searched"]["support_square"] == 23.5
+    assert found["zero_samples"] == np.count_nonzero(inside)
+    assert found["nearest_zero"] == pytest.approx(
+        distance[inside].min(), abs=1e-12
+    )
+
+    passed = _padded_run(_padded_declare(path, reach=None), tmp_path, far_stars, 33)
+
+    assert passed.record["reach"]["zero_samples"] == 0
+    assert passed.record["wings"]["blend_radii"]["footprint"] is None
 
 
 def test_the_band_and_the_blend_move_with_the_reach(psf_reference, truths) -> None:
@@ -2070,8 +2204,17 @@ def test_a_far_wing_holds_the_encircled_energy_of_its_table(
     normalised there. Independent answers, from the closed form:
 
     - the encircled energy of the zero phase times the recorded f, its unit
-      the flux within 5.5 arcsec, at 1, 2 and 3 arcsec, within 1e-3; it
-      differs by +2.0e-5, -4.2e-6 and -4.4e-6;
+      the flux within 5.5 arcsec, at 1, 2 and 3 arcsec, radii of the table,
+      where it equals the closed form. The kernel holds the table's
+      encircled energy there in the continuum, so the difference is the
+      pixel sum of the far wing in its blend, ``g = b S``, within the radius
+      R less its integral: by parts ``g(R) E(R) - int g'(r) E(r) dr``,
+      ``E(r) = N(r) - pi r^2`` the lattice discrepancy of the disc of pixel
+      centres. The tolerance is the bound ``|g(R) E(R)| + int |g'| |E| dr``,
+      which the test computes from its own monotone cubic (PCHIP)
+      interpolation of the table on 2e5 radii, plus 10 per cent for that
+      quadrature: 2.0e-4, 1.9e-4 and 1.9e-4. It differs by +2.0e-5, -4.2e-6
+      and -4.4e-6;
     - f, the share of that flux within the support, against the encircled
       energy within the radius of the disc of the area of the support,
       257 / sqrt(pi) px. The tolerance is the sum of two terms the test
@@ -2103,11 +2246,29 @@ def test_a_far_wing_holds_the_encircled_energy_of_its_table(
     distance = np.hypot(*np.meshgrid(offsets, offsets))
     reference = _core_and_wing_energy(5.5 / FAR_SCALE)
 
+    slope = PchipInterpolator(*_far_table()).derivative()
+    ordered = np.sort(distance.ravel())
+
+    def far(r):
+        """Return ``g = b S``, the far wing in its blend, per square pixel."""
+        blend = np.clip((r - (FAR_START - FAR_WING_BLEND)) / FAR_WING_BLEND, 0.0, 1.0)
+        surface = np.maximum(slope(r * FAR_SCALE), 0.0) * FAR_SCALE
+
+        return blend * surface / (2.0 * math.pi * r)
+
     for arcsec in (1.0, 2.0, 3.0):
         radius = arcsec / FAR_SCALE
         analytic = _core_and_wing_energy(radius) / reference
+        r = np.linspace(FAR_START - FAR_WING_BLEND, radius, 200001)
+        lattice = np.searchsorted(ordered, r, side="right") - math.pi * r**2
+        g = far(r)
+        bound = abs(g[-1] * lattice[-1]) + np.trapezoid(
+            np.abs(np.gradient(g, r)) * np.abs(lattice), r
+        )
+        error = factor * zero[distance <= radius].sum() - analytic
 
-        assert abs(factor * zero[distance <= radius].sum() - analytic) <= 1e-3, arcsec
+        assert bound < 2.5e-4, (arcsec, bound)
+        assert abs(error) <= 1.1 * bound, (arcsec, error, bound)
 
     side = support / 2.0
     equal = support / math.sqrt(math.pi)
@@ -2306,6 +2467,81 @@ def test_the_alternative_table_is_recorded_beside_the_far_wing(
     assert alone.record["flux_convention"]["factor_alternative"] is None
 
 
+def test_the_cube_of_the_alternative_far_wing_is_kept_by_its_digest(
+    tmp_path, far_stars
+) -> None:
+    """The padded file with the far wing of its own table and an alternative
+    of twice its light beyond each radius, the far wing starting at 15 px, so
+    that its blend, from 13 to 15 px, overlaps the blend of the stars into
+    the file at its reach, from 14 to 16 px.
+
+    Independent answers: (1) the same declaration with the two tables swapped
+    makes the cube of the alternative: its SHA-256 equals the digest that the
+    first records for the alternative, and the other way round; (2) with the
+    blends overlapping, the light that the kernel keeps inside the far wing,
+    f times the sum of the zero phase less the sum of ``b S``, equals the
+    mean of the encircled energy of the table over the blend of the far
+    wing, from the test's own monotone cubic (PCHIP) interpolation integrated
+    by Gauss-Legendre quadrature on each of its cubic pieces, within 1e-12.
+    """
+    path = _write(tmp_path, _padded_values())
+    start = 15.0
+    radius, energy = _far_table()
+    main = _far_wing(start_px=start, alternative=_alternative(2.0))
+    swapped = {
+        **_far_wing(start_px=start),
+        **_alternative(2.0),
+        "alternative": {
+            "radius_arcsec": radius,
+            "encircled_energy": energy,
+            "normalised_at_arcsec": 5.5,
+            "source": FAR_SOURCE,
+        },
+    }
+    first = _padded_run(_padded_declare(path, far_wing=main), tmp_path, far_stars)
+    second = _padded_run(_padded_declare(path, far_wing=swapped), tmp_path, far_stars)
+
+    assert first.record["wings"]["blend_radii"]["footprint"] == [14.0, 16.0]
+    assert first.record["far_wing"]["blend"]["start"] == 13.0
+    assert array_sha256(second.cube) == (
+        first.record["far_wing"]["alternative"]["cube_sha256"]
+    )
+    assert array_sha256(first.cube) == (
+        second.record["far_wing"]["alternative"]["cube_sha256"]
+    )
+    assert array_sha256(first.cube) != array_sha256(second.cube)
+
+    curve = PchipInterpolator(radius, energy)
+    slope = curve.derivative()
+    low, high = (start - FAR_WING_BLEND) * FAR_SCALE, start * FAR_SCALE
+    cuts = [low, *[value for value in radius if low < value < high], high]
+    nodes, weights = np.polynomial.legendre.leggauss(4)
+    integral = 0.0
+
+    for left, right in zip(cuts[:-1], cuts[1:], strict=True):
+        points = 0.5 * (right - left) * nodes + 0.5 * (right + left)
+        integral += 0.5 * (right - left) * float(weights @ curve(points))
+
+    mean = integral / (high - low)
+    half = 32
+    offsets = np.arange(2 * half + 1) - half
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    blend = np.clip((distance - (start - FAR_WING_BLEND)) / FAR_WING_BLEND, 0.0, 1.0)
+    outer = blend > 0.0
+    surface = slope(distance[outer] * FAR_SCALE) * FAR_SCALE / (
+        2.0 * math.pi * distance[outer]
+    )
+    factor = first.record["far_wing"]["factor"]["zero_phase"]
+
+    assert cuts == pytest.approx([0.39, 0.4, 0.45], abs=1e-15)
+    assert factor * first.cube[5, 5].sum() - (blend[outer] * surface).sum() == (
+        pytest.approx(mean, abs=1e-12)
+    )
+    assert first.record["far_wing"]["encircled_energy_over_blend"] == (
+        pytest.approx(mean, abs=1e-13)
+    )
+
+
 def test_a_far_wing_is_refused_where_it_cannot_be_built(
     tmp_path, psf_reference, far_stars
 ) -> None:
@@ -2342,6 +2578,9 @@ def test_a_far_wing_is_refused_where_it_cannot_be_built(
         "same reference aperture": {"alternative": elsewhere},
         "not beyond the outer edge": {"start_px": 14.0},
         "must not be empty": {"source": " "},
+        "without a wavelength_reason": {"wavelength_reason": None},
+        "Declare one of them": {"wavelength_nm": 812.0},
+        "wavelength_reason must not be empty": {"wavelength_reason": "  "},
     }
 
     assert elsewhere["encircled_energy"][-1] == 1.0
@@ -2355,6 +2594,16 @@ def test_a_far_wing_is_refused_where_it_cannot_be_built(
 
     with pytest.raises(ValueError, match="lacks the fields"):
         _padded_declare(path, far_wing=missing)
+
+    # A wavelength alone, or None with its reason, is declared and recorded.
+    given = _padded_declare(
+        path, far_wing=_far_wing(wavelength_nm=812.0, wavelength_reason=None)
+    ).far_wing
+    unstated = _padded_declare(path, far_wing=_far_wing()).far_wing
+
+    assert (given["wavelength_nm"], given["wavelength_reason"]) == (812.0, None)
+    assert unstated["wavelength_nm"] is None
+    assert unstated["wavelength_reason"] == _far_wing()["wavelength_reason"]
 
     with pytest.raises(TypeError, match="mapping"):
         _padded_declare(path, far_wing=[radius, energy])
