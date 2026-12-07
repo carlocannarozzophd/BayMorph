@@ -24,8 +24,7 @@ cube with the exact effective PSF at every sub-pixel phase. They check:
   resampling;
 - the reach of a file padded with zeros, which moves the band of the ratio of
   the stars to the file and the blend into their profile, and without which
-  such a file stops, unless its zeros lie beyond every ring of the ratio
-  inside the support; a far wing from a table of encircled energy beyond the
+  such a file stops; a far wing from a table of encircled energy beyond the
   reach of the stars, against the closed form of the encircled energy of a
   Gaussian core with a Moffat wing on a support of 257 px, its record, its
   warnings, its alternative table and its refusals; and the flux convention
@@ -1769,13 +1768,12 @@ def _smooth_step(x):
     return step
 
 
-def _padded_values(radii=PADDED):
-    """Return a padded file: point samples of the PSF of the far-wing tests,
-    ``FAR_N`` per pixel, exact out to ``radii[0]``, tapered smoothly to zero
-    at ``radii[1]`` and zero out to the edge of its array, ``radii[2]`` from
-    its centre, in image pixels, by default those of ``PADDED``, 16, 22 and
-    26 px; each sample times the area of a sample."""
-    reach, end, array = radii
+def _padded_values():
+    """Return the padded file: point samples of the PSF of the far-wing tests,
+    ``FAR_N`` per pixel, exact out to 16 px, tapered smoothly to zero at 22
+    px and zero out to the edge of its array, 26 px from its centre; each
+    sample times the area of a sample."""
+    reach, end, array = PADDED
     side = 2 * math.ceil(array * FAR_N) + 1
     offsets = (np.arange(side) - side // 2) / FAR_N
     radius = np.hypot(*np.meshgrid(offsets, offsets))
@@ -1897,7 +1895,6 @@ def test_a_padded_file_stops_without_its_reach_and_passes_with_it(
     assert footprint == 26.125
     assert found["source"] == "array" and found["value"] == footprint
     assert found["band"] == [8.0, footprint - 2.0]
-    assert found["searched"] == [8.0, footprint - 2.0]
     assert found["zero_samples_in_band"] == np.count_nonzero(zeros) > 0
     assert found["nearest_zero"] == pytest.approx(distance[zeros].min(), abs=1e-12)
     assert "wings" not in stop.value.record
@@ -1927,23 +1924,25 @@ def test_a_padded_file_stops_without_its_reach_and_passes_with_it(
     assert other.identity != psf.identity
 
 
-def test_a_padded_file_larger_than_the_support_does_not_stop(
+def test_a_padded_file_stops_without_its_reach_on_a_smaller_support(
     tmp_path, far_stars
 ) -> None:
-    """A padded file whose zeros lie beyond every ring of a support of 41 px.
+    """The padded file on a support of 41 px, without its reach and with it.
 
-    The file holds the PSF exactly out to 30 px, beyond the corners of the
-    support, tapers it to zero at 34 px and is zero out to the edge of its
-    array, 38.125 px from its centre. Without a reach its band runs from 8 px
-    to r_in - 2 = 36.125 px, into the padding, but the rings of the ratio of
-    the stars to the file end inside the support, by half + 1 = 21 px: the
-    zeros enter no ring, and the file does not stop. Independent answers:
-    the samples of the file exactly equal to zero, none within 30 px and
-    some in the band, and the rings of the stars that end by 21 px, which
-    the ratio uses. On a support of 81 px the rings may end at 41 px, beyond
-    the band: the same file stops, naming its zeros in the band.
+    Without a reach the band of the ratio of the stars to the file runs from
+    8 px to r_in - 2 = 24.125 px. The zeros of the file begin at 21.85 px,
+    beyond the rings of the ratio on this support, which end by half + 1 =
+    21 px; but its taper, from 16 px, lies inside them, and the kernel reads
+    the file out to the corners of the support, since r_in exceeds its
+    half-side: the zeros show that r_in is not the reach of the file, and the
+    stage stops, naming the file's reach, wherever in the band they lie.
+    Independent answers: the count of the samples exactly equal to zero at 8
+    to 24.125 px from the centre, 5232, and the nearest of them, from the
+    samples of the file. With its reach declared, 16 px, the file passes on
+    the same support: the band ends at 14 px and the profile of the stars is
+    blended in from 14 to 16 px.
     """
-    values = _padded_values((30.0, 34.0, 38.0))
+    values = _padded_values()
     path = _write(tmp_path, values)
     side = values.shape[0]
     offsets = (np.arange(side) - side // 2) / FAR_N
@@ -1951,28 +1950,26 @@ def test_a_padded_file_larger_than_the_support_does_not_stop(
     footprint = (side // 2 + 0.5) / FAR_N
     zeros = (distance >= 8.0) & (distance <= footprint - 2.0) & (values == 0.0)
 
-    psf = _padded_run(_padded_declare(path, reach=None), tmp_path, far_stars, 41)
-    reach = psf.record["reach"]
-    wings = psf.record["wings"]
-
-    assert footprint == 38.125 and math.hypot(20.5, 20.5) < 30.0
-    assert distance[values == 0.0].min() > 30.0
-    assert np.count_nonzero(zeros) > 0
-    assert reach["source"] == "array" and reach["band"] == [8.0, 36.125]
-    assert reach["searched"] == [8.0, 21.0]
-    assert reach["zero_samples_in_band"] == 0 and reach["nearest_zero"] is None
-    assert wings["rings_used"] == np.flatnonzero(
-        (far_stars.inner >= 8.0) & (far_stars.outer <= 21.0)
-    ).tolist()
-    assert wings["blend_radii"]["footprint"] is None
-
     with pytest.raises(PSFStageError, match="Declare the file's reach") as stop:
-        _padded_run(_padded_declare(path, reach=None), tmp_path, far_stars, 81)
+        _padded_run(_padded_declare(path, reach=None), tmp_path, far_stars, 41)
 
     found = stop.value.record["reach"]
 
-    assert found["searched"] == [8.0, 36.125]
-    assert found["zero_samples_in_band"] == np.count_nonzero(zeros)
+    assert footprint == 26.125 and stop.value.record["support"]["half_side"] == 20
+    assert distance[zeros].min() > 21.0
+    assert found["source"] == "array" and found["band"] == [8.0, footprint - 2.0]
+    assert found["zero_samples_in_band"] == np.count_nonzero(zeros) > 0
+    assert found["nearest_zero"] == pytest.approx(distance[zeros].min(), abs=1e-12)
+    assert "wings" not in stop.value.record
+
+    psf = _padded_run(_padded_declare(path), tmp_path, far_stars, 41)
+    reach = psf.record["reach"]
+    wings = psf.record["wings"]
+
+    assert reach["source"] == "declared" and reach["band"] == [8.0, 14.0]
+    assert reach["zero_samples_in_band"] == 0 and reach["nearest_zero"] is None
+    assert wings["band"] == [8.0, 14.0]
+    assert wings["blend_radii"]["footprint"] == [14.0, 16.0]
 
 
 def test_the_band_and_the_blend_move_with_the_reach(psf_reference, truths) -> None:
@@ -2733,7 +2730,6 @@ def test_the_rule_is_json_and_names_its_limits() -> None:
     assert "reach - footprint_margin" in words["wings"]
     assert "from profile_end on" in words["wings"]
     assert "exactly equal to zero" in words["reach"]
-    assert "the half-side of the support plus one pixel" in words["reach"]
     assert "S(d) = EE'(d) / (2 pi d)" in words["far_wing"]
     assert "alpha = <EE> / sum (1 - b) K_in over the support" in words["far_wing"]
     assert (

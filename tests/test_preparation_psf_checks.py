@@ -1865,9 +1865,11 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
     # which records its mean and its standard error. Each mode in a state
     # other than pass is named in a warning with its state, its mean and its
     # standard error, and kept as a limitation; the PSF at the target records
-    # every such mode, with sqrt(m^2 + SE^2) and its declaration, and none of
-    # them adds a term to its size systematic. A size mode that fails still
-    # stops a PSF made from the stars, declared or not.
+    # every such mode, with sqrt(m^2 + SE^2), its declaration and whether its
+    # size systematic already holds it, true only for the size mode of a PSF
+    # from a file, whose m^2 + SE^2 it carries; recording them adds no term to
+    # it. A size mode that fails still stops a PSF made from the stars,
+    # declared or not.
     short = _model(_wing_deficit(exact["cube"]), "a kernel short of wings")
     size_only = StarCheckSettings(accept_inconclusive=("size",))
 
@@ -1916,15 +1918,37 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
             "se": summary["se"],
             "root_sum_square": math.hypot(summary["mean"], summary["se"]),
             "declared": False,
+            "in_sigma_sys": False,
         }
 
         for name, entry in kept.items():
             assert entry["declared"] is (
                 name == "size" and entry["state"] == "inconclusive"
             ), name
+            assert entry["in_sigma_sys"] is (name == "size"), name
 
         assert terms["variance"] == pytest.approx(
             terms["mean2"] + terms["se2"] + terms["scatter2"] + terms["colour2"]
+        )
+
+        # The size mode of this PSF from a file, made inconclusive and
+        # declared, is kept and marked: the size systematic already holds its
+        # m^2 + SE^2, which the uncertainties of the results must not count
+        # twice.
+        record = dict(check.record)
+        record["modes"] = {
+            **record["modes"],
+            "size": {**record["modes"]["size"], "state": "inconclusive"},
+        }
+        marked = psf_at_target(
+            PSFCheck(identity=_digest(f"{mode} and size"), record=record, warnings=()),
+            target=(150.0, 150.0),
+        )
+        size_entry = marked["kept_modes"]["size"]
+
+        assert size_entry["declared"] is True and size_entry["in_sigma_sys"] is True
+        assert size_entry["root_sum_square"] ** 2 == pytest.approx(
+            marked["systematic"]["mean2"] + marked["systematic"]["se2"], rel=1.0e-12
         )
 
     for number in range(3000, 3020):
@@ -1978,6 +2002,7 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
         "se": size["se"],
         "root_sum_square": math.hypot(size["mean"], size["se"]),
         "declared": False,
+        "in_sigma_sys": False,
     }
     assert terms["variance"] == pytest.approx(
         terms["tau_field2"]
@@ -2064,6 +2089,7 @@ def test_a_mode_that_no_star_measures_has_no_mean(exact, monkeypatch) -> None:
         "mean": None,
         "se": None,
         "root_sum_square": None,
+        "in_sigma_sys": False,
     }
 
     assert result["declared"]["wing"]["carried"] is None

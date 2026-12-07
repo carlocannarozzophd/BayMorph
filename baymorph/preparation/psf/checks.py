@@ -218,9 +218,10 @@ with ``N - 1`` degrees of freedom, zero when ``Q(0)`` is not above it, the
 upper end of the two-sided 60 per cent Q-profile interval. For size modes
 that are normal with the stated errors, ``m_i ~ N(mu, sigma_i**2 +
 tau**2)`` with the standard errors ``sigma_i`` of the comparison, it is an
-exact bound, ``P(tau_+**2 >= tau**2) = 0.80``, since ``Q`` at the true
-``tau**2`` then follows chi-square with ``N - 1`` degrees of freedom; with
-errors stated wrongly, or modes that are not normal, the level holds only
+exact bound for ``tau**2 > 0``, ``P(tau_+**2 >= tau**2) = 0.80``, since ``Q``
+at the true ``tau**2`` then follows chi-square with ``N - 1`` degrees of
+freedom; at ``tau**2 = 0`` it always holds, as ``tau_+**2`` is never negative.
+With errors stated wrongly, or modes that are not normal, the level holds only
 approximately. On synthetic size modes of 8 to 30 stars uniform over 300 px
 with the errors of the stars of a drizzled tile, an intrinsic scatter of 0.5
 to 2.4 per cent, no gradient and the target at the centre of the field, the
@@ -3093,7 +3094,8 @@ def psf_at_target(
       :data:`CARRIED_SCATTER_LEVEL`, the ``tau**2`` at which ``Q`` equals the
       20 per cent quantile of chi-square with ``N - 1`` degrees of freedom,
       zero when ``Q(0)`` is not above it, an exact 80 per cent bound for
-      size modes that are normal with the stated errors: the Paule-Mandel
+      size modes that are normal with the stated errors and a positive
+      ``tau**2`` (at ``tau**2 = 0`` it always holds): the Paule-Mandel
       estimate, often zero, leaves the size systematic below its nominal
       coverage. ``tau`` and ``tau_+`` are measured about the weighted mean,
       so a gradient across the field enters them as well as ``G``:
@@ -3149,10 +3151,13 @@ def psf_at_target(
       recorded in ``kept_modes``, declared or not: a shear or the wing mode
       that fails or is inconclusive, and an inconclusive size mode, with its
       state, its mean ``m``, its standard error ``SE``, ``sqrt(m**2 +
-      SE**2)`` (None without a mean or a standard error) and whether
-      ``accept_inconclusive`` declared its inconclusive state. None of them
-      adds a term to ``sigma_sys``: the uncertainties of the results read
-      these modes from here;
+      SE**2)`` (None without a mean or a standard error), whether
+      ``accept_inconclusive`` declared its inconclusive state and whether
+      ``sigma_sys`` already holds it, ``in_sigma_sys``: true for the size
+      mode of a PSF from a file, whose ``m**2 + SE**2`` enters ``sigma_sys``
+      above, false otherwise. Recording them adds no term to ``sigma_sys``:
+      the uncertainties of the results read these modes from here and must
+      not count twice a mode whose ``in_sigma_sys`` is true;
     - a warning when ``sigma_sys`` exceeds 0.01;
     - the witnesses of a coadd: the slope of the size modes on the logarithm
       of the peak signal-to-noise ratio of the stars with its 95 per cent
@@ -3205,9 +3210,10 @@ def psf_at_target(
         enters no term, in ``size_mode``; ``declared``, the declared
         inconclusive modes with ``sqrt(m**2 + SE**2)``; ``kept_modes``,
         every mode in a state other than pass, with ``state``, ``mean``,
-        ``se``, ``root_sum_square``, ``sqrt(m**2 + SE**2)`` or None, and
-        ``declared``, outside ``sigma_sys``; ``witnesses``; ``warnings``;
-        and the words of the rule.
+        ``se``, ``root_sum_square``, ``sqrt(m**2 + SE**2)`` or None,
+        ``declared`` and ``in_sigma_sys``, true only for the size mode of a
+        PSF from a file, which ``sigma_sys`` already holds; ``witnesses``;
+        ``warnings``; and the words of the rule.
 
     Raises
     ------
@@ -3344,7 +3350,9 @@ def psf_at_target(
             declared[mode] = entry
 
     # Every mode in a state other than pass did not stop the comparison, which
-    # returns no check when it stops; none of them enters sigma_sys.
+    # returns no check when it stops; recording them adds no term to
+    # sigma_sys, which already holds m**2 + SE**2 of the size mode of a PSF
+    # from a file: in_sigma_sys marks it.
     kept_modes: dict[str, Any] = {}
 
     for mode in MODES:
@@ -3365,6 +3373,7 @@ def psf_at_target(
                 else math.hypot(mode_mean, mode_se)
             ),
             "declared": state == "inconclusive" and mode in declared_modes,
+            "in_sigma_sys": route == "file" and mode == "size",
         }
 
     terms: dict[str, Any] = {}

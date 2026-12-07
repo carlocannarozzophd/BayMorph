@@ -485,8 +485,7 @@ class PSFFile:
         has a positive width, and :func:`psf_from_file` refuses a reach
         beyond ``r_in``, the distance from the declared centre to the
         nearest edge of the array. None takes ``r_in``. A file that holds a
-        sample exactly equal to zero inside the band, out to where its rings
-        lie within the support, stops the stage.
+        sample exactly equal to zero inside the band stops the stage.
     far_wing : Mapping, optional
         With ``wings: "stars"`` only: a far wing from a published encircled
         energy, beyond the reach of the stars, declared by the caller with
@@ -1009,9 +1008,8 @@ def rule() -> dict[str, Any]:
             "ratio_inner_radius + footprint_margin, is refused; the stage stops "
             "when the file holds a sample exactly equal to zero at a distance "
             "from its declared centre, in image pixels, from ratio_inner_radius "
-            "to the smaller of reach - footprint_margin and the half-side of the "
-            "support plus one pixel, where the rings of the ratio may lie: the "
-            "band of the ratio would reach into the zero padding of the file"
+            "to reach - footprint_margin: the band of the ratio would reach into "
+            "the zero padding of the file"
         ),
         "far_wing_blend": FAR_WING_BLEND,
         "far_wing_ring": FAR_WING_RING,
@@ -1357,9 +1355,7 @@ def psf_from_file(
     record["far_wing"] = None
 
     if declarations.wings == "stars":
-        reach = _check_reach(
-            declarations, oriented, centre, n, footprint, half, record
-        )
+        reach = _check_reach(declarations, oriented, centre, n, footprint, record)
 
         edge = reach - FOOTPRINT_MARGIN
         known = "declared" if declarations.reach is not None else "r_in of the array"
@@ -2533,32 +2529,25 @@ def _check_reach(
     centre: tuple[float, float],
     n: int,
     footprint: float,
-    half: int,
     record: dict[str, Any],
 ) -> float:
     """Return the reach of the file and write its check in ``record``.
 
     The reach is the declared one, refused beyond ``r_in``, or ``r_in``. The
     stage stops when the oriented file holds a sample exactly equal to zero
-    at a distance from its declared centre, in image pixels, where the rings
-    of the ratio of the stars to the file may lie: from
-    :data:`RATIO_INNER_RADIUS` to the smaller of ``reach - FOOTPRINT_MARGIN``,
-    the outer edge of the band, and ``half + 1``, the outer edge of the
-    rings that :func:`wings_from_stars` uses inside the support of half-side
-    ``half``. The band of a file padded with zeros beyond its model would
-    compare the stars with the padding; zeros beyond the support enter no
-    ring.
+    at a distance from its declared centre, in image pixels, inside the band
+    of the ratio of the stars to the file, ``[RATIO_INNER_RADIUS,
+    reach - FOOTPRINT_MARGIN]``: the band of a file padded with zeros beyond
+    its model would compare the stars with the padding.
     """
     declared = declarations.reach
     reach = footprint if declared is None else float(declared)
     band = [RATIO_INNER_RADIUS, reach - FOOTPRINT_MARGIN]
-    searched = [band[0], min(band[1], float(half + 1))]
     section: dict[str, Any] = {
         "value": reach,
         "source": "array" if declared is None else "declared",
         "footprint_radius": footprint,
         "band": band,
-        "searched": searched,
         "zero_samples_in_band": None,
         "nearest_zero": None,
         "unit": "image pixels, from the declared centre of the file",
@@ -2578,7 +2567,7 @@ def _check_reach(
     x = (np.arange(columns) - centre[0]) / n
     y = (np.arange(rows) - centre[1]) / n
     distance = np.hypot(x[None, :], y[:, None])
-    zeros = (distance >= searched[0]) & (distance <= searched[1]) & (values == 0.0)
+    zeros = (distance >= band[0]) & (distance <= band[1]) & (values == 0.0)
     count = int(np.count_nonzero(zeros))
     section["zero_samples_in_band"] = count
 
@@ -2588,13 +2577,11 @@ def _check_reach(
         known = "declared" if declared is not None else "r_in of the array"
         raise PSFStageError(
             f"The file holds {count} samples exactly equal to zero inside the band "
-            f"of the ratio of the stars to the file within the support, from "
-            f"{searched[0]:g} to {searched[1]:.3f} px from its centre (reach = "
-            f"{reach:.3f} px, {known}; the band ends at reach - "
-            f"{FOOTPRINT_MARGIN:g} px, its rings at half + 1 = {half + 1} px), the "
-            f"nearest at {nearest:.3f} px: the band reaches into the zero padding "
-            "of the file, beyond its model. Declare the file's reach, the radius "
-            "out to which it holds the PSF; a reach below "
+            f"of the ratio of the stars to the file, from {band[0]:g} to "
+            f"{band[1]:.3f} px from its centre (reach = {reach:.3f} px, {known}), "
+            f"the nearest at {nearest:.3f} px: the band reaches into the zero "
+            "padding of the file, beyond its model. Declare the file's reach, the "
+            "radius out to which it holds the PSF; a reach below "
             f"{nearest + FOOTPRINT_MARGIN:.3f} px keeps these zeros out of the band.",
             record=record,
         )
