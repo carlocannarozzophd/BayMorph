@@ -354,7 +354,7 @@ weights unequal by a factor of two between exposures change it by up to 1.3
 per cent.
 
 It does not cover the variation of the pixel area across a distorted camera,
-«The pixel area ranges from 0.88 to 1.06 times the central value» for the
+"The pixel area ranges from 0.88 to 1.06 times the central value" for the
 ACS/WFC (ACS Instrument Handbook, section 10.4,
 https://hst-docs.stsci.edu/acsihb/chapter-10-imaging-reference-material/10-4-geometric-distortion-in-acs).
 For the square kernel the factor follows the local scale, from 8 to 9 per
@@ -459,18 +459,19 @@ SKY_KERNEL_MINIMUM_PIXELS = 10_000
 """Fewest pixels of the sky region on which the drizzle route computes its sky
 kernel witness, the upper side of its bracket: a choice. The bracket judges
 the witness with the combined sigma, which holds the scatter of the witness
-itself, so a small sky makes the check loose rather than wrong. The relative
-scatter of the witness is 9.5, 4.7 and 2.4 per cent at 2 500, 10 000 and
-40 000 pixels on skies of noise resampled by a 3 x 3 filter (computed on 60
-simulated skies of each size), and 4.6 to 5.1, 3.3 to 3.6 and 2.3 to 2.7 per
-cent at 10 203, 20 304 and 40 379 pixels on skies drizzled with drizzlepac's
-``tdriz`` from four exposures with random dithers (computed on 195 to 200
-skies for each of three kernels). With the route sigma of 3.84 per cent of
-the Gaussian kernel at a pixfrac of 0.8, a scale ratio of 0.6 and four
-exposures, three combined sigma let a gain pass up to 36 per cent above the
-witness at 2 500 pixels, against 20 per cent at 10 000 pixels and 14 per cent
-at 40 000 (computed from the scatter on the 3 x 3 filter): on fewer pixels
-the witness would hardly bound the gain."""
+itself, so a small sky makes the check loose rather than wrong. The scatter
+of the witness, the standard deviation of ``ln K_sky``, is 10.2, 5.1 and 2.5
+per cent at 2 500, 10 000 and 40 000 pixels on skies of noise resampled by a
+3 x 3 filter (computed on 5 000 simulated skies of each size); that of
+``ln(K_sky / (g / T))``, ``g`` the true gain, is 4.6 to 5.1, 3.3 to 3.6 and
+2.3 to 2.7 per cent at 10 203, 20 304 and 40 379 pixels on skies drizzled
+with drizzlepac's ``tdriz`` from four exposures with random dithers
+(computed on 195 to 200 skies for each of three kernels). With the route
+sigma of 3.84 per cent of the Gaussian kernel at a pixfrac of 0.8, a scale
+ratio of 0.6 and four exposures, three combined sigma let a gain pass up to
+39 per cent above the witness at 2 500 pixels, against 21 per cent at
+10 000 pixels and 15 per cent at 40 000 (computed from the scatter on the
+3 x 3 filter): on fewer pixels the witness would hardly bound the gain."""
 
 WITNESS_SKIES = 50
 """Number of simulated skies over which the drizzle route takes the scatter of
@@ -478,11 +479,29 @@ each witness of its bracket, the standard deviation of ``ln`` of the witness:
 a choice. A standard deviation from 50 normal draws has a relative standard
 error of 10.1 per cent (``sqrt(1 - c4**2) / c4``, ``c4`` the ratio of the
 mean of the sample standard deviation of 50 draws to the true one;
-computed)."""
+computed). With both sides judged, the scatter costs about 8 to 10
+microseconds per pixel of the bounding box of the sky region: 0.7, 3.2 and
+7.9 seconds on boxes of 300 x 300, 600 x 600 and 900 x 900 pixels (computed
+on one thread)."""
 
 WITNESS_SEED = 161_803
 """Seed of the simulated skies of the scatter of the witnesses, the default of
 ``witness_seed`` of :func:`drizzle_gain`."""
+
+EMBEDDING_CLIPPING_NOTE = 0.05
+"""The drizzle route adds a note when the circulant embedding of the simulated
+skies of the scatter of its witnesses sets so many negative eigenvalues to
+zero that it raises the variance of those skies, 1 for the measured
+correlation, by more than this share: those skies then do not have the
+measured correlation, and the scatter taken from them is uncertain. A choice,
+above the clipping of usable skies: on skies drizzled with drizzlepac's
+``tdriz`` from four exposures with random dithers, in ten configurations, the
+clipping raised the variance by 0.4 to 3.0 per cent on rings of sky 9 pixels
+wide, of 2 520 pixels, and by at most 0.07 per cent on rings of 10 203 to
+40 379 pixels; on a frame of sky 2 pixels wide in a synthetic image of
+correlated noise, with as few as 4 pixel pairs at some lag up to 8, it set
+43 per cent of the eigenvalues to zero and tripled the variance
+(computed)."""
 
 WEIGHT_MODE_BIN = 0.01
 """Width of the bins of the histogram of the weights, as a fraction of the
@@ -778,10 +797,10 @@ def drizzle_resampling_factor(
     (``do_kernel_gaussian`` in ``src/cdrizzlebox.c`` of
     https://github.com/spacetelescope/drizzle: ``nsig = 2.5``, the box
     ``nintd(ox - pfo)`` to ``nintd(ox + pfo)``, the full Gaussian inside it,
-    and the floor of ``pfo`` at 1.2 input pixels, «Added in V2.9»), whose full
-    width at half maximum the DrizzlePac documentation states, «a circular
+    and the floor of ``pfo`` at 1.2 input pixels, "Added in V2.9"), whose full
+    width at half maximum the DrizzlePac documentation states, "a circular
     gaussian with a FWHM equal to the value of pixfrac, measured in input
-    pixels» (https://drizzlepac.readthedocs.io/en/deployment/adrizzle.html).
+    pixels" (https://drizzlepac.readthedocs.io/en/deployment/adrizzle.html).
     The Fortran drizzle of version 2.2 builds the same box: the routine
     ``DOBOX`` of ``drutil.f`` sets ``NSIG=2.5`` and ``PFO`` to ``NSIG`` times
     the standard deviation of the kernel in output pixels, loops over the
@@ -1132,9 +1151,9 @@ def read_drizzle_header(header: Mapping[str, Any]) -> DrizzleHeader:
     the inputs are not calibrated flt or flc files of an instrument and a
     detector of :data:`ELECTRON_DETECTORS`.
 
-    The calibrated images of the ACS CCDs are in electrons («Calibrated
+    The calibrated images of the ACS CCDs are in electrons ("Calibrated
     images are in units of electrons for CCD images and counts for MAMA
-    images», ACS Data Handbook, section 3.4,
+    images", ACS Data Handbook, section 3.4,
     https://hst-docs.stsci.edu/acsdhb/chapter-3-acs-calibration-pipeline/3-4-calacs-processing-steps),
     and so are the UVIS flt and flc files of WFC3 (WFC3 Data Handbook,
     section 2.1, table 2.1,
@@ -1426,8 +1445,8 @@ def drizzle_gain(
       :data:`WEIGHT_BLOCK_PIXELS` pixels about the target. The input
       numbered ``i`` sets bit ``i - 1``, 32 inputs to a plane, the planes
       along the first axis of a three-dimensional map, as the drizzle package
-      writes its context («The first bit corresponds to the first input
-      image», the class ``Drizzle`` in ``drizzle/resample.py`` of
+      writes its context ("The first bit corresponds to the first input
+      image", the class ``Drizzle`` in ``drizzle/resample.py`` of
       https://github.com/spacetelescope/drizzle). That the producer numbered
       its inputs in the order of ``D###`` is an assumption;
     - without a context map, every exposure of the header, which holds only
@@ -1465,37 +1484,43 @@ def drizzle_gain(
 
     Witnesses, each a check of the route, never its value:
 
-    - ``weight_factor``, ``F_w = 1 / robust_sigma(image sqrt(weight))**2``
-      on the sky region, reading ``1 / weight`` as the variance of a pixel in
-      the unit of the image, and ``T F_w``. When ``F_w / K_res`` lies within
-      :data:`INVERSE_VARIANCE_RANGE`, the weight map is an inverse variance
-      and ``F_w`` is the lower witness: it estimates ``K_res`` within a few
-      per cent when the weights hold every term of the noise of the sky, lies
-      above it when the coverage of the exposures is uneven, and bounds it
-      from below only when the weights leave terms of the noise out. On skies
-      drizzled with drizzlepac's ``tdriz`` from four exposures with random
-      dithers, with weights that hold every term of the noise of the sky, the
-      median of ``ln(F_w / (g / T))``, ``g`` the true gain, is +2.5 to +2.8
-      per cent at a pixfrac of 0.8 and +1.5 to +1.8 per cent for the square
-      kernel at a pixfrac of 1.0, on skies of 2 520 to 40 379 pixels; in the
-      10 configurations where a bracket judged with the sigma of the route
-      alone refused skies of 20 304 or 40 379 pixels, ``F_w`` lay 3.5 to
-      12.9 per cent above ``g / T`` on skies of 10 203 to 40 379 pixels, and
-      in 8 of them two dither phases lay within 0.08 input pixels of each
-      other, against a median of 0.19 over all configurations (computed on
-      195 to 200 configurations for each of three kernels). A note then says
-      that ``g = T x K_res`` assumes equal weights of the exposures at the
-      target, a coefficient of variation ``c`` of which makes ``g`` high by
-      the factor ``1 + c**2``. Outside that range the weight map is read as a
-      map of exposure time: ``F_w`` is no witness, and the map serves the
-      coverage only;
+    - ``weight_factor``, ``F_w = 1 / robust_sigma((image - b) sqrt(weight))**2``
+      on the pixels of the sky region with a positive weight, ``b`` the sky
+      level, the median of the image on those pixels, reading ``1 / weight`` as
+      the variance of a pixel in the unit of the image, and ``T F_w``. When
+      ``F_w / K_res`` lies within :data:`INVERSE_VARIANCE_RANGE`, the weight map
+      is an inverse variance and ``F_w`` is the lower witness: it estimates
+      ``K_res`` within a few per cent when the weights hold every term of the
+      noise of the sky, lies above it when the coverage of the exposures is
+      uneven, and bounds it from below only when the weights leave terms of the
+      noise out. A note then says that ``g = T x K_res`` assumes equal weights
+      of the exposures at the target, a coefficient of variation ``c`` of which
+      makes ``g`` high by the factor ``1 + c**2``. On skies drizzled with
+      drizzlepac's ``tdriz`` from four exposures with random dithers, with
+      weights that hold every term of the noise of the sky, the median of
+      ``ln(F_w / (g / T))``, ``g`` the true gain, is +2.5 to +2.8 per cent at a
+      pixfrac of 0.8 and +1.5 to +1.8 per cent for the square kernel at a
+      pixfrac of 1.0, on skies of 2 520 to 40 379 pixels; in the 10
+      configurations where a bracket judged with the sigma of the route alone
+      refused skies of 20 304 or 40 379 pixels, ``F_w`` lay 3.5 to 12.9 per cent
+      above ``g / T`` on skies of 10 203 to 40 379 pixels, and in 8 of them two
+      dither phases lay within 0.08 input pixels of each other, against a median
+      of 0.19 over all configurations (computed on 195 to 200 configurations for
+      each of three kernels). Outside that range the weight map is read as a map
+      of exposure time: ``F_w`` is no witness, and the map serves the coverage
+      only;
     - ``sky_kernel_sum``, ``K_sky``, the sum of the sky correlation of the
       image over the 25 lags ``|dx|, |dy| <= 2`` less 25 times its mean over
-      the 800 lags with ``9 <= max(|dx|, |dy|) <= 16``, from the statistics
-      of the noise stage, :func:`~baymorph.preparation.noise.short_lag_sum`
-      and :func:`~baymorph.preparation.noise.plateau_statistic`, and ``T
-      K_sky``, an upper bound on ``g`` only, because the sky also holds
-      correlation that is not the drizzle's;
+      the 800 lags with ``9 <= max(|dx|, |dy|) <= 16``, from the statistics of
+      the noise stage, :func:`~baymorph.preparation.noise.short_lag_sum` and
+      :func:`~baymorph.preparation.noise.plateau_statistic`, and ``T K_sky``,
+      an upper bound on ``g`` only, because the sky also holds correlation that
+      is not the drizzle's. ``K_sky``, and the correlation that the bracket
+      below gives its simulated skies, are measured on every pixel of the sky
+      region, and ``F_w`` only on the pixels with a positive weight: pixels of
+      zero weight in the sky region, such as pixels without data, enter the
+      correlation and ``K_sky`` but not ``F_w``, and the sky region should
+      leave them out;
     - ``bracket``, the check ``T F_w <= g <= T K_sky``, each side judged with
       its combined sigma ``sigma_c = hypot(sigma, sigma_w)``: ``sigma`` that
       of the route and ``sigma_w`` the scatter of the witness of the side,
@@ -1518,7 +1543,9 @@ def drizzle_gain(
       scatter of the noise of one sky, not the spread of ``F_w`` about
       ``K_res`` between dither patterns. A note says when a side of the
       bracket is missing or lies farther from ``g`` than
-      :data:`BRACKET_WIDTH_NOTE`;
+      :data:`BRACKET_WIDTH_NOTE`, and another when the circulant embedding
+      sets so many negative eigenvalues to zero that it raises the variance of
+      the simulated skies by more than :data:`EMBEDDING_CLIPPING_NOTE`;
     - ``(D###DEXP**2 / D###WTSC)**(1/4)`` against the declared scale ratio,
       when ``D###WTSC`` is written: AstroDrizzle writes ``D###WTSC =
       D###DEXP**2 / s**4``, ``s`` the ratio of the output to the input pixel
@@ -1856,6 +1883,24 @@ def drizzle_gain(
     witnesses.update(_sky_kernel_witness(image_array, sky, exposure_time, notes))
     witnesses.update(_weight_scale_witness(reading, scale_ratio, notes))
     scatter = _witness_scatter(image_array, weight_array, sky, witnesses, witness_seed)
+    embedding = scatter["method"]["embedding"]
+
+    if (
+        embedding is not None
+        and embedding["variance_after_clipping"] > 1.0 + EMBEDDING_CLIPPING_NOTE
+    ):
+        correlation = scatter["method"]["correlation"]
+        notes.append(
+            "The circulant embedding of the correlation of the sky region set "
+            f"{embedding['negative_share']:.0%} of its eigenvalues to zero, which "
+            "raised the variance of the simulated skies of the scatter of the "
+            f"witnesses by {embedding['variance_after_clipping'] - 1.0:.0%}, more "
+            f"than {EMBEDDING_CLIPPING_NOTE:.0%}: those skies do not have the "
+            "measured correlation, and the scatter of the witnesses is uncertain "
+            f"(the sky region has as few as {correlation['pair_minimum']} pixel "
+            f"pairs at some lag up to {correlation['max_lag']})."
+        )
+
     bracket, failure = _witness_bracket(
         value,
         sigma,
@@ -1888,11 +1933,11 @@ def jwst_resample_gain(
     ``g = detector_gain x effective_time / photmjsr x (pixar_sr_out /
     pixar_sr_native) x k_res``, in electrons per MJy/sr. The pipeline's photom
     step converts the count rate into surface brightness with ``PHOTMJSR``,
-    «the conversion from DN/s to MJy/sr», and records the average pixel area
+    "the conversion from DN/s to MJy/sr", and records the average pixel area
     in steradians as ``PIXAR_SR``
     (https://jwst-pipeline.readthedocs.io/en/stable/jwst/photom/main.html);
-    the resample step drizzles the calibrated exposures «via the drizzle
-    method» (https://jwst-pipeline.readthedocs.io/en/stable/jwst/resample/main.html),
+    the resample step drizzles the calibrated exposures "via the drizzle
+    method" (https://jwst-pipeline.readthedocs.io/en/stable/jwst/resample/main.html),
     which conserves surface brightness, so that one output pixel of solid
     angle ``pixar_sr_out`` collects ``pixar_sr_out / pixar_sr_native`` native
     pixels. ``k_res`` is the correlation sum of the resampling, from
@@ -2000,24 +2045,24 @@ def coadd_gain(
     The exposures are the rows of a table with the columns of the Legacy
     Surveys file ``survey-ccds`` (DR10 file documentation,
     https://www.legacysurvey.org/dr10/files/; the per-brick
-    ``legacysurvey-<brick>-ccds.fits`` «Contains the same columns as»
-    survey-ccds) in the band, with ``ccd_cuts == 0`` («Bit mask describing
-    CCD image quality»), whose TAN WCS (``crval1``, ``crval2``, ``crpix1``,
+    ``legacysurvey-<brick>-ccds.fits`` "Contains the same columns as"
+    survey-ccds) in the band, with ``ccd_cuts == 0`` ("Bit mask describing
+    CCD image quality"), whose TAN WCS (``crval1``, ``crval2``, ``crpix1``,
     ``crpix2``, ``cd1_1`` to ``cd2_2``) covers the target: its pixel, counted
     from zero, lies within ``[-0.5, width - 0.5] x [-0.5, height - 0.5]``.
     For each covering row ``i``:
 
     - ``C_i = exptime 10**(0.4 (zpt - 22.5))`` counts per nanomaggy: the
-      zero point is «the magnitude of a source that would contribute one
-      count per second to the image», ``exptime`` the «Exposure time in
-      seconds», and one nanomaggy has an AB magnitude of 22.5 (DR10
+      zero point is "the magnitude of a source that would contribute one
+      count per second to the image", ``exptime`` the "Exposure time in
+      seconds", and one nanomaggy has an AB magnitude of 22.5 (DR10
       description, https://www.legacysurvey.org/dr10/description/);
     - ``B_i = ccdskycounts x exptime / C_i``, the sky in nanomaggies per
-      pixel, ``ccdskycounts`` being the «Mean sky counts level per pixel
-      (AVSKY divided by EXPTIME; ADU/sec)»;
+      pixel, ``ccdskycounts`` being the "Mean sky counts level per pixel
+      (AVSKY divided by EXPTIME; ADU/sec)";
     - ``G_i = B_i / sig1_i**2``, electrons per nanomaggy from the photon
-      noise of the sky, ``sig1`` being the «Median per-pixel error standard
-      deviation, in nanomaggies»; the read noise makes it low. The electrons
+      noise of the sky, ``sig1`` being the "Median per-pixel error standard
+      deviation, in nanomaggies"; the read noise makes it low. The electrons
       per count ``G_i / C_i`` are recorded;
     - ``w_i = 1 / sig1_i**2``, the inverse-variance weight of the coadd.
 
@@ -2284,8 +2329,8 @@ def sdss_frame_gain(
     """Return the native-frame route, the gain of an SDSS corrected frame.
 
     ``g = camera_gain / calibration_vector[target_column]`` electrons per
-    nanomaggy. The frame is «in nanomaggies» and its calibration vector
-    «Translates the counts in the original image into nanomaggies», one value
+    nanomaggy. The frame is "in nanomaggies" and its calibration vector
+    "Translates the counts in the original image into nanomaggies", one value
     per column, while ``nelec= dn*gain`` gives the electrons of the counts
     ``dn`` (the SDSS data model of ``frame`` files,
     :data:`SDSS_FRAME_DOCUMENTATION`). The frame header holds neither the
@@ -3028,9 +3073,10 @@ def _witness_scatter(
     with ``seed`` (:func:`~baymorph.preparation.noise.stationary_replicas`).
     Each sky gives ``F_w`` by :func:`_weight_factor` on the pixels of the sky
     region with a positive weight, its image the sky divided by the square
-    root of the weight, and ``K_sky`` by :func:`_sky_kernel` on the sky
-    region: the code of the witnesses. The scatter of a side is the standard
-    deviation, ddof 1, of ``ln`` of its witness over the skies.
+    root of the weight, less the median of that image there, as for the
+    image itself, and ``K_sky`` by :func:`_sky_kernel` on the sky region: the
+    code of the witnesses. The scatter of a side is the standard deviation,
+    ddof 1, of ``ln`` of its witness over the skies.
 
     Returns a mapping: ``"method"``, the record of the simulation; and, for
     ``"lower"`` and ``"upper"``, None when the side is not judged, else
@@ -3049,8 +3095,8 @@ def _witness_scatter(
             "the sky region, every sky from one generator seeded with the seed, "
             "two from each complex Fourier transform; F_w of a sky on the pixels "
             "of the sky region with a positive weight, its image the sky divided "
-            "by the square root of the weight, and K_sky on the sky region, each "
-            "by the code of the witness"
+            "by the square root of the weight, less the median of that image "
+            "there, and K_sky on the sky region, each by the code of the witness"
         ),
         "skies": skies,
         "seed": seed,
@@ -3409,10 +3455,25 @@ def _weight_witness(
 def _weight_factor(
     image: FloatArray, weight: FloatArray, pixels: NDArray[np.bool_]
 ) -> float | None:
-    """Return ``F_w = 1 / robust_sigma(image sqrt(weight))**2`` on ``pixels``,
-    None when the whitened image has no scatter there: the statistic of the
-    weight witness and of its simulated skies."""
-    scale = robust_sigma(image[pixels] * np.sqrt(weight[pixels]))
+    """Return ``F_w = 1 / robust_sigma((image - b) sqrt(weight))**2`` on
+    ``pixels``, ``b`` the median of the image there, None when the whitened
+    image has no scatter there: the statistic of the weight witness and of its
+    simulated skies.
+
+    The level of the sky is subtracted before the image is whitened, since
+    the whitening would spread it with the weights: with weights that vary by
+    20 per cent, a level of 5 standard deviations of the noise would lower
+    ``F_w`` by about 6 per cent, and a level of 20 by about half (computed).
+    The level is the median of the image, not a median weighted by the
+    weights: the noise of every pixel is symmetric about the level, whatever
+    its weight, so the plain median estimates the level without bias, and an
+    error of the level changes ``F_w`` only at second order; it does not
+    depend on the weights, so ``F_w`` stays proportional to ``1 / s`` when
+    the weights are scaled by ``s``; and the test of error weights takes the
+    sky level in the same way.
+    """
+    values = image[pixels]
+    scale = robust_sigma((values - np.median(values)) * np.sqrt(weight[pixels]))
 
     if not scale > 0.0:
         return None
@@ -3583,6 +3644,7 @@ __all__ = [
     "DRIZZLE_SYSTEMATIC",
     "ELECTRONS_PER_COUNT_SPREAD_NOTE",
     "ELECTRON_DETECTORS",
+    "EMBEDDING_CLIPPING_NOTE",
     "ERROR_WEIGHT_DEPTH",
     "ERROR_WEIGHT_MINIMUM_PIXELS",
     "ERROR_WEIGHT_SHARE",

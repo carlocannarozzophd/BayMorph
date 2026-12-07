@@ -250,10 +250,10 @@ Surveys, `sdss_frame_gain` for a corrected SDSS frame and
 `jwst_resample_gain` for a resampled JWST image, and passes them as
 `measure_gain(..., routes=[...])`. The stage adds the gain measured from
 the photon noise of the sources and, as a lower bound, the gain from the
-level of the sky; two routes that vote must agree within 10 per cent. When the routes
-disagree, are inconclusive, a witness vetoes their gain or none votes, the
-stage stops with every route's numbers; a declaration settles the gain and
-is recorded, `declaration={"gain": value, "reason": "..."}` or
+level of the sky; two routes that vote must agree within 10 per cent. When
+the routes disagree, are inconclusive, a witness vetoes their gain or none
+votes, the stage stops with every route's numbers; a declaration settles the
+gain and is recorded, `declaration={"gain": value, "reason": "..."}` or
 `declaration={"route": name, "reason": "..."}`. The measured route needs a
 gain to start from, the gain of another route that applies, that of the
 level of the sky or `gain_lower_bound={"value": g_min, "reason": "..."}`,

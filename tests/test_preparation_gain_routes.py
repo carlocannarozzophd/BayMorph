@@ -26,9 +26,10 @@ These tests check, on synthetic data only:
   combined sigma at its edges, with the veto rule of a route that falls
   outside it or whose witness has no scatter; the scatter of the witnesses
   from simulated skies against independent white and resampled skies; the
-  spread of the exposure time on the block median of the weights and the
-  structure of the raw weights; the source of the input scale; a route that
-  does not vote; and the refusals;
+  weight witness at several levels of the sky; the note on simulated skies
+  whose embedding is heavily clipped; the spread of the exposure time on the
+  block median of the weights and the structure of the raw weights; the
+  source of the input scale; a route that does not vote; and the refusals;
 - the reading of the drizzle keywords on its own;
 - the JWST and native-frame formulas against hand computations, and the
   refusals of every route.
@@ -57,6 +58,7 @@ from baymorph.preparation.gain_routes import (
     DRIZZLE_MINIMUM_REPLICAS,
     DRIZZLE_SYSTEMATIC,
     ELECTRONS_PER_COUNT_SPREAD_NOTE,
+    EMBEDDING_CLIPPING_NOTE,
     ERROR_WEIGHT_DEPTH,
     EXPOSURE_SPREAD_NOTE,
     JWST_RESAMPLE_SYSTEMATIC,
@@ -121,16 +123,23 @@ RESAMPLING = RESAMPLING / RESAMPLING.sum()
 """The 3 x 3 resampling of the tests of the measured gain, copied: its
 correlation sum is ``1 / sum(w**2)`` = 4.07."""
 
-RESAMPLED_KERNEL_SCATTER = 0.047
-"""Relative scatter of the sky witness on a square sky of 100 x 100 pixels
-inside an image of 300 x 300, of white noise convolved periodically with
-:data:`RESAMPLING`: 4.68 per cent over 60 such skies (computed with the
+RESAMPLED_KERNEL_SCATTER = 0.0509
+"""Scatter of the sky witness, the standard deviation of ``ln K_sky``, on a
+square sky of 100 x 100 pixels inside an image of 300 x 300, of white noise
+convolved periodically with :data:`RESAMPLING`: 5.09 per cent over 5 000 such
+skies, with a relative standard error of 1.0 per cent (computed with the
 statistics of the noise stage, independently of the route)."""
 
-RESAMPLED_SCATTER_TOLERANCE = 0.20
+RESAMPLED_SCATTER_TOLERANCE = 0.15
 """Largest relative difference between the scatter of the sky witness from its
-simulated skies and :data:`RESAMPLED_KERNEL_SCATTER`, whose own relative
-standard error from 60 skies is about 9 per cent: a choice."""
+simulated skies and :data:`RESAMPLED_KERNEL_SCATTER`: a choice. The scatter
+from :data:`VALIDATION_SKIES` simulated skies of one image reads low on this
+noise, from the noise of the correlation measured on that image: over 20
+pairs of seeds of the image and of the skies its ratio to the reference was
+0.96 on average, with a standard deviation of 0.035, about the relative
+standard error of a standard deviation from 400 draws, and ranged from 0.87
+to 1.01 (computed). The tolerance lies about three standard deviations below
+the mean ratio; 10 per cent would fail one pair in twenty."""
 
 EXPOSURE_TIME = 450.0
 """Exposure time of each synthetic exposure, in seconds."""
@@ -462,6 +471,11 @@ def test_the_veto_rule_of_a_route_is_recorded_and_checked() -> None:
 def test_resampling_factor_equals_the_analytic_gain_per_exposure_time(
     kernel: str, pixfrac: float
 ) -> None:
+    # A self-consistency check: the correlation sum of the separable model
+    # against the analytic gain per unit exposure time of the same model, on
+    # the same dither patterns. Its independent counterpart is
+    # test_resampling_factor_equals_the_correlation_of_drizzled_noise, which
+    # drizzles noise with weights built here from the definition of the kernels.
     factor = drizzle_resampling_factor(kernel, pixfrac, 0.6, 4)
 
     assert factor.value / factor.analytic_gain_per_time == pytest.approx(
@@ -759,7 +773,13 @@ def test_the_weight_scale_note_calls_only_a_local_scale_difference_expected(
     assert len(notes) == int(expected or check)
 
 
-def test_the_witnesses_bracket_the_gain_with_the_sigma_of_the_route() -> None:
+def test_the_witnesses_bracket_the_gain_with_the_combined_sigma() -> None:
+    # A self-consistency check of the record: the bracket against the
+    # witnesses, the sigma and the scatter that the route itself records. Its
+    # independent counterparts are
+    # test_the_bracket_refuses_beyond_three_combined_sigma_on_each_side, whose
+    # edges are computed by hand, and the two tests of the scatter of the
+    # witnesses against independent white and resampled skies.
     route = _route(weight=True, context=True)
     witnesses = route.witnesses
     bracket = witnesses["bracket"]
@@ -1000,6 +1020,34 @@ def test_the_scatter_of_the_weight_witness_matches_independent_white_skies() -> 
     )
 
 
+def test_the_weight_witness_does_not_depend_on_the_level_of_the_sky() -> None:
+    # One image of white noise whose variance follows weights varying by 20
+    # per cent, on a sky of 100 x 100 pixels, plus a level of 0, 5 and 20
+    # standard deviations of the noise at the mean weight. The tolerance is the
+    # scatter of ln F_w itself, 2 sqrt(1.3605 / N) = 0.023 on N = 10 000
+    # pixels, 1.3605 / N the variance of the scaled median absolute deviation
+    # of normal values: the bracket judges the witness with its scatter.
+    # Whitened without the subtraction of its level, this image would move
+    # ln F_w by -0.04 and -0.71.
+    rng = np.random.default_rng(3)
+    shape = (140, 140)
+    sky = np.zeros(shape, dtype=bool)
+    sky[20:120, 20:120] = True
+    yy, xx = np.indices(shape)
+    weight = 1000.0 * (1.0 + 0.2 * np.sin(xx / 7.0) * np.cos(yy / 11.0))
+    noise = rng.normal(0.0, 1.0, shape) / np.sqrt(weight)
+    scatter = 2.0 * math.sqrt(1.3605 / np.count_nonzero(sky))
+    factors = [
+        gain_routes._weight_witness(
+            noise + level / math.sqrt(1000.0), weight, sky, 1.0, []
+        )["weight_factor"]
+        for level in (0.0, 5.0, 20.0)
+    ]
+
+    for factor in factors[1:]:
+        assert abs(math.log(factor / factors[0])) <= scatter
+
+
 def test_the_scatter_of_the_sky_witness_matches_independent_resampled_skies() -> None:
     # White noise convolved with the 3 x 3 resampling, on a sky of 100 x 100
     # pixels inside an image of 300 x 300: the scatter of ln K_sky from the
@@ -1017,6 +1065,10 @@ def test_the_scatter_of_the_sky_witness_matches_independent_resampled_skies() ->
     )
 
     assert scatter["lower"] is None and scatter["upper"]["problem"] is None
+    # The reference is the scatter over 5 000 independent skies of this noise.
+    # The scatter from the simulated skies of one image reads 2 to 4 per cent
+    # low, from the noise of the correlation measured on that image, and
+    # spreads by 3.5 per cent from seed to seed: hence 15 per cent, not 20.
     assert scatter["upper"]["witness_sigma"] == pytest.approx(
         RESAMPLED_KERNEL_SCATTER, rel=RESAMPLED_SCATTER_TOLERANCE
     )
@@ -1092,6 +1144,33 @@ def test_the_scatter_of_the_witnesses_records_its_method_and_its_seed() -> None:
         default.witnesses["bracket"]["lower_sigmas"]["witness_sigma"]
     )
     _assert_json(route)
+
+
+def test_a_heavily_clipped_embedding_of_the_simulated_skies_gets_a_note() -> None:
+    # A frame of sky 2 pixels wide about the tile, away from the galaxies, has
+    # as few as 4 pixel pairs at some lag up to 8: its measured correlation is
+    # mostly noise, and the embedding sets about 43 per cent of the eigenvalues
+    # to zero, which triples the variance of the simulated skies. On the sky
+    # region of the tile nothing is set to zero. The note changes no vote.
+    frame = np.zeros((SIZE, SIZE), dtype=bool)
+    frame[20:220, 20:220] = True
+    frame[22:218, 22:218] = False
+    frame &= _sky(FULL)
+    clipped = _route(weight=True, context=True, sky_region=frame)
+    embedding = clipped.witnesses["bracket"]["witness_scatter"]["embedding"]
+    notes = [note for note in clipped.notes if "circulant embedding" in note]
+
+    assert embedding["variance_after_clipping"] > 1.0 + EMBEDDING_CLIPPING_NOTE
+    assert len(notes) == 1
+    assert f"set {embedding['negative_share']:.0%} of its eigenvalues" in notes[0]
+    assert clipped.voting and clipped.veto == "two_sided"
+
+    tile = _route(weight=True, context=True)
+    embedding = tile.witnesses["bracket"]["witness_scatter"]["embedding"]
+
+    assert embedding["negative_share"] == 0.0
+    assert embedding["variance_after_clipping"] == pytest.approx(1.0, abs=1e-12)
+    assert not any("circulant embedding" in note for note in tile.notes)
 
 
 def test_the_context_map_counts_the_exposures_at_the_target() -> None:
