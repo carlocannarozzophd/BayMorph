@@ -20,6 +20,16 @@ These tests check:
   structure against its bootstrap identity; the veto rule of a route whose
   own checks find it suspect; the weight map read through its median filter;
   the bootstrap on the grid of the kernel, the same for the same seed;
+- the exclusion of compact structure from the measured route: the noise
+  factor of its detector against the variance of its filter on simulated
+  noise, resampled and white; an independent noise-free emulation of the
+  estimator, with the windows that the detector of the code leaves out and
+  without them, on bodies with knots, on native pixels and on a dust lane;
+  where the detector fires on smooth bodies, on a flat source under noise,
+  on a dark spot and about a masked hole; that it runs once and that every
+  replicate of the bootstrap takes the exclusion of the data; how little the
+  exclusion moves with the hint; the applicability counted after it; and
+  its record and rule;
 - every state of the comparison of the routes on constructed routes, at
   boundaries computed by hand, with each veto rule, and the declarations;
 - the source variance absent, present and without a bound, by hand;
@@ -43,7 +53,7 @@ from types import MappingProxyType, SimpleNamespace
 import numpy as np
 import pytest
 from astropy.io import fits
-from scipy.ndimage import convolve, gaussian_filter
+from scipy.ndimage import convolve, convolve1d, gaussian_filter
 from scipy.signal import convolve2d
 from scipy.special import gammaincinv
 
@@ -54,13 +64,22 @@ from baymorph.core.correlated_noise import calibrate_correlated_gaussian_noise
 from baymorph.preparation.cutout import resolve_cutout
 from baymorph.preparation.gain import (
     BIN_FLOOR,
+    BINS,
     CLIP_KEPT_VARIANCE,
     CLIP_SIGMA,
+    COMPACT_FLOOR,
+    COMPACT_INNER_SIGMA,
+    COMPACT_OUTER_SIGMA,
+    COMPACT_SIGMAS,
     FOURTH_DIFFERENCE,
     GAIN_STAGE,
+    GRADIENT_SHARE,
+    ISOLATION_FWHM,
+    MINIMUM_BIN_WINDOWS,
     MINIMUM_BOOTSTRAP,
     MINIMUM_SOURCE_PIXELS,
     SIXTH_DIFFERENCE,
+    SMOOTHING_SIGMA,
     clipped_variance,
     decide_gain,
     difference_factor,
@@ -133,18 +152,24 @@ WHITE[8, 8] = 1.0
 """The noise kernel of white noise."""
 
 
-def _body() -> np.ndarray:
-    """Return the n = 4 Sérsic body of R_e = 15 pixels, smoothed by a Gaussian
-    of FWHM 3 pixels and normalized to 1 at 6 pixels from its centre."""
+def _sersic_body(n: float, re: float, sigma: float) -> np.ndarray:
+    """Return a Sérsic body of index ``n`` and R_e = ``re`` pixels at the
+    centre of the scene, smoothed by a Gaussian of ``sigma`` pixels and
+    normalized to 1 at 6 pixels from its centre."""
     centre = SIDE // 2
     rows, columns = np.mgrid[:SIDE, :SIDE] - centre
     radius = np.hypot(columns, rows)
-    n = 4.0
     b = 2.0 * n - 1.0 / 3.0 + 4.0 / (405.0 * n)
-    body = np.exp(-b * ((np.maximum(radius, 0.3) / 15.0) ** (1.0 / n) - 1.0))
-    body = gaussian_filter(body, 3.0 / 2.355, mode="constant")
+    body = np.exp(-b * ((np.maximum(radius, 0.3) / re) ** (1.0 / n) - 1.0))
+    body = gaussian_filter(body, sigma, mode="constant")
 
     return body / body[centre, centre + 6]
+
+
+def _body() -> np.ndarray:
+    """Return the n = 4 Sérsic body of R_e = 15 pixels, smoothed by a Gaussian
+    of FWHM 3 pixels and normalized to 1 at 6 pixels from its centre."""
+    return _sersic_body(4.0, 15.0, 3.0 / 2.355)
 
 
 BODY = _body()
@@ -154,10 +179,9 @@ RADIUS = np.hypot(*(np.mgrid[:SIDE, :SIDE] - SIDE // 2))
 """The distance of each pixel from the centre of the body."""
 
 
-def _resampled_scene(level: float, rng: np.random.Generator):
-    """Return the resampled body of ``level`` times the sky at 6 pixels, sky
-    subtracted, and a separate resampled sky of the same side."""
-    model = level * SKY_COUNTS * BODY
+def _resampled_model(model: np.ndarray, rng: np.random.Generator):
+    """Return ``model`` counts on the sky, their Poisson counts resampled and
+    the sky subtracted, and a separate resampled sky of the same shape."""
     image = convolve(
         rng.poisson(model + SKY_COUNTS).astype(float), RESAMPLING, mode="reflect"
     )
@@ -168,6 +192,12 @@ def _resampled_scene(level: float, rng: np.random.Generator):
     )
 
     return image - SKY_COUNTS, sky - SKY_COUNTS
+
+
+def _resampled_scene(level: float, rng: np.random.Generator):
+    """Return the resampled body of ``level`` times the sky at 6 pixels, sky
+    subtracted, and a separate resampled sky of the same side."""
+    return _resampled_model(level * SKY_COUNTS * BODY, rng)
 
 
 def _reference_estimate(image, sky, coefficients):
@@ -506,16 +536,23 @@ GAP = 8
 """Columns without data between the body and the separate sky."""
 
 
-def _split_scene(level: float, rng: np.random.Generator):
-    """Return the body and the separate sky side by side, a gap without data
-    between them, and the map of the segment of the body."""
-    image, sky = _resampled_scene(level, rng)
+def _split_model(model: np.ndarray, rng: np.random.Generator):
+    """Return ``model``, resampled with its noise, and the separate sky side by
+    side, a gap without data between them, and the map of the segment of the
+    model."""
+    image, sky = _resampled_model(model, rng)
     gap = np.full((SIDE, GAP), np.nan)
     scene = np.hstack([image, gap, sky])
     sources = np.zeros(scene.shape, dtype=np.int32)
     sources[:, :SIDE] = 1
 
     return scene, sources
+
+
+def _split_scene(level: float, rng: np.random.Generator):
+    """Return the body and the separate sky side by side, a gap without data
+    between them, and the map of the segment of the body."""
+    return _split_model(level * SKY_COUNTS * BODY, rng)
 
 
 def _measure_split(level: float, seed: int):
@@ -676,7 +713,7 @@ def test_the_sixth_differences_are_taken_on_the_windows_of_the_second_pass() -> 
     centres = gain_module._isolated_pixels(labels, 6.0) & usable
     sky_pixels = usable & ~grown(labels > 0, 6.0)
     domain = gain_module._domain(
-        KERNEL, usable, centres, sky_pixels, variance=SKY_SCALE**2
+        KERNEL, usable, centres, sky_pixels, variance=SKY_SCALE**2, radius=6.0
     )
     observed = np.where(usable, scene, np.nan)
     estimate = gain_module._estimate(observed, domain, G_TRUE, gate=True)
@@ -853,6 +890,577 @@ def test_a_weight_map_is_read_through_its_median_filter() -> None:
 
     assert selection["weight_median"] == 1.0
     assert selection["weight_pixels"] == usable - 529
+
+
+# --- The exclusion of compact structure -------------------------------------------
+
+NATIVE = np.ones((1, 1))
+"""No resampling: the native pixels, whose noise is white."""
+
+
+def _knotty_model(
+    seed: int,
+    contrast: float,
+    *,
+    level: float = 300.0,
+    count: int = 20,
+    radii: tuple[float, float] = (5.0, 60.0),
+) -> np.ndarray:
+    """Return the n = 4 body of ``level`` times the sky at 6 pixels, in counts,
+    with ``count`` Gaussian knots of sigma 1.5 pixels at radii and angles drawn
+    uniformly, the radii first, each knot ``contrast`` times the body at its
+    centre."""
+    rng = np.random.default_rng(seed)
+    centre = SIDE // 2
+    model = level * SKY_COUNTS * BODY
+    rows, columns = np.mgrid[:SIDE, :SIDE].astype(float)
+    knots = np.zeros(model.shape)
+
+    for radius, angle in zip(
+        rng.uniform(radii[0], radii[1], count), rng.uniform(0.0, 2.0 * math.pi, count)
+    ):
+        x = centre + radius * math.cos(angle)
+        y = centre + radius * math.sin(angle)
+        local = level * SKY_COUNTS * BODY[int(round(y)), int(round(x))]
+        knots += contrast * local * np.exp(
+            -0.5 * ((columns - x) ** 2 + (rows - y) ** 2) / 1.5**2
+        )
+
+    return model + knots
+
+
+def _expected_image(model: np.ndarray, resampling: np.ndarray) -> np.ndarray:
+    """Return the expectation of the image of ``model`` counts on the sky,
+    resampled by ``resampling``, the sky subtracted."""
+    return convolve(model + SKY_COUNTS, resampling, mode="reflect") - SKY_COUNTS
+
+
+def _detected(image, resampling, kernel, radius, usable=None):
+    """Return the compact structure that the detector of the code finds on
+    ``image``, at the gain of the resampling, g = 1 / sum(w**2), with s**2 =
+    SKY_COUNTS / g: every pixel usable unless ``usable`` is given."""
+    gain = 1.0 / float(np.sum(resampling**2))
+    usable = np.ones(image.shape, dtype=bool) if usable is None else usable
+
+    return gain_module._compact_structure(
+        image,
+        gain_module._smoothed(image, usable),
+        usable,
+        variance=SKY_COUNTS / gain,
+        gain=gain,
+        factor=gain_module._compact_factor(kernel),
+        radius=radius,
+    )
+
+
+def _emulated_bias(model: np.ndarray, resampling: np.ndarray, keep) -> float:
+    """Return the corrected ln(g4 / g) that the measured route gives in
+    expectation, from an independent noise-free emulation of its estimator.
+
+    The scene is ``model`` counts on a sky of B = SKY_COUNTS, whose Poisson
+    counts are resampled by ``resampling``: the gain is g = 1 / sum(w**2).
+    Instead of drawing noise, every window of the fourth differences gets
+    its exact expected variance, sum_p ((h (x) w)_p)**2 (model_p + B), and
+    its expected structure; the selection of the route (the floor
+    BIN_FLOOR s**2 g, the gradient test on the image smoothed by
+    SMOOTHING_SIGMA pixels), its geometric bins and its line through the
+    anchor s**2 run on them, at the true gain. The bias that the bootstrap
+    expects, whose source is the smoothed image clipped at zero, is found the
+    same way and subtracted. Only the windows centred where ``keep`` holds
+    enter, in both fits.
+    """
+    gain = 1.0 / float(np.sum(resampling**2))
+    variance = SKY_COUNTS / gain
+    h = np.asarray(FOURTH_DIFFERENCE)
+    flat = np.full(h.size, 1.0 / h.size)
+    reach = resampling.shape[0] - 1
+    correlation = convolve2d(resampling, resampling[::-1, ::-1])
+    correlation = correlation / correlation[reach, reach]
+    ones = np.ones(model.shape)
+
+    def along(image, coefficients, axis):
+        return convolve1d(
+            image, coefficients[::-1], axis=axis, mode="constant", cval=np.nan
+        )
+
+    def rho(axis, lag):
+        if abs(lag) > reach:
+            return 0.0
+
+        index = (reach, reach + lag) if axis == 1 else (reach + lag, reach)
+
+        return float(correlation[index])
+
+    def smooth(image):
+        return gaussian_filter(image, SMOOTHING_SIGMA, mode="constant") / (
+            gaussian_filter(ones, SMOOTHING_SIGMA, mode="constant")
+        )
+
+    def fit(expected, variance_of, smoothed):
+        columns = {"variance": [], "structure": [], "signal": [], "binning": []}
+
+        for axis in (1, 0):
+            factor = sum(
+                h[k] * h[j] * rho(axis, k - j)
+                for k in range(h.size)
+                for j in range(h.size)
+            )
+            structure = along(expected, h, axis)
+            binning = along(smoothed, flat, axis)
+
+            with np.errstate(invalid="ignore"):
+                chosen = keep & np.isfinite(structure) & (
+                    binning >= BIN_FLOOR * variance * gain
+                )
+                chosen &= along(smoothed, h, axis) ** 2 <= GRADIENT_SHARE * factor * (
+                    variance + np.maximum(binning, 0.0) / gain
+                )
+
+            columns["variance"].append(variance_of(axis)[chosen] / factor)
+            columns["structure"].append(structure[chosen] / math.sqrt(factor))
+            columns["signal"].append(along(expected, flat, axis)[chosen])
+            columns["binning"].append(binning[chosen])
+
+        values, structure, signal, binning = (
+            np.concatenate(columns[name])
+            for name in ("variance", "structure", "signal", "binning")
+        )
+        edges = np.geomspace(binning.min(), binning.max() * (1.0 + 1.0e-6), BINS + 1)
+        index = np.digitize(binning, edges) - 1
+        rows = []
+
+        for number in range(BINS):
+            members = index == number
+
+            if np.count_nonzero(members) >= MINIMUM_BIN_WINDOWS:
+                rows.append(
+                    (
+                        signal[members].mean(),
+                        values[members].mean() + structure[members].var() - variance,
+                        np.count_nonzero(members),
+                    )
+                )
+
+        m, y, n = (np.array(column, dtype=float) for column in zip(*rows))
+        slope = float(np.sum(m * y) / np.sum(m * m))
+
+        for _ in range(200):
+            weights = n / (2.0 * (variance + slope * m) ** 2)
+            updated = float(np.sum(weights * y * m) / np.sum(weights * m * m))
+            settled = abs(updated / slope - 1.0) < 1.0e-13
+            slope = updated
+
+            if settled:
+                break
+
+        return math.log(1.0 / (slope * gain))
+
+    def data_variance(axis):
+        line = h[None, :] if axis == 1 else h[:, None]
+        footprint = convolve2d(line, resampling) ** 2
+
+        return convolve2d(
+            model + SKY_COUNTS, footprint[::-1, ::-1], mode="same", boundary="symm"
+        )
+
+    expected = _expected_image(model, resampling)
+    smoothed = smooth(expected)
+    source = np.maximum(smoothed, 0.0)
+    deviation = np.sqrt(variance + source / gain)
+
+    def bootstrap_variance(axis):
+        middle = h.size // 2
+        total = np.zeros(model.shape)
+
+        for k in range(h.size):
+            for j in range(h.size):
+                if rho(axis, k - j) != 0.0:
+                    total += (
+                        h[k]
+                        * h[j]
+                        * rho(axis, k - j)
+                        * np.roll(deviation, middle - k, axis=axis)
+                        * np.roll(deviation, middle - j, axis=axis)
+                    )
+
+        return total
+
+    return fit(expected, data_variance, smoothed) - fit(
+        source, bootstrap_variance, smooth(source)
+    )
+
+
+def test_the_noise_factor_of_the_detector_is_the_variance_of_its_filter() -> None:
+    # The detector of compact structure, applied here with scipy to 10**6
+    # pixels of simulated stationary noise of unit variance away from the
+    # edges: the residual of the smoothing of SMOOTHING_SIGMA pixels filtered
+    # by the difference of the Gaussians of COMPACT_INNER_SIGMA and
+    # COMPACT_OUTER_SIGMA pixels. Its variance equals the factor F_e that the
+    # code takes from the kernel within 2 per cent, for the noise of the 3 x
+    # 3 resampling and for white noise. On 10**6 pixels this variance
+    # scatters by 0.25 per cent between seeds (computed on eight seeds), so
+    # 2 per cent is about eight of its standard deviations.
+    rng = np.random.default_rng(6100)
+    margin = 40
+    side = 1_000 + 2 * margin
+
+    for weights, kernel in ((RESAMPLING, KERNEL), (NATIVE, WHITE)):
+        unit = weights / math.sqrt(float(np.sum(weights**2)))
+        noise = convolve(rng.standard_normal((side, side)), unit, mode="reflect")
+        residual = noise - gaussian_filter(noise, SMOOTHING_SIGMA)
+        detector = gaussian_filter(residual, COMPACT_INNER_SIGMA) - gaussian_filter(
+            residual, COMPACT_OUTER_SIGMA
+        )
+        simulated = float(np.var(detector[margin:-margin, margin:-margin]))
+
+        assert gain_module._compact_factor(kernel) == pytest.approx(
+            simulated, rel=0.02
+        )
+
+
+@pytest.mark.parametrize(
+    "contrast, without",
+    [(0.4, -0.0097), (0.8, -0.0227), (1.6, -0.0359)],
+    ids=["contrast_0.4", "contrast_0.8", "contrast_1.6"],
+)
+def test_leaving_compact_structure_out_removes_the_bias_of_knots(
+    contrast, without
+) -> None:
+    # The n = 4 body at 300 times the sky, resampled, with 20 knots of sigma
+    # 1.5 pixels, noise-free, seeds 0, 1 and 2: the mean of the corrected
+    # ln(g4 / g) of an independent noise-free emulation of the estimator.
+    # With the windows whose centre the detector of the code leaves out, it
+    # lies within 0.005 of zero (the same emulation with its own detector
+    # gave +0.0003 at each contrast). Without them it is the bias that the
+    # exclusion removes, -0.0097, -0.0227 and -0.0359 at the contrasts 0.4,
+    # 0.8 and 1.6 in that emulation, reproduced within 0.001: the power of
+    # the test.
+    everywhere = np.ones((SIDE, SIDE), dtype=bool)
+    kept, all_windows = [], []
+
+    for seed in (0, 1, 2):
+        model = _knotty_model(seed, contrast)
+        compact = _detected(
+            _expected_image(model, RESAMPLING), RESAMPLING, KERNEL, ISOLATION_FWHM * 3.0
+        )
+        kept.append(_emulated_bias(model, RESAMPLING, ~compact.excluded))
+        all_windows.append(_emulated_bias(model, RESAMPLING, everywhere))
+
+    assert abs(float(np.mean(kept))) <= 0.005
+    assert float(np.mean(all_windows)) == pytest.approx(without, abs=0.001)
+
+
+def test_on_a_smooth_body_the_detector_fires_only_at_its_core() -> None:
+    # Noise-free smooth bodies at 300 times the sky, resampled. The cusp of
+    # the n = 4 body is structure on the scale of the PSF: it is detected,
+    # within 16 pixels of the centre (an independent noise-free emulation of
+    # the detector: 15.0 pixels); the n = 1 body, of the same R_e, within 4
+    # pixels (3.6). Nowhere else.
+    exponential = _sersic_body(1.0, 15.0, 3.0 / 2.355)
+
+    for body, reach in ((BODY, 16.0), (exponential, 4.0)):
+        image = _expected_image(300.0 * SKY_COUNTS * body, RESAMPLING)
+        compact = _detected(image, RESAMPLING, KERNEL, ISOLATION_FWHM * 3.0)
+        radii = RADIUS[compact.detected]
+
+        assert radii.size > 0
+        assert radii.max() <= reach
+
+
+def test_on_native_pixels_leaving_the_cusp_out_removes_its_bias() -> None:
+    # Native pixels, white noise of gain 1: the n = 4 body at 300 times the
+    # sky under a PSF of FWHM 2.5 pixels integrated over the pixels, a
+    # Gaussian of FWHM 2.3548 sqrt((2.5 / 2.3548)**2 + 1 / 12) = 2.59 pixels,
+    # without knots. Its undersampled cusp biases the fourth differences: an
+    # independent noise-free emulation of the estimator gives -3.38 per cent
+    # without the exclusion and -0.004 per cent with it. The detections grow
+    # by ISOLATION_FWHM times the nominal FWHM, 5 pixels, as in that
+    # emulation.
+    sigma = math.sqrt((2.5 / 2.3548) ** 2 + 1.0 / 12.0)
+    model = 300.0 * SKY_COUNTS * _sersic_body(4.0, 15.0, sigma)
+    compact = _detected(
+        _expected_image(model, NATIVE), NATIVE, WHITE, ISOLATION_FWHM * 2.5
+    )
+
+    assert abs(_emulated_bias(model, NATIVE, ~compact.excluded)) <= 0.005
+    assert _emulated_bias(model, NATIVE, np.ones(model.shape, dtype=bool)) < -0.02
+
+
+@pytest.mark.parametrize("level", [100.0, 10.0], ids=["100x", "10x"])
+def test_the_detector_rarely_fires_on_a_flat_source_under_noise(level) -> None:
+    # A flat source of level s**2 g under resampled Poisson noise, 640 x 640
+    # usable pixels, at the true gain: at most 3 detections. At 100 s**2 g
+    # the floor, COMPACT_FLOOR M = 100, lies above 5 sd = 57.0, at 8.8 sd,
+    # where Gaussian noise gives none. At 10 s**2 g, 5 sd = 18.8 lies above
+    # the floor of 10: Gaussian noise exceeds it 0.23 times on 4e5 pixels in
+    # expectation, and about 0.4 times with the edges of the image, where
+    # the variance of the detector on the outermost row is about 1.5 times
+    # F_e (computed on simulated noise).
+    rng = np.random.default_rng(6200)
+    model = np.full((640, 640), level * SKY_COUNTS)
+    image, _ = _resampled_model(model, rng)
+    compact = _detected(image, RESAMPLING, KERNEL, ISOLATION_FWHM * 3.0)
+
+    assert np.count_nonzero(compact.detected) <= 3
+
+
+def test_a_dark_compact_spot_is_detected() -> None:
+    # A dark spot, a Gaussian of sigma 1.5 pixels at -0.5 times the body, 30
+    # pixels from the centre of the n = 4 body at 300 times the sky, beyond
+    # the 16 pixels where the smooth body itself fires: detected there,
+    # noise-free, and nothing is detected there without it.
+    centre = SIDE // 2
+    body = 300.0 * SKY_COUNTS * BODY
+    rows, columns = np.mgrid[:SIDE, :SIDE].astype(float)
+    x, y = centre + 30.0, float(centre)
+    distance = np.hypot(columns - x, rows - y)
+    spot = -0.5 * body[centre, centre + 30] * np.exp(-0.5 * distance**2 / 1.5**2)
+    radius = ISOLATION_FWHM * 3.0
+    spotted = _expected_image(body + spot, RESAMPLING)
+
+    found = _detected(spotted, RESAMPLING, KERNEL, radius)
+    smooth = _detected(_expected_image(body, RESAMPLING), RESAMPLING, KERNEL, radius)
+
+    assert np.any(found.detected & (distance <= 3.0))
+    assert not np.any(smooth.detected & (distance <= 3.0))
+
+
+def test_a_dust_lane_is_left_out_where_it_biases_the_gain() -> None:
+    # A straight dust lane along y, 10 pixels from the centre of the n = 4
+    # body at 300 times the sky: the body times 1 - 0.3 exp(-d**2 / (2 x
+    # 1.5**2)), d the distance to the lane, resampled and noise-free. Its
+    # column lies above the floor of the bins over the rows -114 to 114, but
+    # the lane exceeds five standard deviations of the noise of the detector
+    # only out to about 50 rows from the centre: on its column, the rows left
+    # out form one run that holds every row within 50 of the centre. There
+    # the lane lowers the gain: an independent noise-free emulation of the
+    # estimator gives -0.783 per cent without the exclusion and +0.011 per
+    # cent with it.
+    centre = SIDE // 2
+    columns = np.mgrid[:SIDE, :SIDE][1].astype(float)
+    distance = columns - centre - 10.0
+    model = 300.0 * SKY_COUNTS * BODY * (
+        1.0 - 0.3 * np.exp(-(distance**2) / (2.0 * 1.5**2))
+    )
+    compact = _detected(
+        _expected_image(model, RESAMPLING), RESAMPLING, KERNEL, ISOLATION_FWHM * 3.0
+    )
+    rows = np.flatnonzero(compact.excluded[:, centre + 10]) - centre
+
+    assert np.array_equal(rows, np.arange(rows[0], rows[-1] + 1))
+    assert rows[0] <= -50 and rows[-1] >= 50
+    assert abs(_emulated_bias(model, RESAMPLING, ~compact.excluded)) <= 0.005
+    assert _emulated_bias(model, RESAMPLING, np.ones(model.shape, dtype=bool)) < -0.005
+
+
+def test_the_exclusion_is_found_once_and_every_replicate_takes_it(
+    monkeypatch,
+) -> None:
+    # The detector runs once, on the data; the second pass of the data, the
+    # count of the applicability after the exclusion and the second pass of
+    # each replicate all take the exclusion of the data, the same array.
+    detections, exclusions = [], []
+    detect, select = gain_module._compact_structure, gain_module._select
+
+    def detect_once(*arguments, **settings):
+        detections.append(detect(*arguments, **settings))
+
+        return detections[-1]
+
+    def selected(*arguments, exclude=None, **settings):
+        if exclude is not None:
+            exclusions.append(exclude)
+
+        return select(*arguments, exclude=exclude, **settings)
+
+    monkeypatch.setattr(gain_module, "_compact_structure", detect_once)
+    monkeypatch.setattr(gain_module, "_select", selected)
+    route = _measure_split(300.0, 5300)
+
+    assert route.applicable, route.reason
+    assert len(detections) == 1
+    assert len(exclusions) == MINIMUM_BOOTSTRAP + 2
+    assert all(excluded is detections[0].excluded for excluded in exclusions)
+
+
+def _split_domain(scene, sources):
+    """Return the observed image and the domain of the measured route on a
+    split scene, as the route builds them with a FWHM of 3 pixels."""
+    usable = np.isfinite(scene)
+    labels = sources.astype(np.int64)
+    radius = ISOLATION_FWHM * 3.0
+    centres = gain_module._isolated_pixels(labels, radius) & usable
+    sky_pixels = usable & ~grown(labels > 0, radius)
+    domain = gain_module._domain(
+        KERNEL, usable, centres, sky_pixels, variance=SKY_SCALE**2, radius=radius
+    )
+
+    return np.where(usable, scene, np.nan), domain
+
+
+def test_the_exclusion_hardly_moves_with_the_hint() -> None:
+    # The hint enters the detector only through the raw gain of the first
+    # pass, the gain of its threshold. On one noisy scene with knots, the
+    # maps left out with the hint at the gain and at a tenth of it, A and B,
+    # overlap: |A and B| / |A or B| >= 0.95.
+    scene, sources = _split_model(_knotty_model(1, 0.8), np.random.default_rng(6300))
+    observed, domain = _split_domain(scene, sources)
+    maps = []
+
+    for hint in (G_TRUE, G_TRUE / 10.0):
+        estimate = gain_module._estimate(observed, domain, hint, gate=True)
+
+        assert estimate.compact is not None, estimate.reason
+        maps.append(estimate.compact.excluded)
+
+    shared = np.count_nonzero(maps[0] & maps[1])
+    either = np.count_nonzero(maps[0] | maps[1])
+
+    assert shared / either >= 0.95
+
+
+def test_compact_structure_that_leaves_too_few_pixels_makes_the_route_not_apply():
+    # A body riddled with knots: its first pass counts at least
+    # MINIMUM_SOURCE_PIXELS pixels, but without the windows that the exclusion
+    # of compact structure leaves out it counts fewer, so the route does not
+    # apply, says why, and records both counts and the exclusion, its
+    # information at the raw gain of the first pass.
+    model = _knotty_model(2, 0.5, count=200, radii=(5.0, 85.0))
+    scene, sources = _split_model(model, np.random.default_rng(6400))
+
+    route = measured_gain(
+        scene,
+        sky_scale=SKY_SCALE,
+        noise_kernel=KERNEL,
+        sources=sources,
+        excluded=np.zeros(scene.shape, dtype=bool),
+        fwhm=3.0,
+        g_hint=G_TRUE,
+        bootstrap=MINIMUM_BOOTSTRAP,
+    )
+    applicability = route.witnesses["applicability"]
+
+    assert not route.applicable
+    assert route.reason.startswith("Compact structure on the scale of the PSF")
+    assert f"fewer than the {MINIMUM_SOURCE_PIXELS}" in route.reason
+    assert applicability["pixels"] >= MINIMUM_SOURCE_PIXELS
+    assert applicability["pixels_after_compact"] < MINIMUM_SOURCE_PIXELS
+    assert route.witnesses["compact"]["fisher_gain"] == "g1"
+    assert "bootstrap" not in route.witnesses
+
+
+def test_the_record_holds_the_exclusion_and_the_rule_its_constants(
+    bright_route,
+) -> None:
+    witnesses = bright_route.witnesses
+    compact = witnesses["compact"]
+    second = witnesses["passes"]["second"]
+    applicability = witnesses["applicability"]
+    left_out = compact["left_out_windows"]
+
+    assert set(compact) == {
+        "detected_pixels",
+        "near_unusable",
+        "excluded_pixels",
+        "excluded_centres",
+        "left_out_windows",
+        "share",
+        "gain",
+        "factor",
+        "fwhm",
+        "radius",
+        "compact_inner_sigma",
+        "compact_outer_sigma",
+        "compact_sigmas",
+        "compact_floor",
+        "smoothing_sigma",
+        "fisher",
+        "fisher_gain",
+        "rule",
+    }
+    assert json.loads(json.dumps(compact, allow_nan=False)) == compact
+    # The windows left out are those of the second pass, at the raw gain of
+    # the first, which sets the threshold; the information of the second pass
+    # with the exclusion is that of the route, at its value.
+    assert left_out == second["compact_left_out"] > 0
+    assert compact["share"] == pytest.approx(left_out / (left_out + second["windows"]))
+    assert compact["gain"] == witnesses["passes"]["first"]["gain"]
+    assert (compact["fwhm"], compact["radius"]) == (3.0, ISOLATION_FWHM * 3.0)
+    assert compact["factor"] == gain_module._compact_factor(KERNEL)
+    assert compact["fisher_gain"] == "value"
+    assert compact["fisher"]["with"] == witnesses["fisher"]["sum_f2"]
+    assert compact["fisher"]["without"] > compact["fisher"]["with"]
+    assert 0 < compact["detected_pixels"] <= compact["excluded_pixels"]
+    assert applicability["pixels_after_compact"] <= applicability["pixels"]
+    assert "compact_left_out" not in witnesses["passes"]["first"]
+    measured = gain_module.rule()["measured"]
+
+    for name, value in (
+        ("COMPACT_INNER_SIGMA", COMPACT_INNER_SIGMA),
+        ("COMPACT_OUTER_SIGMA", COMPACT_OUTER_SIGMA),
+        ("COMPACT_SIGMAS", COMPACT_SIGMAS),
+        ("COMPACT_FLOOR", COMPACT_FLOOR),
+    ):
+        assert name in gain_module.__all__
+        assert measured[name.lower()] == compact[name.lower()] == value
+
+    assert compact["smoothing_sigma"] == measured["smoothing_sigma"]
+    assert "compact structure" in gain_module.rule()["words"]["measured"]
+
+    # A route that stops before the detector runs has no block of the
+    # exclusion and no count after it.
+    faint = _measure_split(10.0, 5010)
+
+    assert not faint.applicable and "compact" not in faint.witnesses
+    assert faint.witnesses["applicability"]["pixels_after_compact"] is None
+
+
+def test_a_masked_hole_in_a_bright_body_counts_its_detections_near_unusable_pixels():
+    # A hole of 3 x 3 masked pixels 10 pixels from the centre of the n = 4
+    # body at 300 times the sky, noise-free: the smoothing over the usable
+    # pixels is biased beside it on the steep profile, and the detector fires
+    # there (an independent noise-free emulation of the detector: 25
+    # detections more near the hole). The detections where the weight of the
+    # usable pixels under the smoothing is below 0.99 are counted, and the
+    # body without the hole has none.
+    centre = SIDE // 2
+    image = _expected_image(300.0 * SKY_COUNTS * BODY, RESAMPLING)
+    usable = np.ones(image.shape, dtype=bool)
+    holed = usable.copy()
+    holed[centre - 1 : centre + 2, centre + 9 : centre + 12] = False
+    radius = ISOLATION_FWHM * 3.0
+    rows, columns = np.mgrid[:SIDE, :SIDE]
+    near = np.hypot(columns - centre - 10, rows - centre) <= 12.0
+
+    full = _detected(image, RESAMPLING, KERNEL, radius)
+    hole = _detected(np.where(holed, image, np.nan), RESAMPLING, KERNEL, radius, holed)
+    weight = gaussian_filter(holed.astype(float), SMOOTHING_SIGMA, mode="constant")
+
+    assert full.near_unusable == 0
+    assert np.count_nonzero(hole.detected & near & ~full.detected) > 0
+    assert hole.near_unusable == np.count_nonzero(hole.detected & (weight < 0.99))
+    assert hole.near_unusable > 0
+    assert not np.any(hole.detected & ~holed)
+
+    # The same hole excluded from the noisy body: the route runs to its end
+    # and records the detections beside the hole.
+    scene, sources = _split_scene(300.0, np.random.default_rng(5300))
+    excluded = np.zeros(scene.shape, dtype=bool)
+    excluded[centre - 1 : centre + 2, centre + 9 : centre + 12] = True
+
+    route = measured_gain(
+        scene,
+        sky_scale=SKY_SCALE,
+        noise_kernel=KERNEL,
+        sources=sources,
+        excluded=excluded,
+        fwhm=3.0,
+        g_hint=G_TRUE,
+        bootstrap=MINIMUM_BOOTSTRAP,
+    )
+
+    assert route.applicable, route.reason
+    assert route.witnesses["compact"]["near_unusable"] > 0
 
 
 # --- The comparison of the routes -------------------------------------------------

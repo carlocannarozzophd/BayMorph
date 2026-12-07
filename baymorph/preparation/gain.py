@@ -125,13 +125,45 @@ by then makes the fit fail, never the stage."""
 
 SMOOTHING_SIGMA = 2.0
 """Width, in pixels, of the Gaussian that smooths the image whose window means
-select and bin the windows of the measured gain."""
+select and bin the windows of the measured gain. The detector of compact
+structure takes its residual from the same smoothing: what the smoothing
+removes is what the gradient test, which reads the smoothed image, cannot
+see."""
 
 ISOLATION_FWHM = 2.0
 """Distance, in FWHM of the PSF, within which another source leaves out a
 window of the measured gain, by which the target is grown when its pixels are
-not used, and by which the sources are grown to find the windows of the
-sky."""
+not used, by which the sources are grown to find the windows of the sky, and
+by which the compact structure that the measured gain detects is grown to
+leave out the windows of its second pass."""
+
+COMPACT_INNER_SIGMA = 1.0
+"""Width, in pixels, of the inner Gaussian of the band-pass with which the
+measured gain detects compact structure on the scale of the PSF, such as
+knots, star clusters or a nucleus. Fixed in pixels, as the fourth difference
+is."""
+
+COMPACT_OUTER_SIGMA = 4.0
+"""Width, in pixels, of the outer Gaussian of the band-pass of the detector of
+compact structure, fixed in pixels as the fourth difference is. The detector
+is the difference of the inner and outer Gaussians, each normalized over the
+usable pixels, applied to the residual of the smoothing of
+:data:`SMOOTHING_SIGMA`, so that it answers smooth curvature only at fourth
+order."""
+
+COMPACT_SIGMAS = 5.0
+"""The threshold of the detector of compact structure, in standard deviations
+of its noise, on either side: brighter or darker than its surroundings. A
+Gaussian noise exceeds it in about 5.7e-7 of the pixels."""
+
+COMPACT_FLOOR = 0.02
+"""Smallest share of the local smooth light, ``max(M, 0)`` with ``M`` the
+smoothed image, that compact structure must reach for the detector to fire,
+so that the exclusion on a smooth body converges as the signal to noise
+grows. A choice: with 0.05, structure of a contrast of 0.1 to 0.2 still
+lowers the gain by 0.2 to 0.7 per cent at 3000 to 30000 times the sky
+variance, or on undersampled images; with 0.02, by at most about 0.1 per
+cent."""
 
 WEIGHT_TOLERANCE = 0.10
 """Largest relative departure from the median weight of a pixel that a window
@@ -170,8 +202,10 @@ needs one degree of freedom more."""
 MINIMUM_SOURCE_PIXELS = 10_000
 """Fewest pixels of the sources, after the selection, whose source variance at
 the hint of the gain reaches the sky variance, ``m / g >= s**2``, for the
-measured gain to apply. They are counted as the windows selected over the two
-axes, divided by two."""
+measured gain to apply. They are counted as the windows that the first pass
+selects over the two axes, divided by two: once as selected, and once more
+after the exclusion of compact structure, without the windows whose centre
+it leaves out."""
 
 MINIMUM_SKY_WINDOWS = 1_000
 """Fewest windows of the sky that anchor the fit, over the two axes. A choice:
@@ -262,6 +296,10 @@ FIXED_INPUT = (
 """What the record of the stage states of the gain."""
 
 _NOISE_KERNEL_ORDER = ("field_separated", "autocovariance")
+
+# The weight of the usable pixels under the smoothing below which a detection
+# of compact structure counts as near pixels that are not usable.
+_NEAR_UNUSABLE_WEIGHT = 0.99
 
 _QUADRATIC_MEANING = (
     "a variance that is not linear in the signal, as saturation, a non-linear "
@@ -1173,12 +1211,16 @@ class _Filter:
 
 @dataclass(frozen=True)
 class _Domain:
-    """The fixed geometry and numbers of the measured route on one image."""
+    """The fixed geometry and numbers of the measured route on one image,
+    with the noise factor of the detector of compact structure and the radius
+    by which its detections are grown."""
 
     usable: NDArray[np.bool_]
     centres: NDArray[np.bool_]
     variance: float
     filters: tuple[_Filter, _Filter]
+    compact_factor: float
+    compact_radius: float
 
 
 @dataclass(frozen=True)
@@ -1195,7 +1237,10 @@ class _Filtered:
 
 @dataclass(frozen=True)
 class _Windows:
-    """The windows of one filter selected on one image, and their counts."""
+    """The windows of one filter selected on one image, and their counts;
+    ``compact_left_out``, the candidates that passed the other tests and that
+    the exclusion of compact structure left out, is None when the selection
+    had no exclusion."""
 
     differences: NDArray[np.float64]
     signal: NDArray[np.float64]
@@ -1206,11 +1251,13 @@ class _Windows:
     candidates: int
     left_out: int
     pixels: int
+    compact_left_out: int | None = None
 
     def record(self, left_out: str) -> dict[str, Any]:
         """Return the selection for a record, ``left_out`` naming why the
-        candidates left out were left out."""
-        return {
+        candidates left out were left out, and the windows that the exclusion
+        of compact structure left out when it applied."""
+        record = {
             "hint": self.hint,
             "floor": self.floor,
             "candidates": self.candidates,
@@ -1219,12 +1266,32 @@ class _Windows:
             "pixels": self.pixels,
         }
 
+        if self.compact_left_out is not None:
+            record["compact_left_out"] = self.compact_left_out
+
+        return record
+
+
+@dataclass(frozen=True)
+class _Compact:
+    """The compact structure that the detector found on one image: the pixels
+    detected, the centres it leaves out, the detections near pixels that are
+    not usable, and the gain of its threshold."""
+
+    detected: NDArray[np.bool_]
+    excluded: NDArray[np.bool_]
+    near_unusable: int
+    gain: float
+
 
 @dataclass(frozen=True)
 class _Estimate:
     """The estimator of the measured route on one image: both passes of the
-    fourth differences, the sixth differences on the windows of the second,
-    their anchors, and why it stopped, empty when it is complete."""
+    fourth differences, the exclusion of compact structure between them, the
+    sixth differences on the windows of the second, their anchors, and why it
+    stopped, empty when it is complete. On the data, ``unexcluded`` is the
+    second pass selected without the exclusion and ``pixels_after_compact``
+    the count of the applicability after it."""
 
     smoothed: NDArray[np.float64]
     first: _Windows
@@ -1232,6 +1299,9 @@ class _Estimate:
     anchor: ClippedVariance | None = None
     sky_windows: int = 0
     first_fit: VarianceSlope | None = None
+    compact: _Compact | None = None
+    unexcluded: _Windows | None = None
+    pixels_after_compact: int | None = None
     second: _Windows | None = None
     second_fit: VarianceSlope | None = None
     sixth: _Windows | None = None
@@ -1267,6 +1337,32 @@ def _isolated_pixels(labels: NDArray[np.int64], radius: float) -> NDArray[np.boo
     return isolated
 
 
+def _usable_weight(usable: NDArray[np.bool_], sigma: float) -> NDArray[np.float64]:
+    """Return the weight of the usable pixels under a Gaussian of ``sigma``
+    pixels: 1 far from the pixels that are not usable and from the edges of
+    the image, less near them."""
+    return gaussian_filter(usable.astype(float), sigma, mode="constant", cval=0.0)
+
+
+def _normalized(
+    image: NDArray[np.float64], usable: NDArray[np.bool_], sigma: float
+) -> NDArray[np.float64]:
+    """Return the image smoothed by a Gaussian of ``sigma`` pixels over its
+    usable pixels, NaN elsewhere.
+
+    The Gaussian is normalized by its own weight on the usable pixels, so that
+    the pixels left out and the edges of the image do not pull the smoothed
+    image down.
+    """
+    filled = np.where(usable, image, 0.0)
+    numerator = gaussian_filter(filled, sigma, mode="constant", cval=0.0)
+    weight = _usable_weight(usable, sigma)
+    smoothed = np.full(image.shape, np.nan)
+    smoothed[usable] = numerator[usable] / weight[usable]
+
+    return smoothed
+
+
 def _smoothed(
     image: NDArray[np.float64], usable: NDArray[np.bool_]
 ) -> NDArray[np.float64]:
@@ -1276,15 +1372,111 @@ def _smoothed(
     weight on the usable pixels, so that the pixels left out and the edges of
     the image do not pull the smoothed image down.
     """
-    filled = np.where(usable, image, 0.0)
-    numerator = gaussian_filter(filled, SMOOTHING_SIGMA, mode="constant", cval=0.0)
-    weight = gaussian_filter(
-        usable.astype(float), SMOOTHING_SIGMA, mode="constant", cval=0.0
-    )
-    smoothed = np.full(image.shape, np.nan)
-    smoothed[usable] = numerator[usable] / weight[usable]
+    return _normalized(image, usable, SMOOTHING_SIGMA)
 
-    return smoothed
+
+def _compact_factor(kernel: NDArray[np.float64]) -> float:
+    """Return ``F_e``, the variance of the detector of compact structure on a
+    stationary noise of unit variance whose correlation is ``kernel``.
+
+    Far from the pixels that are not usable, the detector is the linear filter
+    ``b' = (G_inner - G_outer)(delta - G_smooth)``, the Gaussians of
+    :data:`COMPACT_INNER_SIGMA`, :data:`COMPACT_OUTER_SIGMA` and
+    :data:`SMOOTHING_SIGMA` pixels truncated as
+    :func:`scipy.ndimage.gaussian_filter` truncates them, at four widths. Its
+    response to a unit delta is built on a grid on which no Gaussian is cut,
+    and::
+
+        F_e = sum_u sum_v b'_u b'_v rho(u - v)
+
+    over the lags of the kernel, beyond which the noise has no correlation.
+    For white noise ``F_e`` is the sum of the squares of ``b'``.
+    """
+    lag = kernel.shape[0] // 2
+    # The response vanishes beyond the reach of the wider Gaussian of the
+    # band-pass plus that of the smoothing, each truncated at four widths.
+    widest = max(COMPACT_INNER_SIGMA, COMPACT_OUTER_SIGMA)
+    reach = math.ceil(4.0 * widest) + math.ceil(4.0 * SMOOTHING_SIGMA) + 1
+    side = 2 * reach + 1
+    delta = np.zeros((side, side))
+    delta[reach, reach] = 1.0
+    residual = delta - gaussian_filter(delta, SMOOTHING_SIGMA, mode="constant")
+    response = gaussian_filter(
+        residual, COMPACT_INNER_SIGMA, mode="constant"
+    ) - gaussian_filter(residual, COMPACT_OUTER_SIGMA, mode="constant")
+    padded = np.pad(response, lag)
+    factor = 0.0
+
+    for dy in range(-lag, lag + 1):
+        for dx in range(-lag, lag + 1):
+            correlation = float(kernel[lag + dy, lag + dx])
+
+            if correlation != 0.0:
+                shifted = padded[lag + dy : lag + dy + side, lag + dx : lag + dx + side]
+                factor += correlation * float(np.sum(response * shifted))
+
+    if not factor > 0.0:
+        raise ValueError(
+            "The detector of compact structure gives the noise of this kernel no "
+            f"variance (F_e = {factor:.6g}): the kernel is not a correlation."
+        )
+
+    return factor
+
+
+def _compact_structure(
+    image: NDArray[np.float64],
+    smoothed: NDArray[np.float64],
+    usable: NDArray[np.bool_],
+    *,
+    variance: float,
+    gain: float,
+    factor: float,
+    radius: float,
+) -> _Compact:
+    """Return the compact structure of an image and the centres it leaves out.
+
+    1. ``u = x - M`` on the usable pixels and 0 elsewhere, with ``M`` the
+       image smoothed over its usable pixels (:func:`_smoothed`).
+    2. ``e = N_inner(u) - N_outer(u)``, ``N`` the Gaussians of
+       :data:`COMPACT_INNER_SIGMA` and :data:`COMPACT_OUTER_SIGMA` pixels
+       normalized over the usable pixels as ``M`` is, NaN elsewhere.
+    3. A usable pixel is detected when ``|e| > max(COMPACT_SIGMAS sd,
+       COMPACT_FLOOR max(M, 0))``, ``sd = sqrt(F_e (s**2 + max(M, 0) /
+       g))``, with ``F_e`` the variance of the detector on noise of unit
+       variance (:func:`_compact_factor`), ``s**2`` the ``variance`` of the
+       sky and ``g`` the ``gain`` of the threshold.
+    4. The detected pixels, grown by ``radius`` pixels, are the centres left
+       out.
+
+    Where the weight of the usable pixels under the smoothing is below 0.99,
+    near pixels that are not usable or the edges of the image, ``M`` is
+    biased on a steep profile and the detector may fire on it: such
+    detections only leave windows out, and they are counted.
+    """
+    with np.errstate(invalid="ignore"):
+        residual = np.where(usable, image - smoothed, 0.0)
+        source = np.where(usable, np.maximum(smoothed, 0.0), 0.0)
+
+    response = _normalized(residual, usable, COMPACT_INNER_SIGMA) - _normalized(
+        residual, usable, COMPACT_OUTER_SIGMA
+    )
+    deviation = np.sqrt(factor * (variance + source / gain))
+    limit = np.maximum(COMPACT_SIGMAS * deviation, COMPACT_FLOOR * source)
+
+    with np.errstate(invalid="ignore"):
+        detected = usable & (np.abs(response) > limit)
+
+    near = detected & (
+        _usable_weight(usable, SMOOTHING_SIGMA) < _NEAR_UNUSABLE_WEIGHT
+    )
+
+    return _Compact(
+        detected=detected,
+        excluded=grown(detected, radius),
+        near_unusable=int(np.count_nonzero(near)),
+        gain=float(gain),
+    )
 
 
 def _weight_selection(
@@ -1340,8 +1532,11 @@ def _domain(
     sky_pixels: NDArray[np.bool_],
     *,
     variance: float,
+    radius: float,
 ) -> _Domain:
-    """Return the domain of the measured route: its factors and sky windows."""
+    """Return the domain of the measured route: its factors and sky windows,
+    the noise factor of the detector of compact structure, and ``radius``,
+    the growth of its detections in pixels."""
     sky_map = np.where(sky_pixels, 1.0, np.nan)
     filters = []
 
@@ -1372,6 +1567,8 @@ def _domain(
         centres=centres,
         variance=variance,
         filters=(filters[0], filters[1]),
+        compact_factor=_compact_factor(kernel),
+        compact_radius=float(radius),
     )
 
 
@@ -1409,6 +1606,7 @@ def _select(
     *,
     hint: float,
     along: Mapping[int, NDArray[np.bool_]] | None = None,
+    exclude: NDArray[np.bool_] | None = None,
 ) -> _Windows:
     """Return the windows of one filter that the measured route uses.
 
@@ -1416,15 +1614,17 @@ def _select(
     usable and a mean of the smoothed image of at least :data:`BIN_FLOOR`
     ``s**2 hint``. Without ``along`` it must pass the gradient test at
     ``hint``; with ``along``, the centres that another filter chose on each
-    axis, it must be one of them, and no gradient test applies. The pixels
-    counted are those whose mean reaches ``s**2 hint``, over the two axes,
-    divided by two.
+    axis, it must be one of them, and no gradient test applies. With
+    ``exclude``, the centres that the exclusion of compact structure leaves
+    out on both axes, a window centred there is left out and counted. The
+    pixels counted are those whose mean reaches ``s**2 hint``, over the two
+    axes, divided by two.
     """
     floor = BIN_FLOOR * domain.variance * hint
     level = domain.variance * hint
     differences, signal, binning = [], [], []
     chosen_by_axis: dict[int, NDArray[np.bool_]] = {}
-    candidates = left_out = strong = 0
+    candidates = left_out = strong = compact_left_out = 0
 
     for axis in (1, 0):
         factor = filter_.factors[axis]
@@ -1442,6 +1642,11 @@ def _select(
                 kept = along[axis]
 
         chosen = candidate & kept
+
+        if exclude is not None:
+            compact_left_out += int(np.count_nonzero(chosen & exclude))
+            chosen = chosen & ~exclude
+
         chosen_by_axis[axis] = chosen
         differences.append(values[chosen] / math.sqrt(factor))
         signal.append(filtered.observed[axis][chosen])
@@ -1460,6 +1665,7 @@ def _select(
         candidates=candidates,
         left_out=left_out,
         pixels=strong // 2,
+        compact_left_out=None if exclude is None else compact_left_out,
     )
 
 
@@ -1510,17 +1716,30 @@ def _fit(windows: _Windows, anchor: ClippedVariance) -> VarianceSlope:
 
 
 def _estimate(
-    image: NDArray[np.float64], domain: _Domain, hint: float, *, gate: bool
+    image: NDArray[np.float64],
+    domain: _Domain,
+    hint: float,
+    *,
+    gate: bool,
+    compact: _Compact | None = None,
 ) -> _Estimate:
     """Run the estimator of the measured route on one image.
 
     1. The first pass selects the windows of the fourth differences with
        ``hint`` and fits them; with ``gate``, it stops before the fit when
        it counts fewer than :data:`MINIMUM_SOURCE_PIXELS` pixels.
-    2. The second pass selects them again with the raw gain of the first,
-       which sets the floor, the gradient test and so the bins, and fits
-       them.
-    3. The sixth differences are taken on the windows of the second pass
+    2. Without ``compact``, as on the data, the compact structure of the
+       image is detected at the raw gain of the first pass
+       (:func:`_compact_structure`), and the second pass is selected once
+       without its exclusion too, for the record; with ``compact``, as on a
+       replicate of the bootstrap, that exclusion is used as it is. With
+       ``gate``, it stops when the first pass, without the windows whose
+       centre the exclusion holds, counts fewer than
+       :data:`MINIMUM_SOURCE_PIXELS` pixels.
+    3. The second pass selects the windows again with the raw gain of the
+       first, which sets the floor, the gradient test and so the bins,
+       leaves out those whose centre the exclusion holds, and fits them.
+    4. The sixth differences are taken on the windows of the second pass
        whose window of seven pixels is usable and whose mean of the smoothed
        image reaches the floor of the second pass, and fitted.
 
@@ -1558,9 +1777,41 @@ def _estimate(
         )
 
     second_hint = 1.0 / first_fit.slope
-    second = _select(filtered4, domain, fourth, hint=second_hint)
+
+    if compact is None:
+        compact = _compact_structure(
+            image,
+            smoothed,
+            domain.usable,
+            variance=domain.variance,
+            gain=second_hint,
+            factor=domain.compact_factor,
+            radius=domain.compact_radius,
+        )
+        found["unexcluded"] = _select(filtered4, domain, fourth, hint=second_hint)
+
+    excluded = compact.excluded
+    second = _select(filtered4, domain, fourth, hint=second_hint, exclude=excluded)
+    found.update(compact=compact, second=second)
+
+    if gate:
+        remaining = _select(filtered4, domain, fourth, hint=hint, exclude=excluded)
+        found["pixels_after_compact"] = remaining.pixels
+
+        if remaining.pixels < MINIMUM_SOURCE_PIXELS:
+            return _Estimate(
+                **found,
+                reason=(
+                    "compact structure on the scale of the PSF leaves "
+                    f"{remaining.pixels} pixels of the sources with a source "
+                    "variance of at least the sky variance at the hint g = "
+                    f"{hint:.6g}, of the {first.pixels} without it, fewer than the "
+                    f"{MINIMUM_SOURCE_PIXELS} the measured route needs"
+                ),
+            )
+
     second_fit = _fit(second, anchor)
-    found.update(second=second, second_fit=second_fit)
+    found["second_fit"] = second_fit
     del filtered4
 
     if second_fit.slope is None:
@@ -1691,6 +1942,71 @@ def _estimate_record(
         witnesses["sixth"] = {"fit": estimate.sixth_fit.record()}
 
 
+def _compact_fisher(
+    estimate: _Estimate, variance: float, gain: float
+) -> dict[str, float]:
+    """Return ``sum f**2`` of the second pass of the data selected without and
+    with the exclusion of compact structure, at ``gain``."""
+    return {
+        "without": _fisher(estimate.unexcluded.binning, variance, gain)["sum_f2"],
+        "with": _fisher(estimate.second.binning, variance, gain)["sum_f2"],
+    }
+
+
+def _compact_record(
+    estimate: _Estimate, domain: _Domain, fwhm: float, variance: float
+) -> dict[str, Any]:
+    """Return the record of the exclusion of compact structure on the data,
+    its information at the raw gain of the first pass; :func:`measured_gain`
+    gives it at the value of the route once the route has one."""
+    compact = estimate.compact
+    left_out = int(estimate.second.compact_left_out)
+    windows = int(estimate.second.differences.size)
+
+    return {
+        "detected_pixels": int(np.count_nonzero(compact.detected)),
+        "near_unusable": compact.near_unusable,
+        "excluded_pixels": int(np.count_nonzero(compact.excluded & domain.usable)),
+        "excluded_centres": int(np.count_nonzero(compact.excluded & domain.centres)),
+        "left_out_windows": left_out,
+        "share": None if left_out + windows == 0 else left_out / (left_out + windows),
+        "gain": compact.gain,
+        "factor": domain.compact_factor,
+        "fwhm": fwhm,
+        "radius": domain.compact_radius,
+        "compact_inner_sigma": COMPACT_INNER_SIGMA,
+        "compact_outer_sigma": COMPACT_OUTER_SIGMA,
+        "compact_sigmas": COMPACT_SIGMAS,
+        "compact_floor": COMPACT_FLOOR,
+        "smoothing_sigma": SMOOTHING_SIGMA,
+        "fisher": _compact_fisher(estimate, variance, compact.gain),
+        "fisher_gain": "g1",
+        "rule": (
+            "e = N_inner(u) - N_outer(u), u = x - M the residual of the image "
+            "smoothed by a Gaussian of smoothing_sigma pixels, N_inner and N_outer "
+            "the Gaussians of compact_inner_sigma and compact_outer_sigma pixels, "
+            "all normalized over the usable pixels; a usable pixel is detected when "
+            "|e| > max(compact_sigmas sd, compact_floor max(M, 0)), sd = sqrt(factor "
+            "(s**2 + max(M, 0) / gain)), factor the variance of the detector on "
+            "noise of unit variance with the correlation of the noise kernel and "
+            "gain g1, the raw gain of the first pass; the detected pixels, grown by "
+            "radius = isolation_fwhm fwhm pixels, leave out every window of the "
+            "second pass whose centre they hold, and so of the sixth differences "
+            "and of the count of the applicability after the exclusion, the same "
+            "exclusion in every replicate of the bootstrap; near_unusable counts "
+            "the detections where the weight of the usable pixels under the "
+            f"smoothing is below {_NEAR_UNUSABLE_WEIGHT:g}, near pixels that are not "
+            "usable or the edges, where M is biased on a steep profile; "
+            "excluded_pixels and excluded_centres are the usable pixels and the "
+            "centres of isolated sources within the growth; share is "
+            "left_out_windows over them and the windows of the second pass; fisher "
+            "holds sum f**2 of the second pass selected without and with the "
+            "exclusion, at the value of the route, or at g1 when fisher_gain is g1 "
+            "because the route stopped before its value"
+        ),
+    }
+
+
 def measured_gain(
     image: ArrayLike,
     *,
@@ -1734,27 +2050,48 @@ def measured_gain(
        windows gives a raw gain.
     3. **Applicability.** At least :data:`MINIMUM_SOURCE_PIXELS` pixels with
        ``Mb / g_hint >= s**2`` must remain in the first pass, counted as the
-       windows over the two axes divided by two; otherwise the route does
+       windows over the two axes divided by two, both as selected and
+       without the windows that step 4 leaves out; otherwise the route does
        not apply, and says why. Without ``g_hint`` there is no gain to test
        the route against, and without ``fwhm`` no other source can be kept
        away: the route does not apply.
-    4. **Second pass.** The windows are selected again with the raw gain of
+    4. **Compact structure.** Structure of a source on the scale of the PSF,
+       such as knots, star clusters, a nucleus or a dark spot, adds its own
+       fourth differences to their variance, and the gradient test, which
+       reads the smoothed image, does not see it: it would lower the gain.
+       After the fit of the first pass, the residual of the smoothing, ``u =
+       x - M`` with ``M`` the smoothed image, is filtered by the difference
+       of the Gaussians of :data:`COMPACT_INNER_SIGMA` and
+       :data:`COMPACT_OUTER_SIGMA` pixels, each normalized over the usable
+       pixels: the detector ``e``, which answers smooth curvature only at
+       fourth order. A usable pixel is detected when ``|e| >
+       max(COMPACT_SIGMAS sd_e, COMPACT_FLOOR max(M, 0))``, on either side,
+       with ``sd_e = sqrt(F_e (s**2 + max(M, 0) / g1))``, ``F_e`` the
+       variance of the detector on noise of unit variance with the
+       correlation of ``noise_kernel`` and ``g1`` the raw gain of the first
+       pass. The detections, grown by :data:`ISOLATION_FWHM` FWHM, leave out
+       every window whose centre they hold from the second pass, and so from
+       the sixth differences, and from the count of the applicability after
+       the exclusion. The exclusion is found once, on the data, and every
+       replicate of the bootstrap uses it as it is.
+    5. **Second pass.** The windows are selected again with the raw gain of
        the first pass in place of ``g_hint``, which sets the floor, the
        gradient test and so the bins: a hint far below the gain would admit
-       structure in proportion to their ratio. The fit of these windows is
-       the gain of the fourth differences, ``g_hat``. When the second pass
-       leaves too few windows or bins for a fit, the route does not apply.
-    5. **Fits.** Each fit is :func:`fit_variance_slope`, binned by ``Mb``
+       structure in proportion to their ratio. The windows that step 4
+       leaves out do not enter. The fit of these windows is the gain of the
+       fourth differences, ``g_hat``. When the second pass leaves too few
+       windows or bins for a fit, the route does not apply.
+    6. **Fits.** Each fit is :func:`fit_variance_slope`, binned by ``Mb``
        with the mean of the observed image over the window as the abscissa,
        anchored by the clipped variance of the same differences on the
        windows of the sky, ``v_s``, which the record compares with ``s**2``
        as a check of the kernel.
-    6. **Sixth differences.** The check of the structure takes the sixth
+    7. **Sixth differences.** The check of the structure takes the sixth
        differences at the centres and along the axes that the second pass
        chose, where their window of seven pixels is usable and its mean of
        the smoothed image reaches the floor of the second pass, so that both
        filters see the same pixels.
-    7. **Bootstrap.** A parametric bootstrap of ``bootstrap`` replicates: the
+    8. **Bootstrap.** A parametric bootstrap of ``bootstrap`` replicates: the
        smoothed image as the source, plus Gaussian noise of variance
        ``s**2 + max(m, 0) / g_hat`` per pixel with the correlation of
        ``noise_kernel``, simulated by circulant embedding on the periodic
@@ -1765,15 +2102,16 @@ def measured_gain(
        replicate comes from one generator seeded with ``seed``, two from
        each complex Fourier transform. The whole estimator runs again on
        each replicate, both passes with the bins, the sixth differences and
-       the quadratic term, and only its numbers are kept. The replicates are
-       drawn at ``g_hat``, so the bias of the logarithm of the gain of
-       either filter is the mean over the replicates less ``ln g_hat``: the
-       value is ``ln g = ln g_hat - (mean(ln g4*) - ln g_hat)``, the sixth is
+       the quadratic term, with the exclusion of step 4 found on the data,
+       and only its numbers are kept. The replicates are drawn at
+       ``g_hat``, so the bias of the logarithm of the gain of either filter
+       is the mean over the replicates less ``ln g_hat``: the value is
+       ``ln g = ln g_hat - (mean(ln g4*) - ln g_hat)``, the sixth is
        corrected by ``mean(ln g6*) - ln g_hat``, and ``sigma`` is the
        standard deviation of ``ln g4*``. A replicate whose fit fails makes
        the route not apply: the distribution of the gain is then not
        defined.
-    8. **Votes.** The route votes only when ``sigma <= VOTING_SIGMA``, the
+    9. **Votes.** The route votes only when ``sigma <= VOTING_SIGMA``, the
        fourth and sixth differences agree, ``|ln g4 - ln g6| <=
        STRUCTURE_SIGMAS sigma(ln g6)`` with both corrected for their bias,
        and the quadratic term of ``v_b - v_s = a m_b + c m_b**2``, fitted on
@@ -1789,19 +2127,38 @@ def measured_gain(
 
     The record states the information of the windows used as ``sum f**2``,
     ``f = (m / g) / (s**2 + m / g)``, with the sigma it implies for
-    independent windows, besides the pixels counted, and both passes.
+    independent windows, besides the pixels counted, and both passes. Its
+    block ``compact``, written once the detector has run, gives the pixels
+    detected and excluded, the windows left out and their share, ``sum
+    f**2`` of the second pass without and with the exclusion, and the
+    numbers of the detector; a route that stops before the detector runs
+    has no such block.
 
-    A known limit of this version: structure of a source on the scale of the
-    PSF, such as knots inside its segment, adds its own fourth differences to
-    their variance, and the gradient test, which reads the image smoothed by
-    :data:`SMOOTHING_SIGMA` pixels, does not see it, so the gain comes out
-    low. The check of the structure refuses most such sources but not all:
-    on simulated galaxies whose knots lowered the gain of the fourth
-    differences by about 3 per cent, it refused about three in four, and the
-    route voted in about one in twelve with a gain about 3 per cent low. The
-    value of this route becomes the gain only when no route from what the
-    product records votes. A later version leaves compact structure out of
-    the windows.
+    In a noise-free emulation of the estimator, on a simulated galaxy of
+    Sérsic index 4 with knots of the size of the PSF, on resampled noise with
+    a PSF of FWHM 3 pixels and 300 times the sky variance, the exclusion
+    takes the bias of the gain from -1.0, -2.3 and -3.6 per cent, for knots
+    of 0.4, 0.8 and 1.6 times the local light, to within 0.03 per cent.
+
+    Only that emulation has checked the exclusion on native pixels, without
+    resampling, with a PSF of FWHM 1.5 to 5 pixels, with Airy PSFs and on
+    dust lanes. The default path of :func:`measure_gain`, with the target
+    left out and compact neighbours as the sources, has not been tested on
+    simulations.
+
+    What remains: structure below :data:`COMPACT_FLOOR` of the local smooth
+    light still lowers the gain at very high signal to noise; the haloes of
+    bright point sources beyond the growth, such as the diffraction rings of
+    an HST PSF, lower it by about 0.2 per cent at a contrast of 100 and 3000
+    times the sky variance (emulated); unmasked columns and charge-transfer
+    trails act along one axis, and the isotropic detector does not see
+    them. Near pixels that are not usable the detector may leave extra
+    windows out. With a PSF of FWHM about 5 pixels, as on images from the
+    ground, the growth of the exclusion leaves out 35 to 44 per cent of the
+    information of a galaxy with compact structure (emulated), and on the
+    default path compact neighbours lose much of theirs: there the route
+    will often not vote, and the routes from what the product records, or a
+    declaration, carry the gain.
 
     Parameters
     ----------
@@ -1914,7 +2271,9 @@ def measured_gain(
     sky_pixels = usable & ~grown(labels > 0, radius)
     selection["isolated_pixels"] = int(np.count_nonzero(centres))
     selection["sky_pixels"] = int(np.count_nonzero(sky_pixels))
-    domain = _domain(kernel, usable, centres, sky_pixels, variance=variance)
+    domain = _domain(
+        kernel, usable, centres, sky_pixels, variance=variance, radius=radius
+    )
     inputs["difference_factors"] = {
         filter_.name: {"x": filter_.factors[1], "y": filter_.factors[0]}
         for filter_ in domain.filters
@@ -1930,28 +2289,38 @@ def measured_gain(
         "selection": selection,
         "applicability": {
             "pixels": first.pixels,
+            "pixels_after_compact": estimate.pixels_after_compact,
             "minimum": MINIMUM_SOURCE_PIXELS,
             "fisher_at_hint": _fisher(first.binning, variance, hint),
             "rule": (
                 "the windows of the fourth differences selected in the first pass, "
                 "over the two axes, whose mean of the smoothed image reaches s**2 "
-                "g_hint, divided by two"
+                "g_hint, divided by two: pixels as selected, and "
+                "pixels_after_compact without the windows whose centre the "
+                "exclusion of compact structure leaves out, None when the route "
+                "stopped before the detector ran; both must reach the minimum"
             ),
         },
         "passes": {
             "first": first.record("gradient_rejected"),
             "rule": (
                 "the first pass selects the windows of the fourth differences with "
-                "the hint and decides the applicability by its pixels; the second "
-                "pass selects them again with the raw gain of the first, which sets "
-                "the floor, the gradient test and so the bins, and gives the fit of "
-                "the fourth differences; the sixth differences are taken on the "
-                "windows of the second pass; the bootstrap repeats all of it on "
-                "every replicate"
+                "the hint and decides the applicability by its pixels; at its raw "
+                "gain, compact structure on the scale of the PSF is detected and "
+                "grown, and the windows whose centre it holds are left out of the "
+                "second pass and of the count of the applicability after it; the "
+                "second pass selects them again with the raw gain of the first, "
+                "which sets the floor, the gradient test and so the bins, and gives "
+                "the fit of the fourth differences; the sixth differences are taken "
+                "on the windows of the second pass; the bootstrap repeats all of it "
+                "on every replicate, with the exclusion found on the data"
             ),
         },
     }
     _estimate_record(estimate, witnesses, variance)
+
+    if estimate.compact is not None:
+        witnesses["compact"] = _compact_record(estimate, domain, width, variance)
 
     if estimate.reason:
         return _not_applicable(estimate.reason, inputs, witnesses)
@@ -1972,7 +2341,9 @@ def measured_gain(
 
     for sky_noise in skies:
         replica = np.where(usable, source + deviation * sky_noise, np.nan)
-        result = _estimate(replica, domain, hint, gate=False)
+        result = _estimate(
+            replica, domain, hint, gate=False, compact=estimate.compact
+        )
 
         if result.reason:
             failures.append(result.reason)
@@ -1995,7 +2366,8 @@ def measured_gain(
             "with the seed, two from each complex Fourier transform; g_hat the raw "
             "gain of the second pass of the fourth differences; both passes, the "
             "first with the hint, and the sixth differences run again on each "
-            "replicate"
+            "replicate, with the exclusion of compact structure found on the data, "
+            "which no replicate detects again"
         ),
         "bias_rule": (
             "the replicates are drawn at g_hat, so the bias of ln g of either "
@@ -2082,6 +2454,8 @@ def measured_gain(
         "meaning": f"a flag means {_QUADRATIC_MEANING}",
     }
     witnesses["fisher"] = _fisher(estimate.second.binning, variance, value)
+    witnesses["compact"]["fisher"] = _compact_fisher(estimate, variance, value)
+    witnesses["compact"]["fisher_gain"] = "value"
     reasons = []
     notes = []
     suspect = False
@@ -2999,6 +3373,10 @@ def rule() -> dict[str, Any]:
             "clip_kept_variance": CLIP_KEPT_VARIANCE,
             "smoothing_sigma": SMOOTHING_SIGMA,
             "isolation_fwhm": ISOLATION_FWHM,
+            "compact_inner_sigma": COMPACT_INNER_SIGMA,
+            "compact_outer_sigma": COMPACT_OUTER_SIGMA,
+            "compact_sigmas": COMPACT_SIGMAS,
+            "compact_floor": COMPACT_FLOOR,
             "weight_tolerance": WEIGHT_TOLERANCE,
             "weight_filter_pixels": WEIGHT_FILTER_PIXELS,
             "gradient_share": GRADIENT_SHARE,
@@ -3071,6 +3449,14 @@ def rule() -> dict[str, Any]:
                 "weights read through a median filter of weight_filter_pixels; a "
                 "first pass at the hint decides the applicability and gives a raw "
                 "gain, with which a second pass selects again and gives the gain; "
+                "compact structure on the scale of the PSF, where |e| > "
+                "max(compact_sigmas sd_e, compact_floor M) on either side, e the "
+                "difference of the Gaussians of compact_inner_sigma and "
+                "compact_outer_sigma pixels applied to the residual of the "
+                "smoothing, M the smoothed image and sd_e the noise of e at the raw "
+                "gain, grown by isolation_fwhm FWHM, leaves its windows out of the "
+                "second pass and of the count of the applicability, the same in "
+                "every replicate of the bootstrap; "
                 "clipped variances; a line through the origin anchored by the sky "
                 "windows and fitted with reweighted least squares; the gain "
                 "corrected for the bias of a parametric bootstrap drawn at it; it "
@@ -3654,6 +4040,10 @@ __all__ = [
     "CLIP_KEPT_VARIANCE",
     "CLIP_MAX_ITERATIONS",
     "CLIP_SIGMA",
+    "COMPACT_FLOOR",
+    "COMPACT_INNER_SIGMA",
+    "COMPACT_OUTER_SIGMA",
+    "COMPACT_SIGMAS",
     "COMPUTED_ROUTES",
     "DECISION_STATES",
     "DECLARATION_SIGMA",
