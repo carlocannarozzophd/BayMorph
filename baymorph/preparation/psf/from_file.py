@@ -45,17 +45,17 @@ stage never guesses what the file holds. :func:`psf_from_file` is the route:
     the file enters the kernel only within its reach. The stars sit at random
     sub-pixel phases, so their profile is compared with the file's mean over
     the annulus of each ring, from its 121 phases, not with its zero phase
-    alone, whose pixels lie closer to the centre within each ring. A declared reach is a
-    radius: beyond it the profile of the stars replaces the file on every
-    support, out to the corners of the square. A file that holds a sample
-    exactly equal to zero within its reach, or, without a declared reach,
-    anywhere in the square of the support that it covers, as a file padded
-    with zeros beyond its model does, stops the stage and names the largest
-    reach that leaves those zeros out; the search stops on any exact zero,
-    from padding, clipped negatives or underflow, and catches a model padded
-    with zeros, not one tapered to zero. The stage warns when setting the
-    negative rings of that profile to zero adds more than 1e-3 of the flux,
-    as the way from the stars does;
+    alone, whose pixels lie closer to the centre within each ring. A declared
+    reach is a radius: beyond it the profile of the stars replaces the file on
+    every support, out to the corners of the square. A file that holds a
+    sample exactly equal to zero within its reach, or, without a declared
+    reach, anywhere in the square of the support that it covers, as a file
+    padded with zeros beyond its model does, stops the stage and names the
+    largest reach that leaves those zeros out; the search stops on any exact
+    zero, from padding, clipped negatives or underflow, and catches a model
+    padded with zeros, not one tapered to zero. The stage warns when setting
+    the negative rings of that profile to zero adds more than 1e-3 of the
+    flux, as the way from the stars does;
 11. optionally, beyond the reach of the stars, a far wing is taken from a
     published encircled energy that the caller declares with its source and
     its effective wavelength, or the reason why none is given, its
@@ -891,7 +891,8 @@ def wings_rule() -> dict[str, Any]:
         "negative_rings_limit": NEGATIVE_RINGS_LIMIT,
         "wings": (
             "ratio rings: the rings of the stars between ratio_inner_radius and "
-            "reach - footprint_margin inside the support, reach the declared "
+            "reach - footprint_margin and inside the square of the support, outer "
+            "edge at most its half-side + 1/2 px, reach the declared "
             "reach of the file or else r_in; ratio = stars / file on each ring, the "
             "stars' ring mean over their flux in their window and the file's mean "
             "over the annulus of the ring, from its 121 phases, each pixel weighted "
@@ -2724,11 +2725,12 @@ def _annulus_means(
     px wide along the radius, ``clip(1/2 + 11 (d - inner), 0, 1) - clip(1/2 +
     11 (d - outer), 0, 1)``, ``d = |k + p|``. On the effective PSFs of a
     Moffat profile, of two Gaussians and of HST ACS in F814W, these means
-    match the means over the annuli within 3e-4 at 8 to 20 px; the pixels of
-    the 121 phases taken whole, as a lattice that holds the centre lies
-    closer to it within each ring, give means 0.1 to 0.3 per cent too high,
-    and those of the zero phase alone 2 to 9 per cent too high at 8 to 14
-    px.
+    match the means over the annuli within 3e-4 at 8 to 20 px, the error of
+    the lattice of ``1 / 11`` px, which grows with the curvature of the
+    profile; the pixels of the 121 phases taken whole, as a lattice that
+    holds the centre lies closer to it within each ring, give means 0.1 to
+    0.3 per cent too high, and those of the zero phase alone 2 to 9 per cent
+    too high at 8 to 14 px.
 
     Parameters
     ----------
@@ -2786,24 +2788,26 @@ def wings_from_stars(
 
     The ratio of the profile of the stars to the file's is measured on the
     rings of the stars that lie entirely between :data:`RATIO_INNER_RADIUS`
-    and ``reach - FOOTPRINT_MARGIN`` and inside the support, ``reach`` the
-    declared reach of the file or else ``footprint_radius``: on each, the
-    profile of the stars, per unit flux in their square window, over the
-    file's mean over the annulus of the ring, ``ratio_1``. The stars sit at
-    random sub-pixel phases, so their profile, which pools the pixels of
-    their rings, follows the PSF over each annulus, which the 121 phases of
-    the cube give on a lattice of ``1 / 11`` px, each phase put on the flux
-    of its core in the window, ``sum_w (1 - b1) K``, scaled to the zero
-    phase's, as each star is taken over the flux in its own window; that sum
-    holds the file only within its reach and does not depend on the
-    support. The zero phase alone, whose pixels sit closer to the centre in
-    each ring, holds 2 to 9 per cent more light there at 8 to 14 px and would
-    lower the ratio by as much. Stars that all sit at one phase, such as
-    synthetic stars placed on pixel centres, carry the lattice of that phase
-    instead, and the ratio then comes out too high by as much. The profile
-    is then taken per unit flux of the kernel itself in that window, ``F``,
-    so that
-    the file enters only within its reach: ``F_0 = sum_w (1 - b1) K_0 / (1 -
+    and ``reach - FOOTPRINT_MARGIN`` and inside the square of the support,
+    within ``h + 1/2`` px of its centre, ``h`` its half-side, where the 121
+    phases sample the PSF, ``reach`` the declared reach of the file or else
+    ``footprint_radius``: on each, the profile of the stars, per unit flux in
+    their square window, over the file's mean over the annulus of the ring,
+    ``ratio_1``. The stars sit at random sub-pixel phases, so their profile,
+    which pools the pixels of their rings, follows the PSF over each
+    annulus, which the 121 phases of the cube give on a lattice of ``1 /
+    11`` px, each phase put on the flux of its core in the window, ``sum_w
+    (1 - b1) K``, scaled to the zero phase's, as each star is taken over the
+    flux in its own window; that sum holds the file only within its reach
+    and does not depend on the support. The zero phase alone, whose pixels
+    sit closer to the centre in each ring, holds 2 to 9 per cent more light
+    there at 8 to 14 px and would lower the ratio by as much. Stars that all
+    sit at one phase carry the lattice of that phase instead, and the ratio
+    then comes out wrong by up to as much: too high for stars placed on pixel
+    centres, as synthetic stars often are, and too low for stars on pixel
+    corners. The profile is then taken per unit flux of the kernel itself in
+    that window, ``F``, so that the file enters only within its reach:
+    ``F_0 = sum_w (1 - b1) K_0 / (1 -
     sum_w b1 [(1 - b2) ratio_1 K_0 + b2 s])`` at the zero phase, ``s`` the
     profile of the stars out to its last ring, and ``ratio = F_0 ratio_1``,
     1 for a correct file. A window flux taken from the file instead would
@@ -2843,9 +2847,10 @@ def wings_from_stars(
     cent at 1000 and not measurably at 300; and the ratio takes the phases
     of the stars to be spread evenly over the pixel, so that the profile of
     a few stars follows their own phases: c0 from one noiseless star
-    scatters by 0.9 per cent with its phase on that PSF, and by about that
-    over the square root of their number for several, a scatter that the
-    errors of the rings, from the noise of their pixels alone, do not hold.
+    scatters by about 0.8 per cent with its phase on that PSF, and by about
+    that over the square root of their number for several, a scatter that
+    the errors of the rings, from the noise of their pixels alone, do not
+    hold.
 
     A check of the wings can rebuild the result with a profile that leaves
     one star out.
@@ -2903,9 +2908,10 @@ def wings_from_stars(
     ValueError
         If the cube, a radius or the reach is not valid.
     PSFStageError
-        If no ring of the stars lies in the band, the file holds no light in
-        a ring used, the fitted ratio is not positive where it applies, or
-        the window flux of the kernel cannot be found.
+        If no ring of the stars lies in the band, the core of a phase holds
+        no light in the window, the file holds no light in a ring used, the
+        fitted ratio is not positive where it applies, or the window flux of
+        the kernel cannot be found.
     """
     cube = _wings_cube(cube)
 
@@ -2985,16 +2991,20 @@ def wings_from_stars(
             "window.",
             record=section,
         )
-    used = (inner >= band[0]) & (outer <= band[1]) & (outer <= half + 1)
+    # The 121 phases sample the PSF on the square of the support, out to
+    # half + 1/2 px along the axes: a ring that ends beyond it would lose the
+    # outer part of its annulus there, and its mean would come out too high.
+    used = (inner >= band[0]) & (outer <= band[1]) & (outer <= half + 0.5)
     section["rings_used"] = np.flatnonzero(used).tolist()
 
     if not used.any():
         known = "declared" if source == "declared" else "r_in of the array"
         raise PSFStageError(
             f"No ring of the stars lies entirely between {band[0]:g} px and reach - "
-            f"{FOOTPRINT_MARGIN:g} = {band[1]:.2f} px inside the support (reach = "
-            f"{reach:.2f} px, {known}): the ratio of the stars to the file cannot "
-            'be measured. Supply a larger file, or use wings: "file".',
+            f"{FOOTPRINT_MARGIN:g} = {band[1]:.2f} px inside the support, within "
+            f"{half + 0.5:g} px of its centre (reach = {reach:.2f} px, {known}): "
+            "the ratio of the stars to the file cannot be measured. Supply a larger "
+            'file, or use wings: "file".',
             record=section,
         )
 
@@ -3012,6 +3022,16 @@ def wings_from_stars(
             cores[j, i] = float(
                 ((1.0 - _wing_weight(at)) * cube[j, i])[window, window].sum()
             )
+
+    if not np.all(cores > 0.0):
+        j, i = np.argwhere(~(cores > 0.0))[0]
+        raise PSFStageError(
+            f"The core of the kernel, within {RATIO_INNER_RADIUS:g} px of its "
+            "centre, holds no light in the window of the stars at the phase "
+            f"({_PHASES[i]:+.3f}, {_PHASES[j]:+.3f}), so the file cannot be "
+            'compared with the stars. Check the file, or use wings: "file".',
+            record=section,
+        )
 
     rings, shares = _annulus_means(
         cube, inner[selected], outer[selected], cores[_CENTRE, _CENTRE] / cores

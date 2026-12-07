@@ -206,13 +206,13 @@ tests/test_preparation_psf_domain.py::test_a_move_by_half_a_fine_sample_leaves_t
 tests/test_preparation_psf_domain.py::test_the_exact_effective_moffat_psfs_have_the_reference_widths  be2aa407bb51
 tests/test_preparation_psf_from_file.py::test_a_centre_declared_off_the_window_centroid_is_recentred  9eadb670d0d3
 # 2026-12-07: its stars are spread over the sub-pixel phases, as the ratio of the stars to a file
-# now reads the file over the annuli of the rings; its measured numbers changed with it.
+# now reads the file over the annuli of the rings.
 tests/test_preparation_psf_from_file.py::test_a_declared_reach_blends_the_stars_in_out_to_the_corners_of_every_support  610b97374b82
 # 2026-12-06: the tolerance of the encircled energy at 1, 2 and 3 arcsec goes from 1e-3 to the
 # bound of the lattice discrepancy of the far wing that the test computes, about 2e-4.
 tests/test_preparation_psf_from_file.py::test_a_far_wing_holds_the_encircled_energy_of_its_table  b5064849bc5e
 # 2026-12-07: its stars are spread over the sub-pixel phases, as the ratio of the stars to a file
-# now reads the file over the annuli of the rings; its measured numbers changed with it.
+# now reads the file over the annuli of the rings.
 tests/test_preparation_psf_from_file.py::test_a_far_wing_leaves_the_kernel_inside_its_blend_unchanged  01096605c6f9
 # 2026-12-07: its stars are spread over the sub-pixel phases, as the ratio of the stars to a file
 # now reads the file over the annuli of the rings; its measured numbers changed with it.
@@ -220,7 +220,7 @@ tests/test_preparation_psf_from_file.py::test_a_file_with_wrong_wings_is_rescale
 tests/test_preparation_psf_from_file.py::test_a_finer_file_of_the_same_psf_passes_the_guard  6a9054ee967a
 tests/test_preparation_psf_from_file.py::test_a_full_size_conversion  11c6a06e63c9
 # 2026-12-07: its stars are spread over the sub-pixel phases, as the ratio of the stars to a file
-# now reads the file over the annuli of the rings; its measured numbers changed with it.
+# now reads the file over the annuli of the rings.
 tests/test_preparation_psf_from_file.py::test_a_truncated_file_receives_the_wings_of_the_stars  ea0fee45f9c7
 tests/test_preparation_psf_from_file.py::test_an_asymmetric_file_is_recentred_on_its_window_centroid  2450876fa218
 tests/test_preparation_psf_from_file.py::test_an_even_file_needs_its_half_sample_centre  686b6f160de4
@@ -232,16 +232,17 @@ tests/test_preparation_psf_from_file.py::test_native_files_stay_within_the_bound
 tests/test_preparation_psf_from_file.py::test_optical_files_convert_to_the_exact_cube  ae8c15ef5f6b
 tests/test_preparation_psf_from_file.py::test_stars_at_random_phases_give_the_ratio_of_their_psf_to_the_file  84fdb656b516
 # 2026-12-07: its stars are spread over the sub-pixel phases, as the ratio of the stars to a file
-# now reads the file over the annuli of the rings; its measured numbers changed with it.
+# now reads the file over the annuli of the rings.
 tests/test_preparation_psf_from_file.py::test_stars_equal_to_the_file_give_a_ratio_of_one  825c30b1e2f3
 tests/test_preparation_psf_from_file.py::test_the_cube_of_the_alternative_far_wing_is_kept_by_its_digest  1953c020bb2b
 tests/test_preparation_psf_from_file.py::test_the_floor_of_the_native_bound_holds_the_error_of_the_blend  a510e73bc9fd
 tests/test_preparation_psf_from_file.py::test_the_guard_refuses_files_too_coarse_for_their_psf  80dfb7bc0179
 # 2026-12-07: its stars are spread over the sub-pixel phases, as the ratio of the stars to a file
-# now reads the file over the annuli of the rings; its measured numbers changed with it.
+# now reads the file over the annuli of the rings; its expected flux takes F_0 from the record.
 tests/test_preparation_psf_from_file.py::test_the_negative_rings_of_the_stars_are_recorded_with_the_wings  5c703d6fee8e
 tests/test_preparation_psf_from_file.py::test_the_orientation_takes_a_feature_where_the_declarations_say  0e4f57a77b21
-tests/test_preparation_psf_from_file.py::test_the_rings_of_a_file_are_its_means_over_their_annuli  bf5edebda8d0
+tests/test_preparation_psf_from_file.py::test_the_rings_of_a_file_are_its_means_over_their_annuli  658d582cefb6
+tests/test_preparation_psf_from_file.py::test_the_rings_of_the_ratio_lie_inside_the_square_of_the_support  24b58b934336
 # 2026-12-07: its stars are spread over the sub-pixel phases, as the ratio of the stars to a file
 # now reads the file over the annuli of the rings; its measured numbers changed with it.
 tests/test_preparation_psf_from_file.py::test_the_wings_follow_the_stars_per_unit_window_flux_of_the_kernel  993f1da920f7

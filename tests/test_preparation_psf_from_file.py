@@ -43,6 +43,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -1414,7 +1415,10 @@ def _rings(cube, inner, outer, window_half_size):
     stars spread over the pixel see the PSF over the whole annulus: the 121
     phases pooled, each pixel weighted by the share of its cell of 1/11 px
     that lies inside the ring along the radius, each phase over its flux in
-    the window, as each star is taken over its own.
+    the window, as each star is taken over its own. This repeats the
+    estimator of the route, so the tests built on it check the rest of the
+    route; the truth tests of stars at random phases check the estimator
+    itself against closed forms.
     """
     half = cube.shape[-1] // 2
     window = slice(half - window_half_size, half + window_half_size + 1)
@@ -2347,6 +2351,27 @@ def _two_gaussians_file(weight=None, half=60):
     return values / FAR_N**2
 
 
+def _two_gaussians_annuli(inner, outer):
+    """Return the means of the effective PSF of the tests of stars at random
+    phases over the annuli from ``inner`` to ``outer`` px, by the trapezoidal
+    rule in radius (401 points) and in angle (720 points) of its closed
+    form."""
+    angle = np.linspace(0.0, 2.0 * math.pi, 721)[:-1]
+    means = []
+
+    for low, high in zip(inner, outer):
+        radius = np.linspace(low, high, 401)
+        values = _two_gaussians(
+            radius[None, :] * np.cos(angle)[:, None],
+            radius[None, :] * np.sin(angle)[:, None],
+        )
+        means.append(
+            trapezoid(values.mean(axis=0) * radius, radius) / ((high**2 - low**2) / 2)
+        )
+
+    return np.array(means)
+
+
 def _stars_at_random_phases(phases, cell=129):
     """Return an image of stars of the PSF of the tests of stars at random
     phases, of flux 1000, one in each cell of ``cell`` px, eight cells to a
@@ -2407,21 +2432,62 @@ def test_the_rings_of_a_file_are_its_means_over_their_annuli() -> None:
     means, weights = from_file._annulus_means(
         cube, inner, outer, np.ones((SUBPIXEL_FACTOR, SUBPIXEL_FACTOR))
     )
-    angle = np.linspace(0.0, 2.0 * math.pi, 721)[:-1]
-    expected = []
-
-    for low, high in zip(inner, outer):
-        radius = np.linspace(low, high, 401)
-        values = _two_gaussians(
-            radius[None, :] * np.cos(angle)[:, None],
-            radius[None, :] * np.sin(angle)[:, None],
-        )
-        expected.append(
-            trapezoid(values.mean(axis=0) * radius, radius) / ((high**2 - low**2) / 2)
-        )
 
     assert np.all(weights > 0.0)
-    assert np.abs(means / np.array(expected) - 1.0).max() <= 3e-4
+    assert np.abs(means / _two_gaussians_annuli(inner, outer) - 1.0).max() <= 3e-4
+
+
+def test_the_rings_of_the_ratio_lie_inside_the_square_of_the_support() -> None:
+    """The ratio of the stars to a file on a support of 33 px, whose square
+    the 121 phases sample out to 16.5 px from the centre along the axes.
+
+    The cube is the effective PSF of the tests of stars at random phases at the
+    121 phases on 33 px, each phase of unit sum, and the file covers the
+    support. The stars give its means over the annuli of rings of 1 px from 8
+    to 24 px, from its closed form, times the mean over the phases of the
+    inverse of its flux in the window of half-size 13 px, with errors of 1 %.
+    A ring that ends beyond 16.5 px loses the outer part of its annulus where
+    the support cuts it, and its mean comes out too high: the ring from 16 to
+    17 px moved c0 by -2.6e-3 and c1 by -1.6e-2. Independent answers: the
+    rings of the ratio end within 16.5 px, c0 = 1 within 3e-4 (+3.7e-5 here)
+    and c1 = 0 within 1e-3 (-1.7e-4).
+    """
+    offsets = np.arange(33, dtype=float) - 16.0
+    exact = np.array(
+        [
+            [
+                _two_gaussians(
+                    offsets[None, :] + PHASES[i], offsets[:, None] + PHASES[j]
+                )
+                for i in range(SUBPIXEL_FACTOR)
+            ]
+            for j in range(SUBPIXEL_FACTOR)
+        ]
+    )
+    windows = exact[:, :, 3:30, 3:30].sum(axis=(-2, -1))
+    edges = np.arange(8.0, 25.0)
+    inner, outer = edges[:-1], edges[1:]
+    value = _two_gaussians_annuli(inner, outer) * np.mean(1.0 / windows)
+    profile = StarProfile(
+        radius=(2.0 / 3.0) * (outer**3 - inner**3) / (outer**2 - inner**2),
+        value=value,
+        error=0.01 * value,
+        window_half_size=13,
+        correlation_factor=1.0,
+        n_stars=20,
+        inner=inner,
+        outer=outer,
+    )
+
+    _, record = wings_from_stars(
+        exact / exact.sum(axis=(-2, -1), keepdims=True),
+        profile,
+        footprint_radius=40.0,
+    )
+
+    assert profile.outer[record["rings_used"]].max() <= 16.5
+    assert abs(record["ratio"]["c0"] - 1.0) <= 3e-4
+    assert abs(record["ratio"]["c1"]) <= 1e-3
 
 
 def test_stars_at_random_phases_give_the_ratio_of_their_psf_to_the_file(
@@ -2630,6 +2696,27 @@ def test_a_window_flux_that_cannot_be_found_or_a_short_profile_stops(
 
     with pytest.raises(PSFStageError, match="inside the farthest pixel"):
         wings_from_stars(exact, short, footprint_radius=40.0, reach=14.0)
+
+
+def test_a_phase_whose_core_holds_no_light_stops(psf_reference, truths) -> None:
+    # The ratio puts each phase on the flux of its core in the window of the
+    # stars, (1 - b1) K within 8 px of its centre: a phase whose core holds no
+    # light there cannot be compared with the stars, and the stage stops,
+    # naming the phase, before any division by that flux.
+    exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
+    edges = np.arange(8.0, 32.0)
+    profile = _star_profile(exact, edges[:-1], edges[1:])
+    offsets = np.arange(65) - 32
+    hollow = exact.copy()
+    hollow[0, 0][
+        np.hypot(offsets[None, :] + PHASES[0], offsets[:, None] + PHASES[0]) < 8.0
+    ] = 0.0
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+
+        with pytest.raises(PSFStageError, match=r"phase \(-0\.455, -0\.455\)"):
+            wings_from_stars(hollow, profile, footprint_radius=40.0)
 
 
 def test_a_reach_is_refused_outside_its_range(
