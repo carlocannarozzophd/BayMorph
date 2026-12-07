@@ -2184,7 +2184,9 @@ def test_the_wings_follow_the_stars_per_unit_window_flux_of_the_kernel(
     0.98810 of the kernel's in the window of 24 px, the light that the
     padded file lacks beyond its model: normalising the stars by it, as
     before, gave c0 0.98845, the light at 8 to 16 px 1.0 per cent low and
-    the two files 1.4e-3 of the peak apart.
+    the two files 1.4e-3 of the peak apart. The zero phase of this centred
+    PSF holds the largest window flux of the 121 phases, F_0 within
+    rounding, the one computed in closed form and the other at its phase.
     """
     padded = _write(tmp_path, _padded_values(), "padded.fits")
     unpadded = _write(tmp_path, _far_file(), "unpadded.fits")
@@ -2207,7 +2209,6 @@ def test_the_wings_follow_the_stars_per_unit_window_flux_of_the_kernel(
         return runs[name, window].record["wings"]["ratio"]["c0"]
 
     first, second = runs["padded", 24], runs["unpadded", 24]
-    flux = first.record["wings"]["window_flux"]
 
     assert np.abs(first.cube - second.cube).max() <= 1e-8 * second.cube.max()
     assert abs(c0("padded", 24) - c0("unpadded", 24)) <= 1e-7
@@ -2217,9 +2218,13 @@ def test_the_wings_follow_the_stars_per_unit_window_flux_of_the_kernel(
     )
     assert abs(c0("padded", 24) - 1.0) <= 1e-3
     assert abs(first.cube[5, 5][band].sum() / exact[band].sum() - 1.0) <= 1e-3
+
+    flux = first.record["wings"]["window_flux"]
+
     assert flux["file_share"] == pytest.approx(flux["file"] / flux["kernel"])
     assert 0.98 < flux["file_share"] < 0.99
-    assert flux["phases"][0] <= flux["kernel"] <= flux["phases"][1]
+    assert flux["kernel"] == pytest.approx(flux["phases"][1], rel=1e-12)
+    assert flux["phases"][0] < flux["kernel"]
 
 
 def test_a_file_with_wrong_wings_is_rescaled_to_the_stars(
@@ -2288,6 +2293,8 @@ def test_a_far_wing_leaves_the_kernel_inside_its_blend_unchanged(
 
     assert far.record["wings"]["profile_end"] == FAR_START + FAR_WING_RING
     assert alone.record["wings"]["profile_end"] is None
+    assert far.record["wings"]["profile_ends"]["kernel_zero_beyond"] is None
+    assert alone.record["wings"]["profile_ends"]["kernel_zero_beyond"] == 64.0
 
     for j in range(SUBPIXEL_FACTOR):
         for i in range(SUBPIXEL_FACTOR):
@@ -2344,12 +2351,61 @@ def test_the_band_and_the_blend_move_with_the_reach(psf_reference, truths) -> No
         ).tolist()
         assert np.allclose(cube[5, 5][beyond], expected, rtol=1e-12, atol=0.0)
 
+        # The kernel ends where the profile of the stars ends, at its last
+        # ring edge, 31 px.
+        ends = record["profile_ends"]
+
+        assert ends["radius"] == ends["kernel_zero_beyond"] == 31.0
+        assert cube[5, 5][distance >= 31.0].max() == 0.0
+        assert cube[5, 5][(distance >= 30.0) & (distance < 31.0)].min() > 0.0
+        assert ends["support_share_beyond"] == (
+            np.count_nonzero(distance > 31.0) / distance.size
+        )
+
     _, plain = wings_from_stars(exact, profile, footprint_radius=40.0)
 
     assert plain["reach"] == 40.0 and plain["reach_source"] == "array"
     assert plain["band"] == [8.0, 38.0]
     assert plain["blend_radii"]["footprint"] is None
     assert plain["rings_used"] == list(range(len(edges) - 1))
+    assert plain["profile_ends"]["kernel_zero_beyond"] is None
+
+
+def test_a_window_flux_that_cannot_be_found_or_a_short_profile_stops(
+    psf_reference, truths
+) -> None:
+    # A profile of the stars whose rings beyond 12 px hold 2200 times the
+    # light of the PSF, beyond the band of the ratio of a reach of 14 px,
+    # puts more than all of the window's light beyond the core: the window
+    # flux of the kernel cannot be found, and the stage stops with its
+    # numbers. A profile that ends at 18 px, inside the farthest
+    # pixel of a window of half-size 13, 19.09 px, would leave light of the
+    # stars out of that flux: the stage stops before.
+    exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
+    edges = np.arange(8.0, 32.0)
+    profile = _star_profile(exact[5, 5], edges[:-1], edges[1:])
+    swollen = StarProfile(
+        radius=profile.radius,
+        value=np.where(profile.radius > 12.0, 2.2e3, 1.0) * profile.value,
+        error=profile.error,
+        window_half_size=profile.window_half_size,
+        correlation_factor=profile.correlation_factor,
+        n_stars=profile.n_stars,
+        inner=profile.inner,
+        outer=profile.outer,
+    )
+
+    with pytest.raises(PSFStageError, match="window flux of the kernel") as stop:
+        wings_from_stars(exact, swollen, footprint_radius=40.0, reach=14.0)
+
+    assert stop.value.record["window_flux"]["denominator"] <= 0.0
+
+    short = _star_profile(exact[5, 5], edges[:10], edges[1:11])
+
+    assert short.outer[-1] == 18.0
+
+    with pytest.raises(PSFStageError, match="inside the farthest pixel"):
+        wings_from_stars(exact, short, footprint_radius=40.0, reach=14.0)
 
 
 def test_a_reach_is_refused_outside_its_range(

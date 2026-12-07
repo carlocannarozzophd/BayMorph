@@ -3342,11 +3342,6 @@ def psf_at_target(
     )
     size = check.modes["size"]
     size_mean = size.get("mean")
-
-    for name in ("mean", "se"):
-        if size.get(name) is not None:
-            _finite(f"the {name} of the size mode", size[name])
-
     # A PSF made from the stars carries the square of the mean of its size
     # mode, the build's own offset, whatever its state, and not its standard
     # error, which holds the scatter that tau and the plane carry.

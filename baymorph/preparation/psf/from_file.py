@@ -535,7 +535,8 @@ class PSFFile:
         point, ``aperture_arcsec``, the share of the flux in it that falls
         within the support, ``share_within_support``, in ``(0, 1]``, and so,
         with ``wings: "stars"``, within the radius beyond which the kernel is
-        zero, which the wings record as ``profile_ends``; and
+        zero, which the wings record as ``profile_ends``, the support itself
+        when none is recorded; and
         its ``source``; the flux convention of the product records them,
         that share as its ``factor``, declared. Refused with ``far_wing``,
         which measures that share.
@@ -888,8 +889,9 @@ def wings_rule() -> dict[str, Any]:
         "wings": (
             "ratio rings: the rings of the stars between ratio_inner_radius and "
             "reach - footprint_margin inside the support, reach the declared "
-            "reach of the file or else r_in; ratio = stars / file, each the ring "
-            "mean over the flux in the window of the stars; ratio(r) = c0 + c1 "
+            "reach of the file or else r_in; ratio = stars / file on each ring, the "
+            "stars' ring mean over their flux in their window and the file's over "
+            "F_0, the flux of the kernel in that window below; ratio(r) = c0 + c1 "
             "ln(r / r_ref) by weighted least squares, a constant with fewer than "
             "ratio_minimum_rings rings; kernel = (1 - b1) K + b1 ((1 - b2) "
             "ratio(d) K + b2 W(d)), b1 = clip((d - wing_start) / wing_blend, 0, "
@@ -906,8 +908,8 @@ def wings_rule() -> dict[str, Any]:
             "file's ring means, F_0 = sum_w (1 - b1) K / (1 - sum_w b1 [(1 - b2) "
             "ratio_1 K + b2 s]) at the zero phase, so that the file enters only "
             "within its reach; each phase normalised to unit sum; the flux that "
-            "setting the "
-            "negative rings of W to zero adds to the zero phase, as a share of "
+            "setting the negative rings of W to zero adds to the zero phase, as a "
+            "share of "
             "its sum before the normalisation, recorded, with a warning above "
             "negative_rings_limit"
         ),
@@ -1044,8 +1046,12 @@ def rule() -> dict[str, Any]:
             "support, |x| and |y| at most h + 1/2, from ratio_inner_radius on: "
             "the samples that the band of the ratio and the kernel take from the "
             "file, which the zero padding beyond its model would replace; the "
-            "search catches padding, not a taper, so the reach is declared where "
-            "the model of the file ends"
+            "search stops on any exact zero, from padding, clipped negatives or "
+            "underflow, and the stop names the largest reach that leaves them "
+            "out, floored to three decimals, largest_reach, None when no reach "
+            "above ratio_inner_radius + footprint_margin does; it catches "
+            "padding, not a taper, so the reach is declared where the model of "
+            "the file ends"
         ),
         "far_wing_blend": FAR_WING_BLEND,
         "far_wing_ring": FAR_WING_RING,
@@ -1089,7 +1095,9 @@ def rule() -> dict[str, Any]:
             "flux_reference gives its aperture, its source and factor = its "
             "share_within_support, applied in the same way, factor_alternative "
             "None, declared true; otherwise every value is None but applied and "
-            "declared, false: the fitted flux is the flux within the support"
+            "declared, false: the fitted flux is the flux within the support, and "
+            "with the wings of the stars within the radius beyond which the "
+            "kernel is zero"
         ),
         **wings_rule(),
     }
@@ -2582,8 +2590,12 @@ def _check_reach(
     from ``RATIO_INNER_RADIUS`` on: the samples that the band of the ratio
     and the kernel take from the file. Beyond a declared reach the profile
     of the stars replaces the file, so zeros there are the padding the
-    declaration leaves out. The search catches a file padded with zeros
-    beyond its model, not one tapered to zero.
+    declaration leaves out. The search stops on any exact zero, from
+    padding, from negative values clipped to zero or from underflow, and
+    names the largest reach that leaves them out, ``largest_reach``, None
+    when no reach above ``RATIO_INNER_RADIUS + FOOTPRINT_MARGIN`` does; it
+    catches a file padded with zeros beyond its model, not one tapered to
+    zero.
     """
     declared = declarations.reach
     reach = footprint if declared is None else float(declared)
@@ -2643,7 +2655,7 @@ def _check_reach(
         allowed = _floored(min(nearest, footprint))
         least = RATIO_INNER_RADIUS + FOOTPRINT_MARGIN
         section["nearest_zero"] = nearest
-        section["largest_reach"] = allowed
+        section["largest_reach"] = allowed if allowed > least else None
 
         if allowed > least:
             remedy = (
@@ -2671,12 +2683,12 @@ def _check_reach(
             if square
             else f"within r_in = {reach:.3f} px of its centre"
         )
+        lead = "Declare the file's reach, that radius. " if allowed > least else ""
         raise PSFStageError(
             f"The file holds {count} samples exactly equal to zero {where}, from "
             f"{RATIO_INNER_RADIUS:g} px on, the nearest at {nearest:.3f} px: the "
             "zero padding of a file beyond its model, so that r_in is not the "
-            "radius out to which it holds the PSF. Declare the file's reach, that "
-            f"radius. {remedy}",
+            f"radius out to which it holds the PSF. {lead}{remedy}",
             record=record,
         )
 
@@ -2736,11 +2748,12 @@ def wings_from_stars(
     normalised to unit sum. The file's two-dimensional structure, its spikes
     and asymmetries, is kept inside its reach.
 
-    Two limits of the profile of the stars: interpolated linearly between
-    the means of its rings, it puts slightly too much light in a convex wing
-    where the rings widen, up to about one per cent of the light of a steep
-    wing beyond 16 px; and its rings are sigma-clipped means of the stars
-    while the file's are plain means, which can lower the ratio by a
+    Two limits: the profile of the stars, interpolated linearly between the
+    means of its rings, puts too much light in a convex wing where the rings
+    widen, about one per cent beyond 16 px for an HST wing falling as
+    ``r**-2.9`` and up to 2.6 per cent for a steeper one, as ``r**-4.5``, in
+    both ways; and its rings are sigma-clipped means of the stars while the
+    file's are plain means, which can lower the ratio of this way by a
     fraction of a per cent at 8 to 10 px.
 
     A check of the wings can rebuild the result with a profile that leaves
@@ -2785,8 +2798,9 @@ def wings_from_stars(
         the blend at the reach, None when no blend applies, a declared reach
         beyond the corners of the support recorded although ``b2`` is zero
         there); ``profile_ends``, the radius where the profile of the stars
-        ends, the radius beyond which the kernel is zero and the share of
-        the support beyond it; the flux the profile of the stars adds beyond
+        ends, the radius beyond which the kernel is zero, None when the file
+        covers the square of the support or a far wing continues it, and the
+        share of the support beyond it; the flux the profile of the stars adds beyond
         the reach, the flux that setting its negative rings to zero adds to
         the zero phase, ``negative_rings_flux``, and the encircled energy of
         the zero phase at :data:`ENCIRCLED_RADII`.
@@ -2868,6 +2882,18 @@ def wings_from_stars(
     distance = _blend_distance(side, (0.0, 0.0))
     inner = star_profile.inner
     outer = star_profile.outer
+    corner = (window_half + 0.5) * math.sqrt(2.0)
+
+    if float(outer[-1]) < corner:
+        raise PSFStageError(
+            f"The profile of the stars ends at {float(outer[-1]):g} px, inside the "
+            f"farthest pixel of their window, {corner:.2f} px from its centre: the "
+            "flux of the kernel in that window would miss the light of the stars "
+            "beyond the profile, and every wing would come out too low. Measure "
+            "the profile out to the corners of the window, or use a smaller "
+            "window.",
+            record=section,
+        )
     used = (inner >= band[0]) & (outer <= band[1]) & (outer <= half + 1)
     section["rings_used"] = np.flatnonzero(used).tolist()
 
@@ -2970,8 +2996,23 @@ def wings_from_stars(
         )
 
     window_flux = numerator / denominator
+    # The coefficients in the units of the kernel, c = F_0 c_1, with their
+    # covariance propagated through F_0, which depends on c_1 through the
+    # light of the rescaled file in the window: J = F_0 I + c_1 grad(F_0)^T.
+    rescaled = core * (1.0 - beyond) * zero
+    gradient = (window_flux / denominator) * np.array(
+        [
+            float(rescaled[window, window].sum()),
+            float(
+                (rescaled * np.log(np.maximum(distance, WING_START) / reference))[
+                    window, window
+                ].sum()
+            ),
+        ]
+    )
+    jacobian = window_flux * np.eye(2) + np.outer([c0, c1], gradient)
+    covariance = jacobian @ covariance @ jacobian.T
     c0, c1 = window_flux * c0, window_flux * c1
-    covariance = window_flux**2 * covariance
     section["file_profile"] = (rings / window_flux).tolist()
     section["ratio"] = {
         "model": model,
@@ -3069,8 +3110,9 @@ def wings_from_stars(
     zero = result[_CENTRE, _CENTRE]
     distance = _blend_distance(side, (0.0, 0.0))
     # Beyond this radius the kernel is zero: the profile of the stars ends
-    # there, and with a blend at the reach the file ends at the reach.
-    outermost = max(last, reach) if blend_at_reach else None
+    # there, and with a blend at the reach the file ends at the reach. A far
+    # wing, which ends the profile at profile_end, continues the kernel.
+    outermost = max(last, reach) if blend_at_reach and end is None else None
     section["profile_ends"] = {
         "radius": last,
         "kernel_zero_beyond": outermost,
@@ -3083,7 +3125,9 @@ def wings_from_stars(
             "image pixels; support_share_beyond, the share of the pixels of the "
             "support, at the zero phase, beyond kernel_zero_beyond, where the "
             "kernel is zero: the flux within the support is the flux within that "
-            "radius"
+            "radius; kernel_zero_beyond and support_share_beyond None when the "
+            "file covers the square of the support or a far wing continues the "
+            "kernel beyond profile_end"
         ),
     }
     section["stars_flux_beyond_footprint"] = added
@@ -3091,13 +3135,14 @@ def wings_from_stars(
         f"{limit:g}": float(zero[distance <= limit].sum()) for limit in ENCIRCLED_RADII
     }
     section["unit"] = (
-        "pixels for radii; the flux added beyond the reach as a share of the flux "
-        "of the kernel's zero phase before the final normalisation; "
-        "negative_rings_flux, the flux that setting the negative rings of the "
-        "profile of the stars to zero adds to the zero phase, as a share of its "
-        "sum before the final normalisation; the ratio, its errors and its "
-        "coefficients, the ratio of the stars to the file per unit window flux "
-        "of the kernel, 1 for a correct file"
+        "pixels for radii; the flux added beyond the reach, in the units of the "
+        "converted file's zero phase, of unit sum; negative_rings_flux, the "
+        "flux that setting the negative rings of the profile of the stars to "
+        "zero adds to the zero phase, as a share of its sum before the final "
+        "normalisation; the ratio, its errors and its coefficients, the ratio "
+        "of the stars to the file per unit window flux of the kernel, 1 for a "
+        "correct file, the errors of the rings at a fixed F_0 and the "
+        "covariance of the coefficients propagated through F_0"
     )
 
     return result, section

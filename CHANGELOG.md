@@ -108,49 +108,47 @@ and the project follows Semantic Versioning in spirit.
 * The way from a file of the PSF stage takes three new declarations of
   `PSFFile`. `reach` is the radius out to which a file padded with zeros
   beyond its model holds the PSF: the ratio of the profile of the stars to
-  the file is fitted only inside it, and the profile of the stars is
-  blended in at it, by radius, on every support, out to the corners of the
-  square. The profile of the stars, per unit flux in their window, is taken
-  per unit flux of the kernel itself in that window, so that the file enters
-  the kernel only within its reach; taken per unit window flux of the file,
+  the file is fitted only inside it, and the profile of the stars is blended
+  in at it, by radius, on every support, out to the corners of the square.
+  The profile of the stars, per unit flux in their window, is taken per unit
+  flux of the kernel itself in that window, so that the file enters the
+  kernel only within its reach; taken per unit window flux of the file,
   which holds its padding or its taper there, it would scale every wing by
-  the share of the window's light that the file holds. The wings record
-  the radius beyond which the kernel is zero, so that the flux within the
-  support is the flux within that radius. A file that holds a sample exactly
-  equal to zero within its reach, or, without a declared reach, where the
-  stars are compared with it or the kernel takes it, stops the stage, which
-  names the largest reach that leaves those zeros out; the search stops on
-  any exact zero and catches a file padded with zeros, not one tapered to
-  zero. Two limits of the profile of the stars, in both ways: interpolated
-  linearly between the means of its rings, it puts up to about one per cent
-  too much light in a steep wing beyond 16 px; and its sigma-clipped rings
-  can lower its ratio to a file by a fraction of a per cent at 8 to 10 px.
-  `far_wing` continues the PSF beyond the reach of the
-  stars from a published encircled energy that the caller declares, with
+  the share of the window's light that the file holds. Without a far wing,
+  the wings record the radius beyond which the kernel is zero, so that the
+  flux within the support is the flux within that radius. A file that holds
+  a sample exactly equal to zero within its reach, or, without a declared
+  reach, where the stars are compared with it or the kernel takes it, stops
+  the stage, which names the largest reach that leaves those zeros out; the
+  search stops on any exact zero and catches a file padded with zeros, not
+  one tapered to zero. Two limits: the profile of the stars, interpolated
+  linearly between the means of its rings, puts too much light in a convex
+  wing, in both ways, about one per cent beyond 16 px for an HST wing
+  falling as `r^-2.9` and up to 2.6 per cent for a steeper one, as `r^-4.5`;
+  and its sigma-clipped rings can lower its ratio to a file by a fraction of
+  a per cent at 8 to 10 px. `far_wing` continues the PSF beyond the reach of
+  the stars from a published encircled energy that the caller declares, with
   its source, its effective wavelength or the reason none is given, and the
-  radius where the far wing starts; the package holds no table. The far
-  wing is the surface brightness `EE'(r) / (2 pi r)` of a monotone
-  interpolation of
-  the table, its amplitude set so that the kernel holds the encircled energy
-  of the table within that radius, the far wing inside it counted by its
-  integral, and the profile of the stars is used only out to it, so that a
-  kernel of 257 px can take the profile measured with the settings of the
+  radius where the far wing starts; the package holds no table. The far wing
+  is the surface brightness `EE'(r) / (2 pi r)` of a monotone interpolation
+  of the table, its amplitude set so that the kernel holds the encircled
+  energy of the table within that radius, the far wing inside it counted by
+  its integral, and the profile of the stars is used only out to it, so that
+  a kernel of 257 px can take the profile measured with the settings of the
   129 px kernel. The record keeps the surface brightness of the kernel and
   of the far wing where they meet, with a warning when they differ by more
   than a quarter, and the light beyond the support, with a warning above
   0.005; an alternative table gives its share of the flux and the digest of
-  its kernel beside the first.
-  Every product of the stage records its flux convention,
-  `flux_convention`, with the same keys in every form:
+  its kernel beside the first. Every product of the stage records its flux
+  convention, `flux_convention`, with the same keys in every form:
   `reference_aperture_arcsec`, `source`, `factor`, `factor_alternative`,
   `applied` and `declared`. With a far wing, `factor` is the share of the
-  flux in the reference aperture of the table that falls within the
-  support, by which the fitted flux is divided in the reporting; with a
-  declared `flux_reference`, `factor` is its declared share, applied in the
-  same way; otherwise, as for the way from the stars, `factor` is None and
-  the fitted flux is the flux within the support. The rules of the wings,
-  which enter the identities of the products of both ways, change with
-  them.
+  flux in the reference aperture of the table that falls within the support,
+  by which the fitted flux is divided in the reporting; with a declared
+  `flux_reference`, `factor` is its declared share, applied in the same way;
+  otherwise, as for the way from the stars, `factor` is None and the fitted
+  flux is the flux within the support. The rules of the wings, which enter
+  the identities of the products of both ways, change with them.
 * `baymorph.preparation.noise`, the noise stage of the new preparation, under
   construction like the rest of `baymorph.preparation`: neither the runner
   nor the command line uses it yet. `measure_noise` sets, for one image, the
