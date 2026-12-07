@@ -232,7 +232,8 @@ the same region it tests whether light of sources beyond their masks
 changes the correlation (its sum up to lag 2 on three nested sky regions)
 and whether a
 large-scale sky field lies beyond lag 8 (its mean at the lags 9 to 16); when
-either test fires, the fit uses the `field_separated` kernel and
+the first test does not pass, an inconclusive result included, or the second
+fires, the fit uses the `field_separated` kernel and
 `noise.field_widths_mandatory` is True: the widths of the large-scale sky
 field are then mandatory for a fit of the image. The order is the first of
 24, 48, 64 and 96 neighbours whose reported widths fall short of the exact

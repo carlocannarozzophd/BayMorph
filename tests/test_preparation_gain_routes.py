@@ -1023,12 +1023,12 @@ def test_the_scatter_of_the_weight_witness_matches_independent_white_skies() -> 
 def test_the_weight_witness_does_not_depend_on_the_level_of_the_sky() -> None:
     # One image of white noise whose variance follows weights varying by 20
     # per cent, on a sky of 100 x 100 pixels, plus a level of 0, 5 and 20
-    # standard deviations of the noise at the mean weight. The tolerance is the
-    # scatter of ln F_w itself, 2 sqrt(1.3605 / N) = 0.023 on N = 10 000
-    # pixels, 1.3605 / N the variance of the scaled median absolute deviation
-    # of normal values: the bracket judges the witness with its scatter.
-    # Whitened without the subtraction of its level, this image would move
-    # ln F_w by -0.04 and -0.71.
+    # standard deviations of the noise at the mean weight. The level is taken
+    # off before the image is whitened, so it leaves F_w unchanged up to
+    # rounding (4e-15 here): the test holds that exact property. Whitened
+    # without the subtraction of its level, this image would move ln F_w by
+    # -0.04 and -0.71, against a scatter of ln F_w of 2 sqrt(1.3605 / N) =
+    # 0.023 on N = 10 000 pixels.
     rng = np.random.default_rng(3)
     shape = (140, 140)
     sky = np.zeros(shape, dtype=bool)
@@ -1036,7 +1036,6 @@ def test_the_weight_witness_does_not_depend_on_the_level_of_the_sky() -> None:
     yy, xx = np.indices(shape)
     weight = 1000.0 * (1.0 + 0.2 * np.sin(xx / 7.0) * np.cos(yy / 11.0))
     noise = rng.normal(0.0, 1.0, shape) / np.sqrt(weight)
-    scatter = 2.0 * math.sqrt(1.3605 / np.count_nonzero(sky))
     factors = [
         gain_routes._weight_witness(
             noise + level / math.sqrt(1000.0), weight, sky, 1.0, []
@@ -1045,7 +1044,7 @@ def test_the_weight_witness_does_not_depend_on_the_level_of_the_sky() -> None:
     ]
 
     for factor in factors[1:]:
-        assert abs(math.log(factor / factors[0])) <= scatter
+        assert factor == pytest.approx(factors[0], rel=1e-9)
 
 
 def test_the_scatter_of_the_sky_witness_matches_independent_resampled_skies() -> None:

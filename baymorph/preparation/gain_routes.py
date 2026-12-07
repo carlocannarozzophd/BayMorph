@@ -1894,7 +1894,7 @@ def drizzle_gain(
             "The circulant embedding of the correlation of the sky region set "
             f"{embedding['negative_share']:.0%} of its eigenvalues to zero, which "
             "raised the variance of the simulated skies of the scatter of the "
-            f"witnesses by {embedding['variance_after_clipping'] - 1.0:.0%}, more "
+            f"witnesses by {embedding['variance_after_clipping'] - 1.0:.1%}, more "
             f"than {EMBEDDING_CLIPPING_NOTE:.0%}: those skies do not have the "
             "measured correlation, and the scatter of the witnesses is uncertain "
             f"(the sky region has as few as {correlation['pair_minimum']} pixel "
@@ -3467,10 +3467,8 @@ def _weight_factor(
     The level is the median of the image, not a median weighted by the
     weights: the noise of every pixel is symmetric about the level, whatever
     its weight, so the plain median estimates the level without bias, and an
-    error of the level changes ``F_w`` only at second order; it does not
-    depend on the weights, so ``F_w`` stays proportional to ``1 / s`` when
-    the weights are scaled by ``s``; and the test of error weights takes the
-    sky level in the same way.
+    error of the level changes ``F_w`` only at second order; and the test of
+    error weights takes the sky level in the same way.
     """
     values = image[pixels]
     scale = robust_sigma((values - np.median(values)) * np.sqrt(weight[pixels]))

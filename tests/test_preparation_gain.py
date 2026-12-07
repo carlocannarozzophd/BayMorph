@@ -1130,8 +1130,10 @@ def test_leaving_compact_structure_out_removes_the_bias_of_knots(
     # 1.5 pixels, noise-free, seeds 0, 1 and 2: the mean of the corrected
     # ln(g4 / g) of an independent noise-free emulation of the estimator.
     # With the windows whose centre the detector of the code leaves out, it
-    # lies within 0.005 of zero (the same emulation with its own detector
-    # gave +0.0003 at each contrast). Without them it is the bias that the
+    # lies within 0.001 of zero (the same emulation with its own detector
+    # gave +0.0003 at each contrast), so that the bias the docstring of
+    # measured_gain states, within 0.03 per cent, is held by a tolerance of a
+    # third of the smallest bias removed. Without them it is the bias that the
     # exclusion removes, -0.0097, -0.0227 and -0.0359 at the contrasts 0.4,
     # 0.8 and 1.6 in that emulation, reproduced within 0.001: the power of
     # the test.
@@ -1146,7 +1148,7 @@ def test_leaving_compact_structure_out_removes_the_bias_of_knots(
         kept.append(_emulated_bias(model, RESAMPLING, ~compact.excluded))
         all_windows.append(_emulated_bias(model, RESAMPLING, everywhere))
 
-    assert abs(float(np.mean(kept))) <= 0.005
+    assert abs(float(np.mean(kept))) <= 0.001
     assert float(np.mean(all_windows)) == pytest.approx(without, abs=0.001)
 
 
@@ -1173,7 +1175,8 @@ def test_on_native_pixels_leaving_the_cusp_out_removes_its_bias() -> None:
     # Gaussian of FWHM 2.3548 sqrt((2.5 / 2.3548)**2 + 1 / 12) = 2.59 pixels,
     # without knots. Its undersampled cusp biases the fourth differences: an
     # independent noise-free emulation of the estimator gives -3.38 per cent
-    # without the exclusion and -0.004 per cent with it. The detections grow
+    # without the exclusion and -0.004 per cent with it; the tolerance of
+    # 0.001 holds that to well under the bias removed. The detections grow
     # by ISOLATION_FWHM times the nominal FWHM, 5 pixels, as in that
     # emulation.
     sigma = math.sqrt((2.5 / 2.3548) ** 2 + 1.0 / 12.0)
@@ -1182,7 +1185,7 @@ def test_on_native_pixels_leaving_the_cusp_out_removes_its_bias() -> None:
         _expected_image(model, NATIVE), NATIVE, WHITE, ISOLATION_FWHM * 2.5
     )
 
-    assert abs(_emulated_bias(model, NATIVE, ~compact.excluded)) <= 0.005
+    assert abs(_emulated_bias(model, NATIVE, ~compact.excluded)) <= 0.001
     assert _emulated_bias(model, NATIVE, np.ones(model.shape, dtype=bool)) < -0.02
 
 

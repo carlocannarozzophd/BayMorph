@@ -135,18 +135,19 @@ and the project follows Semantic Versioning in spirit.
   and `field_separated`, and tests on simulated skies of the same region
   whether light of sources beyond their masks changes the correlation (its
   sum up to lag 2 on three nested sky regions) and whether a large-scale sky
-  field lies beyond lag 8 (its mean at the lags 9 to 16). When either test
-  fires, the kernel of the fit is the `field_separated` one and
-  `field_widths_mandatory` is True: the widths of the large-scale sky field
-  are then mandatory for a fit of the image. Otherwise the kernel is the
-  `autocovariance` one. The record gives the standard deviation of the sum of
-  the kernel. The order is the first of 24, 48, 64 and 96 neighbours whose
-  reported widths fall short of the exact ones by at most 5 per cent on a set
-  of templates, for the kernel and for 90 per cent of the kernels estimated
-  again on its simulated skies. When no order passes, the stage stops and
-  gives, for every order, the factor by which the exact widths exceed the
-  reported ones. The fit path builds the factorization with 24 neighbours,
-  and a warning says when the stage chooses more.
+  field lies beyond lag 8 (its mean at the lags 9 to 16). When the first test
+  does not pass, an inconclusive result included, or the second fires, the
+  kernel of the fit is the `field_separated` one and `field_widths_mandatory`
+  is True: the widths of the large-scale sky field are then mandatory for a
+  fit of the image. Otherwise the kernel is the `autocovariance` one. The
+  record gives the standard deviation of the sum of the kernel. The order is
+  the first of 24, 48, 64 and 96 neighbours whose reported widths fall short
+  of the exact ones by at most 5 per cent on a set of templates, for the
+  kernel and for 90 per cent of the kernels estimated again on its simulated
+  skies. When no order passes, the stage stops and gives, for every order,
+  the factor by which the exact widths exceed the reported ones. The fit path
+  builds the factorization with 24 neighbours, and a warning says when the
+  stage chooses more.
 * `baymorph.preparation.gain` and `baymorph.preparation.gain_routes`, the
   gain stage of the new preparation, also reached only from a script.
   `measure_gain` compares every route to the effective gain of the noise
@@ -201,8 +202,9 @@ and the project follows Semantic Versioning in spirit.
     this signal, brighter or darker, exceeds both five standard deviations of
     its noise and two per cent of the local smooth light, and the detections
     are grown by two FWHM of the PSF. On simulated galaxies of Sérsic index 4
-    at 300 times the sky variance, on resampled images with a PSF of FWHM 3
-    pixels and knots about the size of the PSF at 1.6 times the local light,
+    and an effective radius of 15 pixels, 300 times the sky variance at 6
+    pixels from the centre, on resampled images with a PSF of FWHM 3 pixels
+    and knots about the size of the PSF at 1.6 times the local light,
     the gain came out about 3 per cent low without the exclusion: the route's
     own check of the structure refused it in 147 of 200 images, and in the 17
     where it voted the gain was 3.1 per cent low on average. With the exclusion

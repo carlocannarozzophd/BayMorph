@@ -2135,7 +2135,8 @@ def measured_gain(
     numbers of the detector; a route that stops before the detector runs
     has no such block.
 
-    On simulated galaxies of Sérsic index 4 at 300 times the sky variance, on
+    On simulated galaxies of Sérsic index 4 and an effective radius of 15
+    pixels, 300 times the sky variance at 6 pixels from the centre, on
     resampled noise with a PSF of FWHM 3 pixels, knots about the size of the
     PSF at 1.6 times the local light lowered the gain by about 3 per cent
     without the exclusion: the check of the structure refused 147 of 200
