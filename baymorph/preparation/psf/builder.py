@@ -2806,7 +2806,7 @@ def build_psf_from_stars(
     # tested for an outlier any more: with fewer stars kept, none of the core
     # is, and an outlier of one star enters the kernel unseen.
     untested = _untested_core(fit.clip, flat_core)
-    core_pixels = int(flat_core.sum())
+    core_pixels = record["footprint"]["core_pixels"]
 
     if untested:
         reason = (
@@ -2856,7 +2856,6 @@ def build_psf_from_stars(
         "practical_minimum": PRACTICAL_MINIMUM,
         "clip_converged": fit.clip_converged,
         "untested_core_pixels": untested,
-        "core_pixels": core_pixels,
     }
 
     # 7. The profile of the stars, from the stars kept, each over its flux

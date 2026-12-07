@@ -918,7 +918,7 @@ def test_a_pixel_with_fewer_than_eight_stars_left_is_not_tested(
 
 
 def test_a_build_warns_of_the_pixels_of_its_core_that_go_untested(
-    grid_light,
+    grid_light, psf_reference
 ) -> None:
     """The 25 stars without noise at the 5 x 5 phases of the grid, built from
     the 7, 8 and 25 stars nearest to the centre of the field with the bounds
@@ -933,6 +933,11 @@ def test_a_build_warns_of_the_pixels_of_its_core_that_go_untested(
     of the core where fewer than eight stars are left after the clipping,
     from the clipped pixels of the fit, and the build warns exactly when that
     count is not zero: zero here, since stars without noise leave no outlier.
+    And with the 8 stars of the field with noise nearest its centre (seed 5),
+    a cosmic ray of 100 times the noise of the sky 2 px from the centre of
+    one star, which the clipping takes from that star, leaves that pixel, and
+    only it, with seven stars: one untested pixel, at (0, 2), and the warning
+    that the clipping left fewer than eight stars there.
     """
     image, labels, excluded = _grid_field(
         grid_light, flux=1.0e5, ring_noise=1.0e-3, seed=5
@@ -967,7 +972,7 @@ def test_a_build_warns_of_the_pixels_of_its_core_that_go_untested(
 
         assert len(selection.stars) == kept
         assert record["regression"]["n_stars"] == kept
-        assert record["regression"]["core_pixels"] == int(core.sum())
+        assert record["footprint"]["core_pixels"] == int(core.sum())
         assert record["regression"]["untested_core_pixels"] == untested
         assert len(warned) == (1 if untested else 0)
 
@@ -977,6 +982,35 @@ def test_a_build_warns_of_the_pixels_of_its_core_that_go_untested(
             assert f"at {untested} of the {untested} pixels" in warned[0]
         else:
             assert untested == 0
+
+    field = _noisy(psf_reference, fwhm=2.8, seed=5)
+    selection = _select(
+        field["image"],
+        field["labels"],
+        field["excluded"],
+        scale=1.0,
+        min_peak_sigma=30.0,
+        target_n_candidates=8,
+    )
+    star = selection.stars[0]
+    image = field["image"].copy()
+    image[int(round(star["y"])) + 2, int(round(star["x"]))] += 100.0
+    build = build_psf_from_stars(
+        image,
+        selection,
+        labels=field["labels"],
+        excluded=field["excluded"],
+        settings=OPEN,
+    )
+    record = build.psf.record
+    entry = next(item for item in record["stars"] if item["label"] == star["label"])
+    warned = [text for text in build.psf.warnings if "No outlier is tested" in text]
+
+    assert record["regression"]["n_stars"] == 8
+    assert [pixel[:2] for pixel in entry["clipped"]] == [[0, 2]]
+    assert record["runs"][-1]["clip"]["untested"]["pixels"] == [[0, 2, 7]]
+    assert record["regression"]["untested_core_pixels"] == 1
+    assert len(warned) == 1 and "the clipping left fewer than 8 stars" in warned[0]
 
 
 def test_an_undefined_residual_is_not_read_as_zero() -> None:
@@ -1259,8 +1293,9 @@ def test_the_record_holds_every_star_and_the_bootstrap_interval(noisy_field) -> 
         "factor": None,
         "factor_alternative": None,
         "applied": (
-            "none: the fitted flux is the flux within the support; no reference "
-            "aperture was declared"
+            "none: the fitted flux is the flux within the support, and with the "
+            "wings of the stars within the radius beyond which the kernel is "
+            "zero; no reference aperture was declared"
         ),
         "declared": False,
     }

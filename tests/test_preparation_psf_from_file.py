@@ -48,6 +48,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from astropy.io import fits
+from scipy.integrate import trapezoid
 from scipy.interpolate import PchipInterpolator
 
 import baymorph.preparation.opening as opening
@@ -2000,12 +2001,13 @@ def test_a_declared_reach_blends_the_stars_in_out_to_the_corners_of_every_suppor
     proportional at their common offsets: their ratio is constant at every
     phase within 1e-10 relative; on 33 px the corners kept the taper of the
     file when the blend skipped a support of half-side 16 px, a ratio that
-    varied there by more than a tenth. (2) The blend is continuous in the
-    reach: declared at (h + 1/2) sqrt(2) less and plus 1e-6 px, h = 16, the
-    corner of the support, the two kernels of the Moffat file differ by at
-    most 1e-9 of their peak, 1e-6 times the largest difference of the
-    stars from the rescaled file, which a blend that stopped at the corners
-    would change by up to 0.97 of itself in the far corner.
+    varied there by 1.09 times its mean. (2) The blend is continuous and
+    linear in the reach: declared at (h + 1/2) sqrt(2) less and plus 1e-6 px
+    and 1e-4 px, h = 16, the corner of the support, the two pairs of kernels
+    of the Moffat file differ by at most 1e-9 of their peak for the first
+    step, and the second pair by 100 times as much within 1 per cent; a blend
+    that stopped at the corners would move the corner pixels by up to 0.97
+    of the difference of the stars from the rescaled file, whatever the step.
     """
     path = _write(tmp_path, _padded_values())
     small = _padded_run(_padded_declare(path), tmp_path, far_stars, 33)
@@ -2026,17 +2028,22 @@ def test_a_declared_reach_blends_the_stars_in_out_to_the_corners_of_every_suppor
     edges = np.arange(8.0, 33.0)
     stars = _star_profile(exact[0], edges[:-1], edges[1:])
     corner = 16.5 * math.sqrt(2.0)
-    kernels = [
-        _run(
-            _declare(moffat, 4, pixel_response="box", wings="stars", reach=reach),
-            tmp_path,
-            star_profile=stars,
-            support=33,
-        ).cube
-        for reach in (corner - 1.0e-6, corner + 1.0e-6)
-    ]
+    changes = {}
 
-    assert np.abs(kernels[0] - kernels[1]).max() <= 1e-9 * kernels[0].max()
+    for step in (1.0e-6, 1.0e-4):
+        kernels = [
+            _run(
+                _declare(moffat, 4, pixel_response="box", wings="stars", reach=reach),
+                tmp_path,
+                star_profile=stars,
+                support=33,
+            ).cube
+            for reach in (corner - step, corner + step)
+        ]
+        changes[step] = np.abs(kernels[0] - kernels[1]).max() / kernels[0].max()
+
+    assert 0.0 < changes[1.0e-6] <= 1e-9
+    assert changes[1.0e-4] / changes[1.0e-6] == pytest.approx(100.0, rel=0.01)
 
 
 def test_zeros_where_the_kernel_takes_the_file_stop_the_stage(
@@ -2051,15 +2058,18 @@ def test_zeros_where_the_kernel_takes_the_file_stop_the_stage(
     Independent answers, from the samples of the files: (1) the padded file
     holds 292 samples exactly equal to zero from 21.855 px to below 22 px,
     within the declared reach, where the kernel takes the file: the stage
-    stops and names a reach of at most the nearest of them; before, the
-    search ended at the reach less 2 px and the kernel took the zeros of
-    the padding as the PSF. (2) The circular file on a support of 47 px,
-    whose half-side, 23 px, r_in exceeds, so that the kernel takes the file
-    over the whole square of the support, out to 33.2 px in its corners: the
-    count of its samples exactly equal to zero within 23.5 px of the centre
-    along both axes stops the stage, though none lies within r_in; before,
-    the search ended at r_in less 2 px and the file passed. On 33 px, whose
-    square ends at 23.3 px, inside r_in, it passes.
+    stops and names the largest reach that passes, the nearest of them
+    floored to the three decimals of the message, 21.854 px, with which it
+    passes; before, the search ended at the reach less 2 px and the kernel
+    took the zeros of the padding as the PSF. (2) The circular file on a
+    support of 47 px, whose half-side, 23 px, r_in exceeds, so that the
+    kernel takes the file over the whole square of the support, out to 33.2
+    px in its corners: the count of its samples exactly equal to zero within
+    23.5 px of the centre along both axes stops the stage, though none lies
+    within r_in; before, the search ended at r_in less 2 px and the file
+    passed. The stage names r_in, 26.125 px, the largest reach that the
+    array allows, with which it passes. On 33 px, whose square ends at 23.3
+    px, inside r_in, it passes without a reach.
     """
     values = _padded_values()
     padded = _write(tmp_path, values)
@@ -2074,10 +2084,17 @@ def test_zeros_where_the_kernel_takes_the_file_stop_the_stage(
     found = stop.value.record["reach"]
     nearest = float(distance[zeros].min())
 
+    allowed = math.floor(nearest * 1.0e3) / 1.0e3
+
     assert found["source"] == "declared" and found["searched"]["below"] == 22.0
     assert found["zero_samples"] == np.count_nonzero(zeros) == 292
     assert found["nearest_zero"] == pytest.approx(nearest, abs=1e-12)
-    assert f"at most {nearest:.3f} px" in str(stop.value)
+    assert found["largest_reach"] == allowed == 21.854
+    assert "at most 21.854 px" in str(stop.value)
+
+    passed = _padded_run(_padded_declare(padded, reach=allowed), tmp_path, far_stars)
+
+    assert passed.record["reach"]["zero_samples"] == 0
 
     taper = np.exp(-(np.clip(distance - 18.0, 0.0, None) / 2.0) ** 2)
     circular = np.where(distance < 26.125, _core_and_wing(distance) * taper, 0.0)
@@ -2099,11 +2116,189 @@ def test_zeros_where_the_kernel_takes_the_file_stop_the_stage(
     assert found["nearest_zero"] == pytest.approx(
         distance[inside].min(), abs=1e-12
     )
+    assert found["nearest_zero"] > 26.125 and found["largest_reach"] == 26.125
+    assert "at most 26.125 px" in str(stop.value)
+
+    declared = _padded_run(_padded_declare(path, reach=26.125), tmp_path, far_stars, 47)
+
+    assert declared.record["reach"]["zero_samples"] == 0
 
     passed = _padded_run(_padded_declare(path, reach=None), tmp_path, far_stars, 33)
 
     assert passed.record["reach"]["zero_samples"] == 0
     assert passed.record["wings"]["blend_radii"]["footprint"] is None
+
+
+def _far_profile(psf_reference, window_half_size):
+    """Return the profile of stars equal to the PSF of the far-wing tests, as
+    ``far_stars``, measured in a window of the given half-size."""
+    exact = _exact_samples(
+        psf_reference, _core_and_wing_transfer(psf_reference), 129, [(0.0, 0.0)]
+    )[0]
+    edges = BuilderSettings().ring_edges
+    edges = edges[edges >= 8.0]
+
+    return _star_profile(
+        exact, edges[:-1], edges[1:], window_half_size=window_half_size
+    )
+
+
+def _far_file(weight=None, half=60):
+    """Return point samples of the PSF of the far-wing tests on an array of
+    ``half`` px, ``FAR_N`` per pixel, times ``weight(r)`` when one is given;
+    each sample times the area of a sample. At 60 px its edge holds 1e-6 of
+    its peak."""
+    side = 2 * half * FAR_N + 1
+    offsets = (np.arange(side) - side // 2) / FAR_N
+    radius = np.hypot(*np.meshgrid(offsets, offsets))
+    values = _core_and_wing(radius)
+
+    if weight is not None:
+        values = values * weight(radius)
+
+    return values / FAR_N**2
+
+
+def test_the_wings_follow_the_stars_per_unit_window_flux_of_the_kernel(
+    tmp_path, psf_reference
+) -> None:
+    """The padded file, its PSF exact out to its declared reach of 16 px and
+    zero from 21.85 px, and the same PSF unpadded on an array of 60 px with
+    the same reach, with the profile of stars equal to the PSF measured in
+    windows of 13 and 24 px, on a support of 65 px.
+
+    The profile of the stars is per unit flux in their window; the kernel
+    takes it per unit flux of its own window, F, which holds the file only
+    inside the reach. Independent answers: (1) beyond its declared reach a
+    file does not enter the kernel: the padded and the unpadded files give
+    the same kernel at every phase within 1e-8 of the peak, the coupling of
+    the conversion of the file within the reach to its samples beyond
+    (4.2e-10 here), and the same ratio c0 within 1e-7 (2.7e-9); (2) the
+    window of the stars does not change the kernel: c0 within 5e-4 (3.3e-4)
+    and the kernels within 2e-4 of the peak (3.9e-5) between the windows of
+    13 and 24 px; (3) with stars equal to the PSF, c0 is 1 within 1e-3
+    (1.00035 with 24 px, the excess of the profile interpolated linearly
+    between the means of its rings) and the light of the zero phase at 8 to
+    16 px, the band and the blend, matches the exact effective PSF within
+    1e-3 relative (+4.1e-4). The file's own window flux, recorded, holds
+    0.98810 of the kernel's in the window of 24 px, the light that the
+    padded file lacks beyond its model: normalising the stars by it, as
+    before, gave c0 0.98845, the light at 8 to 16 px 1.0 per cent low and
+    the two files 1.4e-3 of the peak apart.
+    """
+    padded = _write(tmp_path, _padded_values(), "padded.fits")
+    unpadded = _write(tmp_path, _far_file(), "unpadded.fits")
+    profiles = {window: _far_profile(psf_reference, window) for window in (13, 24)}
+    runs = {
+        (name, window): _padded_run(
+            _padded_declare(path, reach=16.0), tmp_path, profiles[window]
+        )
+        for name, path in (("padded", padded), ("unpadded", unpadded))
+        for window in (13, 24)
+    }
+    offsets = np.arange(65) - 32
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    exact = _exact_samples(
+        psf_reference, _core_and_wing_transfer(psf_reference), 65, [(0.0, 0.0)]
+    )[0]
+    band = (distance >= 8.0) & (distance < 16.0)
+
+    def c0(name, window):
+        return runs[name, window].record["wings"]["ratio"]["c0"]
+
+    first, second = runs["padded", 24], runs["unpadded", 24]
+    flux = first.record["wings"]["window_flux"]
+
+    assert np.abs(first.cube - second.cube).max() <= 1e-8 * second.cube.max()
+    assert abs(c0("padded", 24) - c0("unpadded", 24)) <= 1e-7
+    assert abs(c0("padded", 13) - c0("padded", 24)) <= 5e-4
+    assert (
+        np.abs(runs["padded", 13].cube - first.cube).max() <= 2e-4 * first.cube.max()
+    )
+    assert abs(c0("padded", 24) - 1.0) <= 1e-3
+    assert abs(first.cube[5, 5][band].sum() / exact[band].sum() - 1.0) <= 1e-3
+    assert flux["file_share"] == pytest.approx(flux["file"] / flux["kernel"])
+    assert 0.98 < flux["file_share"] < 0.99
+    assert flux["phases"][0] <= flux["kernel"] <= flux["phases"][1]
+
+
+def test_a_file_with_wrong_wings_is_rescaled_to_the_stars(
+    tmp_path, psf_reference
+) -> None:
+    """A file of the PSF of the far-wing tests whose light beyond 8 px is 0.9
+    of the truth, the PSF times ``1 - 0.1 b1(r)``, ``b1`` the blend of the
+    core into the wings from 6 to 8 px, unpadded on an array of 60 px and
+    without a reach, with stars equal to the PSF in windows of 13 and 24 px,
+    on 65 px.
+
+    Independent answer: the stars hold 1 / 0.9 of the file's light where
+    both hold their wings, so c0 = 1.11111 within 1e-3 relative (-3.2e-5 and
+    -3.4e-5 here), and the light of the zero phase at 8 to 16 px matches the
+    exact effective PSF within 2e-3 relative (+1.4e-4): the stars are taken
+    per unit window flux of the kernel, which holds their wings, not of the
+    file, which holds the wrong ones; normalised by the file's window flux,
+    as before, c0 was 1.1009 and 1.0983 and that light 0.8 and 1.0 per cent
+    low.
+    """
+    path = _write(
+        tmp_path,
+        _far_file(lambda r: 1.0 - 0.1 * np.clip((r - 6.0) / 2.0, 0.0, 1.0)),
+        "wrong.fits",
+    )
+    offsets = np.arange(65) - 32
+    distance = np.hypot(*np.meshgrid(offsets, offsets))
+    exact = _exact_samples(
+        psf_reference, _core_and_wing_transfer(psf_reference), 65, [(0.0, 0.0)]
+    )[0]
+    band = (distance >= 8.0) & (distance < 16.0)
+
+    for window in (13, 24):
+        psf = _padded_run(
+            _padded_declare(path, reach=None),
+            tmp_path,
+            _far_profile(psf_reference, window),
+        )
+        c0 = psf.record["wings"]["ratio"]["c0"]
+
+        assert abs(0.9 * c0 - 1.0) <= 1e-3, (window, c0)
+        assert abs(psf.cube[5, 5][band].sum() / exact[band].sum() - 1.0) <= 2e-3
+
+
+def test_a_far_wing_leaves_the_kernel_inside_its_blend_unchanged(
+    tmp_path, psf_reference
+) -> None:
+    """The padded file with its reach of 16 px and stars equal to the PSF in a
+    window of 24 px, on 65 px, with and without the far wing of its table
+    from 20 px.
+
+    The far wing takes the profile of the stars only out to 20.5 px, but the
+    window flux of the kernel takes it out to its last ring, as without a
+    far wing: the window of 24 px reaches 34 px. Independent answer: inside
+    the blend of the far wing, at distances ``|k + p|`` below 18 px, the far
+    wing only scales the kernel, so both kernels, normalised there, are equal
+    at every phase within 1e-10 relative to their peak (3.2e-16 here). A
+    window flux taken over the profile cut at 20.5 px would leave out the
+    light of the stars beyond it in the window and move the kernel there.
+    """
+    path = _write(tmp_path, _padded_values())
+    profile = _far_profile(psf_reference, 24)
+    alone = _padded_run(_padded_declare(path), tmp_path, profile)
+    far = _padded_run(_padded_declare(path, far_wing=_far_wing()), tmp_path, profile)
+    offsets = np.arange(65) - 32
+
+    assert far.record["wings"]["profile_end"] == FAR_START + FAR_WING_RING
+    assert alone.record["wings"]["profile_end"] is None
+
+    for j in range(SUBPIXEL_FACTOR):
+        for i in range(SUBPIXEL_FACTOR):
+            shifted = np.hypot(
+                offsets[None, :] + PHASES[i], offsets[:, None] + PHASES[j]
+            )
+            inside = shifted < FAR_START - FAR_WING_BLEND
+            first = far.cube[j, i][inside] / far.cube[j, i][inside].sum()
+            second = alone.cube[j, i][inside] / alone.cube[j, i][inside].sum()
+
+            assert np.abs(first - second).max() <= 1e-10 * second.max(), (j, i)
 
 
 def test_the_band_and_the_blend_move_with_the_reach(psf_reference, truths) -> None:
@@ -2116,10 +2311,11 @@ def test_the_band_and_the_blend_move_with_the_reach(psf_reference, truths) -> No
     the stars is blended in from 12 to 14 and from 18 to 20 px. Independent
     answers: the edges of the rings, and, from the reach on, the zero phase
     equal to the profile of the stars interpolated linearly in radius, zero
-    beyond its last ring, times the window flux, over the recorded sum before
-    the normalisation, within 1e-12 relative. Without a reach the band ends
-    at 38 px and nothing is blended at 40 px, beyond the half-side of the
-    support.
+    beyond its last ring, times the flux of that zero phase in the window of
+    the stars, within 1e-12 relative: beyond the reach the kernel follows the
+    profile of the stars per unit window flux of the kernel itself. Without a
+    reach the band ends at 38 px and nothing is blended at 40 px, beyond the
+    half-side of the support.
     """
     exact = np.array(truths("Moffat 2.34", psf_reference.moffat(2.34), support=65))
     edges = np.arange(8.0, 32.0)
@@ -2130,14 +2326,14 @@ def test_the_band_and_the_blend_move_with_the_reach(psf_reference, truths) -> No
     window = slice(half - 13, half + 14)
     stars = np.where(
         distance < 31.0, np.interp(distance, profile.radius, profile.value), 0.0
-    ) * float(exact[5, 5][window, window].sum())
+    )
 
     for reach in (14.0, 20.0):
         cube, record = wings_from_stars(
             exact, profile, footprint_radius=40.0, reach=reach
         )
         beyond = distance >= reach
-        expected = stars[beyond] / record["kernel_sum_before_normalisation"]
+        expected = stars[beyond] * float(cube[5, 5][window, window].sum())
 
         assert record["reach"] == reach and record["reach_source"] == "declared"
         assert record["footprint_radius"] == 40.0
@@ -2262,7 +2458,7 @@ def test_a_far_wing_holds_the_encircled_energy_of_its_table(
         r = np.linspace(FAR_START - FAR_WING_BLEND, radius, 200001)
         lattice = np.searchsorted(ordered, r, side="right") - math.pi * r**2
         g = far(r)
-        bound = abs(g[-1] * lattice[-1]) + np.trapezoid(
+        bound = abs(g[-1] * lattice[-1]) + trapezoid(
             np.abs(np.gradient(g, r)) * np.abs(lattice), r
         )
         error = factor * zero[distance <= radius].sum() - analytic
@@ -2684,8 +2880,9 @@ NO_REFERENCE = {
     "factor": None,
     "factor_alternative": None,
     "applied": (
-        "none: the fitted flux is the flux within the support; no reference "
-        "aperture was declared"
+        "none: the fitted flux is the flux within the support, and with the "
+        "wings of the stars within the radius beyond which the kernel is "
+        "zero; no reference aperture was declared"
     ),
     "declared": False,
 }

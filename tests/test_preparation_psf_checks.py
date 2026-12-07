@@ -2737,8 +2737,8 @@ def test_the_mean_size_mode_of_a_psf_from_the_stars_holds_little_of_their_scatte
     stays in its jackknife standard error. Independent answer: that identity,
     which makes the spread of the mean over the fields small against the
     standard error. Tolerance: the standard deviation of the mean over the
-    fields at most 0.35 times the median standard error; about 0.17 on 40
-    fields of this build, and about 1 if the mean carried the scatter. So
+    fields at most 0.35 times the median standard error; 0.170 here, 0.0015
+    against 0.0088, and about 1 if the mean carried the scatter. So
     the size systematic of a PSF made from the stars may carry
     the square of the mean without counting the scatter twice.
     """

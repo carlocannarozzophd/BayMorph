@@ -2955,8 +2955,8 @@ def _kept_words(mode: str, route: str, declared: bool) -> str:
     elif route == "stars":
         words = (
             "an inconclusive size mode does not stop a PSF made from the stars; "
-            "the square of its mean enters the size systematic at the target, its "
-            "standard error does not"
+            "the square of its mean, when it has one, enters the size systematic "
+            "at the target, its standard error does not"
         )
     else:
         return "accept_inconclusive was declared"
@@ -3169,10 +3169,12 @@ def psf_at_target(
       mode, whose ``m**2 + SE**2`` for a PSF from a file and ``m**2`` for a
       PSF made from the stars enter ``sigma_sys`` above, and
       ``enters_bars`` false for it; for the shears and the wing mode, which
-      a systematic of the size does not hold, the reverse. The entries of
-      ``declared`` carry the same two flags. Recording them adds no term to
-      ``sigma_sys``, and a mode whose ``enters_bars`` is false must not be
-      added to the uncertainties of the results again;
+      a systematic of the size does not hold, the reverse. Every entry of
+      ``declared`` is in ``kept_modes`` too, with ``declared`` true, and
+      carries the same two flags: the uncertainties of the results read
+      ``kept_modes`` alone. Recording them adds no term to ``sigma_sys``,
+      and a mode whose ``enters_bars`` is false must not be added to the
+      uncertainties of the results again;
     - a warning when ``sigma_sys`` exceeds 0.01;
     - the witnesses of a coadd: the slope of the size modes on the logarithm
       of the peak signal-to-noise ratio of the stars with its 95 per cent
@@ -3340,6 +3342,11 @@ def psf_at_target(
     )
     size = check.modes["size"]
     size_mean = size.get("mean")
+
+    for name in ("mean", "se"):
+        if size.get(name) is not None:
+            _finite(f"the {name} of the size mode", size[name])
+
     # A PSF made from the stars carries the square of the mean of its size
     # mode, the build's own offset, whatever its state, and not its standard
     # error, which holds the scatter that tau and the plane carry.
@@ -4548,7 +4555,9 @@ def rule() -> dict[str, Any]:
                 "does not pass and every declared one is marked in_sigma_sys, true "
                 "for the size mode, which sigma_sys holds, and enters_bars, its "
                 "opposite, whether the uncertainties of the results must still "
-                "carry it; a warning above target_scatter_limit; variants: the "
+                "carry it; every declared mode is among the kept modes, which the "
+                "uncertainties of the results read alone; a warning above "
+                "target_scatter_limit; variants: the "
                 "kernels without one star below leave_one_out_limit stars, else "
                 "half_splits random halves, and the model dilated by exp(+/-SE) for "
                 "a file, a centring that fails or a width outside the domain "

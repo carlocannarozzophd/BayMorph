@@ -86,17 +86,19 @@ and the project follows Semantic Versioning in spirit.
   are interim, and an inconclusive size mode of a PSF made from the stars
   warn and are recorded when they do not pass. `psf_at_target` gives the
   uncertainty of its size at the target, from the scatter of the sizes of
-  the stars, carried as its one-sided 80 per cent upper bound, a plane
-  through them across the field and the mean size mode: for a PSF from a
-  file with its standard error, and for a PSF made from the stars, whatever
-  its state, without it, since that mean is the offset common to its
-  kernels, which the scatter and the plane do not see, and its standard
-  error holds the scatter already carried; for a PSF made from the stars it
-  adds the change of the plane from the effective position of its kernel to
-  the target. Each mode that does not pass is marked with whether that
-  uncertainty already holds it and whether the uncertainties of a result
-  must still carry it, so that no mode is counted twice; and `psf_variants`
-  with `jackknife_sd` give the spread that the PSF carries into a result. The
+  the stars, carried as its one-sided 80 per cent upper bound, and the mean
+  size mode: for a PSF from a file with its standard error, and for a PSF
+  made from the stars, whatever its state, without it, since that mean is
+  the offset common to its kernels, which the scatter does not see, and its
+  standard error holds the scatter already carried; for a PSF made from the
+  stars it adds the variance at the target of a plane through the sizes of
+  the stars across the field and the change of that plane from the
+  effective position of its kernel to the target. Each mode that does not
+  pass is marked with whether that uncertainty already holds it and whether
+  the uncertainties of a result must still carry it, and those uncertainties
+  read these kept modes alone, so that no mode is counted twice; and
+  `psf_variants` with `jackknife_sd` give the spread that the PSF carries
+  into a result. The
   products of the stage have version 1 (`PSF_VERSION`): no earlier version
   made a PSF product, so none is invalidated. `psf_from_product` refuses a
   stored product whose record lacks its identity or the centring of its
@@ -108,11 +110,22 @@ and the project follows Semantic Versioning in spirit.
   beyond its model holds the PSF: the ratio of the profile of the stars to
   the file is fitted only inside it, and the profile of the stars is
   blended in at it, by radius, on every support, out to the corners of the
-  square. A file that holds a sample exactly equal to zero within its
-  reach, or, without a declared reach, where the stars are compared with it
-  or the kernel takes it, stops the stage until a reach short of those
-  zeros is declared; the search catches a file padded with zeros, not one
-  tapered to zero. `far_wing` continues the PSF beyond the reach of the
+  square. The profile of the stars, per unit flux in their window, is taken
+  per unit flux of the kernel itself in that window, so that the file enters
+  the kernel only within its reach; taken per unit window flux of the file,
+  which holds its padding or its taper there, it would scale every wing by
+  the share of the window's light that the file holds. The wings record
+  the radius beyond which the kernel is zero, so that the flux within the
+  support is the flux within that radius. A file that holds a sample exactly
+  equal to zero within its reach, or, without a declared reach, where the
+  stars are compared with it or the kernel takes it, stops the stage, which
+  names the largest reach that leaves those zeros out; the search stops on
+  any exact zero and catches a file padded with zeros, not one tapered to
+  zero. Two limits of the profile of the stars, in both ways: interpolated
+  linearly between the means of its rings, it puts up to about one per cent
+  too much light in a steep wing beyond 16 px; and its sigma-clipped rings
+  can lower its ratio to a file by a fraction of a per cent at 8 to 10 px.
+  `far_wing` continues the PSF beyond the reach of the
   stars from a published encircled energy that the caller declares, with
   its source, its effective wavelength or the reason none is given, and the
   radius where the far wing starts; the package holds no table. The far

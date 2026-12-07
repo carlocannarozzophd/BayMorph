@@ -73,15 +73,19 @@ FLUX_WITHIN_SUPPORT: Mapping[str, Any] = MappingProxyType(
         "factor": None,
         "factor_alternative": None,
         "applied": (
-            "none: the fitted flux is the flux within the support; no reference "
-            "aperture was declared"
+            "none: the fitted flux is the flux within the support, and with the "
+            "wings of the stars within the radius beyond which the kernel is "
+            "zero; no reference aperture was declared"
         ),
         "declared": False,
     }
 )
 """The flux convention of a product whose way declares no reference aperture
 of the flux: every phase of the kernel has unit sum over the support, so the
-flux of a fit is the flux within the support, and every value is None but
+flux of a fit is the flux within the support, and, where the wings come from
+the profile of the stars, within the radius where that profile ends, beyond
+which the kernel is zero (``profile_ends`` of the wings of a file; the end of
+the profile of the stars for the way from the stars); every value is None but
 ``applied``, in words, and ``declared``, false. Both ways write a
 ``flux_convention`` section in the record of their product, with the keys of
 this one in every form: ``reference_aperture_arcsec``, ``source``,
