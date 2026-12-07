@@ -1130,13 +1130,13 @@ def test_leaving_compact_structure_out_removes_the_bias_of_knots(
     # 1.5 pixels, noise-free, seeds 0, 1 and 2: the mean of the corrected
     # ln(g4 / g) of an independent noise-free emulation of the estimator.
     # With the windows whose centre the detector of the code leaves out, it
-    # lies within 0.001 of zero (the same emulation with its own detector
-    # gave +0.0003 at each contrast), so that the bias the docstring of
-    # measured_gain states, within 0.03 per cent, is held by a tolerance of a
-    # third of the smallest bias removed. Without them it is the bias that the
-    # exclusion removes, -0.0097, -0.0227 and -0.0359 at the contrasts 0.4,
-    # 0.8 and 1.6 in that emulation, reproduced within 0.001: the power of
-    # the test.
+    # is +0.00030, +0.00027 and +0.00025 at the contrasts 0.4, 0.8 and 1.6,
+    # as the same emulation gave with its own detector (+0.0003, the "within
+    # 0.03 per cent" of the docstring of measured_gain); the tolerance, 0.001,
+    # is about three times that and a tenth of the smallest bias removed.
+    # Without them it is the bias that the exclusion removes, -0.0097, -0.0227
+    # and -0.0359 in that emulation, reproduced within 0.001: the power of the
+    # test.
     everywhere = np.ones((SIDE, SIDE), dtype=bool)
     kept, all_windows = [], []
 
@@ -1238,7 +1238,7 @@ def test_a_dust_lane_is_left_out_where_it_biases_the_gain() -> None:
     # out form one run that holds every row within 50 of the centre. There
     # the lane lowers the gain: an independent noise-free emulation of the
     # estimator gives -0.783 per cent without the exclusion and +0.011 per
-    # cent with it.
+    # cent with it; the tolerance of 0.001 is an eighth of the bias removed.
     centre = SIDE // 2
     columns = np.mgrid[:SIDE, :SIDE][1].astype(float)
     distance = columns - centre - 10.0
@@ -1252,7 +1252,7 @@ def test_a_dust_lane_is_left_out_where_it_biases_the_gain() -> None:
 
     assert np.array_equal(rows, np.arange(rows[0], rows[-1] + 1))
     assert rows[0] <= -50 and rows[-1] >= 50
-    assert abs(_emulated_bias(model, RESAMPLING, ~compact.excluded)) <= 0.005
+    assert abs(_emulated_bias(model, RESAMPLING, ~compact.excluded)) <= 0.001
     assert _emulated_bias(model, RESAMPLING, np.ones(model.shape, dtype=bool)) < -0.005
 
 
