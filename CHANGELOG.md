@@ -126,6 +126,113 @@ and the project follows Semantic Versioning in spirit.
   the fitted flux is the flux within the support. The rules of the wings,
   which enter the identities of the products of both ways, change with
   them.
+* `baymorph.preparation.noise`, the noise stage of the new preparation, under
+  construction like the rest of `baymorph.preparation`: neither the runner
+  nor the command line uses it yet. `measure_noise` sets, for one image, the
+  stationary correlation of the sky that the noise model of the likelihood
+  uses and the order of its Vecchia factorization. It estimates the
+  correlation with both estimators of the sky correlation, `autocovariance`
+  and `field_separated`, and tests on simulated skies of the same region
+  whether light of sources beyond their masks changes the correlation (its
+  sum up to lag 2 on three nested sky regions) and whether a large-scale sky
+  field lies beyond lag 8 (its mean at the lags 9 to 16). When either test
+  fires, the kernel of the fit is the `field_separated` one and
+  `field_widths_mandatory` is True: the widths of the large-scale sky field
+  are then mandatory for a fit of the image. Otherwise the kernel is the
+  `autocovariance` one. The record gives the standard deviation of the sum of
+  the kernel. The order is the first of 24, 48, 64 and 96 neighbours whose
+  reported widths fall short of the exact ones by at most 5 per cent on a set
+  of templates, for the kernel and for 90 per cent of the kernels estimated
+  again on its simulated skies. When no order passes, the stage stops and
+  gives, for every order, the factor by which the exact widths exceed the
+  reported ones. The fit path builds the factorization with 24 neighbours,
+  and a warning says when the stage chooses more.
+* `baymorph.preparation.gain` and `baymorph.preparation.gain_routes`, the
+  gain stage of the new preparation, also reached only from a script.
+  `measure_gain` compares every route to the effective gain of the noise
+  model that the image allows and gives the gain with its route, or stops
+  with every route's numbers. A script computes the routes that a product
+  records: `drizzle_gain` for an HST image drizzled from calibrated
+  exposures, `coadd_gain` for a coadd of the Legacy Surveys,
+  `sdss_frame_gain` for a corrected SDSS frame and `jwst_resample_gain` for a
+  resampled JWST image. The stage adds the gain measured from the photon
+  noise of the sources and, as lower bounds, the gains from the level of the
+  sky. A route votes when its own checks pass and its standard deviation of
+  `ln g` is at most 5 per cent. Two routes that vote agree when the 90 per cent
+  interval of their ratio lies within 10 per cent, and stop the stage when they
+  differ by more than 10 per cent and by more than three combined standard
+  deviations. A single route that votes gives an unconfirmed gain. A witness
+  that contradicts the gain on the side its rule names stops it. With no route
+  that votes, the stage asks for a declaration,
+  `{"gain": value, "reason": ...}` or `{"route": name, "reason": ...}`, which
+  settles the gain in every state and is recorded beside the routes.
+  - The drizzle route is judged against two witnesses of its gain: the
+    weight map read as an inverse variance, once the median level of the sky
+    region is taken off the image, and the sum of the sky correlation over a
+    sky of at least 10 000 pixels. Each side of this bracket is judged with
+    the combined standard deviation of the route and of its witness,
+    `hypot(sigma, sigma_w)`, where `sigma_w` is the scatter of the witness
+    over `WITNESS_SKIES` (50) simulated skies with the measured correlation of
+    the sky region, drawn with the seed `witness_seed`, an argument of
+    `drizzle_gain` (by default `WITNESS_SEED`, 161 803). The `bracket` of its
+    record holds `lower_sigmas` and `upper_sigmas`, the combined standard
+    deviation of each side and the ratio of the gain to its witness in its
+    units; `witness_scatter`, the mapping of how the scatter was simulated;
+    and `inside`, which is False when the gain lies beyond three combined
+    standard deviations of a witness or when the scatter of a witness that
+    is judged cannot be computed. A note says when the simulated skies cannot
+    hold the measured correlation, because their circulant embedding raises
+    their variance by more than `EMBEDDING_CLIPPING_NOTE` (5 per cent). With
+    the square kernel, a declared scale ratio within `LOCAL_SCALE_RANGE`
+    (7 per cent) of the nominal ratio of the header is the local scale the
+    kernel takes; beyond it, or beyond 1 per cent with the Gaussian kernel, a
+    note asks to check the declared pixel scales.
+  - By default the measured route leaves out the pixels of the target, grown by
+    two FWHM of the PSF. With `use_target=True` they enter the route, which is
+    then a witness while another route votes. When only witnesses stand beside
+    it, such as the gains from the level of the sky, which never vote, it votes
+    alone and its gain is unconfirmed.
+  - The measured route leaves out the windows near compact structure on the
+    scale of the PSF, such as knots, star clusters, a nucleus or a dark spot,
+    which it would otherwise read as photon noise, giving a gain that is too
+    low. It looks for such structure in what a Gaussian smoothing of standard
+    deviation 2 pixels takes from the image, filtered by the difference of
+    Gaussians of standard deviation 1 and 4 pixels: a pixel is detected where
+    this signal, brighter or darker, exceeds both five standard deviations of
+    its noise and two per cent of the local smooth light, and the detections
+    are grown by two FWHM of the PSF. On simulated galaxies of Sérsic index 4
+    at 300 times the sky variance, on resampled images with a PSF of FWHM 3
+    pixels and knots about the size of the PSF at 1.6 times the local light,
+    the gain came out about 3 per cent low without the exclusion: the route's
+    own check of the structure refused it in 147 of 200 images, and in the 17
+    where it voted the gain was 3.1 per cent low on average. With the exclusion
+    the route applied in all 400 images and voted in 396, with a mean
+    `ln(g / g_true)` of -0.004 (standard error 0.001), as on the same galaxies
+    without knots. Without knots, on native pixels with a PSF of FWHM 2.5
+    pixels, where the cusp of the galaxy lowers the gain by about 3.4 per cent
+    without the exclusion, the mean was -0.006 (standard error 0.001). The
+    exclusion has limits. At 100 and 30 times the sky variance, started from a
+    tenth of the gain, the route voted in 99 and 64 of 100 images of the
+    galaxies with knots, with gains 1.0 and 2.4 per cent low on average. With a
+    PSF of FWHM about 5 pixels, as from the ground, the exclusion leaves out 35
+    to 44 per cent of the information on the gain of a galaxy with compact
+    structure in a noise-free emulation. On the simulated galaxies with knots
+    it left out 42 per cent, and the route still voted in 93 of 100 images. On
+    the default path, with the target left out, compact neighbours lose much of
+    their information, and this path has not been tested on simulations. On
+    fainter galaxies with such a PSF, and on the default path, the measured
+    route will often not vote, and the routes that the product records, or a
+    declaration, carry the gain. Leaving out the core of a bright galaxy also
+    leaves out its brightest windows, where a variance that is not linear in
+    the signal shows most, so the route's check of a quadratic term in the
+    variance has less power: on simulated galaxies whose source variance in the
+    brightest bin of the core exceeded the linear law by 40 and 60 per cent, it
+    flagged 7 and 13 of 100 images, against 63 and 91 without the exclusion,
+    and where the route voted the gain was 1.3 and 1.7 per cent low on average.
+    Compact structure whose filtered signal stays below two per cent of the
+    local smooth light still lowers the gain at very high signal to noise, and
+    the detector, which is isotropic, misses charge-transfer trails and faint
+    unmasked columns, which act along one axis.
 
 ### Changed
 

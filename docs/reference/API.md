@@ -260,8 +260,11 @@ level of the sky or `gain_lower_bound={"value": g_min, "reason": "..."}`,
 and the FWHM of the PSF, from the header or
 `psf_fwhm={"pixels": value, "reason": "..."}`.
 The measured route leaves out the windows near compact structure on the
-scale of the PSF (knots, star clusters, a nucleus), whose own fine
-structure would lower the gain.
+scale of the PSF (knots, star clusters, a nucleus, a dark spot), which it
+would otherwise read as photon noise, giving a gain that is too low. On
+fainter galaxies imaged from the ground and on the default path, where the
+pixels of the target are left out, it will often not vote: pass the route
+of the product or declare the gain.
 
 The `record` of each stage's result says what it measured and decided, and
 `product()` returns it for the product store; the `warnings` of every stage

@@ -147,23 +147,24 @@ COMPACT_OUTER_SIGMA = 4.0
 """Width, in pixels, of the outer Gaussian of the band-pass of the detector of
 compact structure, fixed in pixels as the fourth difference is. The detector
 is the difference of the inner and outer Gaussians, each normalized over the
-usable pixels, applied to the residual of the smoothing of
-:data:`SMOOTHING_SIGMA`, so that it answers smooth curvature only at fourth
-order."""
+usable pixels, applied to the residual of the smoothing by
+:data:`SMOOTHING_SIGMA`, so that it vanishes on any cubic, as the fourth
+difference does."""
 
 COMPACT_SIGMAS = 5.0
 """The threshold of the detector of compact structure, in standard deviations
-of its noise, on either side: brighter or darker than its surroundings. A
-Gaussian noise exceeds it in about 5.7e-7 of the pixels."""
+of its noise, on either side: brighter or darker than its surroundings.
+Gaussian noise exceeds it, on one side or the other, in about 5.7e-7 of the
+pixels."""
 
 COMPACT_FLOOR = 0.02
 """Smallest share of the local smooth light, ``max(M, 0)`` with ``M`` the
-smoothed image, that compact structure must reach for the detector to fire,
-so that the exclusion on a smooth body converges as the signal to noise
-grows. A choice: with 0.05, structure of a contrast of 0.1 to 0.2 still
-lowers the gain by 0.2 to 0.7 per cent at 3000 to 30000 times the sky
-variance, or on undersampled images; with 0.02, by at most about 0.1 per
-cent."""
+smoothed image, that the response of the detector of compact structure must
+exceed for it to fire, so that the exclusion on a smooth body converges as the
+signal to noise grows. A choice: in a noise-free emulation, with 0.05,
+structure of a contrast of 0.1 to 0.2 still lowers the gain by 0.2 to 0.7 per
+cent at 3000 to 30000 times the sky variance, or on undersampled images; with
+0.02, by at most 0.13 per cent."""
 
 WEIGHT_TOLERANCE = 0.10
 """Largest relative departure from the median weight of a pixel that a window
@@ -2057,23 +2058,23 @@ def measured_gain(
        away: the route does not apply.
     4. **Compact structure.** Structure of a source on the scale of the PSF,
        such as knots, star clusters, a nucleus or a dark spot, adds its own
-       fourth differences to their variance, and the gradient test, which
-       reads the smoothed image, does not see it: it would lower the gain.
-       After the fit of the first pass, the residual of the smoothing, ``u =
-       x - M`` with ``M`` the smoothed image, is filtered by the difference
-       of the Gaussians of :data:`COMPACT_INNER_SIGMA` and
-       :data:`COMPACT_OUTER_SIGMA` pixels, each normalized over the usable
-       pixels: the detector ``e``, which answers smooth curvature only at
-       fourth order. A usable pixel is detected when ``|e| >
-       max(COMPACT_SIGMAS sd_e, COMPACT_FLOOR max(M, 0))``, on either side,
-       with ``sd_e = sqrt(F_e (s**2 + max(M, 0) / g1))``, ``F_e`` the
-       variance of the detector on noise of unit variance with the
-       correlation of ``noise_kernel`` and ``g1`` the raw gain of the first
-       pass. The detections, grown by :data:`ISOLATION_FWHM` FWHM, leave out
-       every window whose centre they hold from the second pass, and so from
-       the sixth differences, and from the count of the applicability after
-       the exclusion. The exclusion is found once, on the data, and every
-       replicate of the bootstrap uses it as it is.
+       fourth differences to those of the noise, and the gradient test, which
+       reads the smoothed image, does not see it: left in, it would lower the
+       gain. After the fit of the first pass, the residual of the smoothing,
+       ``u = x - M`` with ``x`` the image and ``M`` the smoothed image, is
+       filtered by the difference of the Gaussians of
+       :data:`COMPACT_INNER_SIGMA` and :data:`COMPACT_OUTER_SIGMA` pixels,
+       each normalized over the usable pixels: the detector ``e``, which
+       vanishes on any cubic, as the fourth difference does. A usable pixel is
+       detected when ``|e| > max(COMPACT_SIGMAS sd_e, COMPACT_FLOOR max(M,
+       0))``, on either side, with ``sd_e = sqrt(F_e (s**2 + max(M, 0) /
+       g1))``, ``F_e`` the variance of the detector on noise of unit variance
+       with the correlation of ``noise_kernel`` and ``g1`` the raw gain of the
+       first pass. The detections, grown by :data:`ISOLATION_FWHM` FWHM, leave
+       out of the second pass every window whose centre they hold, and so out
+       of the sixth differences and out of the count of the applicability
+       after the exclusion. The exclusion is found once, on the data, and
+       every replicate of the bootstrap uses it as it is.
     5. **Second pass.** The windows are selected again with the raw gain of
        the first pass in place of ``g_hint``, which sets the floor, the
        gradient test and so the bins: a hint far below the gain would admit
@@ -2134,31 +2135,60 @@ def measured_gain(
     numbers of the detector; a route that stops before the detector runs
     has no such block.
 
-    In a noise-free emulation of the estimator, on a simulated galaxy of
-    Sérsic index 4 with knots of the size of the PSF, on resampled noise with
-    a PSF of FWHM 3 pixels and 300 times the sky variance, the exclusion
-    takes the bias of the gain from -1.0, -2.3 and -3.6 per cent, for knots
-    of 0.4, 0.8 and 1.6 times the local light, to within 0.03 per cent.
+    On simulated galaxies of Sérsic index 4 at 300 times the sky variance, on
+    resampled noise with a PSF of FWHM 3 pixels, knots about the size of the
+    PSF at 1.6 times the local light lowered the gain by about 3 per cent
+    without the exclusion: the check of the structure refused 147 of 200
+    images, and the 17 that voted were 3.1 per cent low. With the exclusion the
+    route applied in 400 of 400 images and voted in 396, with a mean
+    ``ln(g / g_true)`` of -0.004 (standard error 0.001), as on the same
+    galaxies without knots, and a standard deviation of
+    ``ln(g / g_true) / sigma`` of 1.01. With 30 point sources inside the
+    galaxy, from a ``g_hint`` of a tenth of the gain, the images that voted
+    gave -0.004. On the same galaxies without knots on native pixels, without
+    resampling, with a PSF of FWHM 2.5 pixels, where the cusp lowers the gain
+    of the fourth differences by about 3.4 per cent without the exclusion, the
+    mean was -0.006 (standard error 0.001). With a PSF of FWHM 5 pixels the
+    mean was -0.007 on the smooth galaxy and -0.006 on one with knots of the
+    size of that PSF (standard errors 0.002), on which the route applied in 96
+    of 100 images and voted in 93.
 
-    Only that emulation has checked the exclusion on native pixels, without
-    resampling, with a PSF of FWHM 1.5 to 5 pixels, with Airy PSFs and on
-    dust lanes. The default path of :func:`measure_gain`, with the target
-    left out and compact neighbours as the sources, has not been tested on
-    simulations.
+    In a noise-free emulation of the estimator, the exclusion takes the bias
+    of the gain from -1.0, -2.3 and -3.6 per cent, for knots of 0.4, 0.8 and
+    1.6 times the local light at 300 times the sky variance, to within 0.03
+    per cent. Only noise-free emulations have checked the exclusion with a PSF
+    of FWHM 1.5 to 2 pixels, with Airy PSFs and on dust lanes. The default path
+    of :func:`measure_gain`, with the target left out and compact neighbours
+    as the sources, has not been tested on simulations.
 
-    What remains: structure below :data:`COMPACT_FLOOR` of the local smooth
-    light still lowers the gain at very high signal to noise; the haloes of
-    bright point sources beyond the growth, such as the diffraction rings of
-    an HST PSF, lower it by about 0.2 per cent at a contrast of 100 and 3000
-    times the sky variance (emulated); unmasked columns and charge-transfer
-    trails act along one axis, and the isotropic detector does not see
-    them. Near pixels that are not usable the detector may leave extra
-    windows out. With a PSF of FWHM about 5 pixels, as on images from the
-    ground, the growth of the exclusion leaves out 35 to 44 per cent of the
-    information of a galaxy with compact structure (emulated), and on the
-    default path compact neighbours lose much of theirs: there the route
-    will often not vote, and the routes from what the product records, or a
-    declaration, carry the gain.
+    What remains: structure whose filtered signal stays below
+    :data:`COMPACT_FLOOR` of the local smooth light still lowers the gain at
+    very high signal to noise; the haloes of bright point sources beyond the
+    growth, such as the diffraction rings of an HST PSF, lower it by about 0.2
+    per cent at a contrast of 100 and 3000 times the sky variance (emulated);
+    unmasked columns and charge-transfer trails act along one axis, and the
+    isotropic detector misses the trails and faint columns. Near pixels that
+    are not usable the detector may leave extra windows out. At 100 and 30
+    times the sky variance, from a ``g_hint`` of a tenth of the gain, the route
+    voted in 99 and 64 of 100 images of the galaxies with knots above, with
+    gains 1.0 and 2.4 per cent low on average. With a PSF of FWHM about 5
+    pixels, as on images from the ground, the growth of the exclusion leaves
+    out 35 to 44 per cent of the information of a galaxy with compact structure
+    (emulated; 42 per cent on the simulated galaxy with knots and that PSF
+    above, which still voted in 93 of 100 images), and on the default path
+    compact neighbours lose much of theirs. On fainter galaxies with such a
+    PSF, and on the default path, the route will often not vote, and the routes
+    from what the product records, or a declaration, carry the gain. On a
+    galaxy of Sérsic index 4 and an effective radius of 15 pixels at 300 times
+    the sky variance, with a PSF of FWHM 3 pixels, the detector fires out to
+    about the effective radius, and the growth leaves out the windows within
+    about 1.4 effective radii (emulated). Leaving the inner part of a bright
+    galaxy out also takes away its brightest windows, where a variance that is
+    not linear in the signal shows most, so the quadratic term flags less
+    often: on simulated galaxies whose source variance in the brightest bin of
+    the core exceeded the linear law by 40 and 60 per cent, it flagged 7 and 13
+    of 100 images, against 63 and 91 without the exclusion, while the images
+    that voted gave gains 1.3 and 1.7 per cent low on average.
 
     Parameters
     ----------
