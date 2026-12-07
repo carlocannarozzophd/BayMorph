@@ -34,11 +34,12 @@ the light through a gain. They check:
   scatter, the carried bound of the scatter, its closed form, its exact
   level and the coverage of the size at the target that it gives, the
   variance of the plane at the target, the size systematic of each way, the
-  gradient term from the effective position of the kernel to the target,
-  which recovers a known gradient, keeps its power and does not take the
-  offset of the reference from an elliptical PSF for one, the jackknife,
-  the variants with the checks they would fail and the variants that cannot
-  be made, and the witnesses of a coadd.
+  modes that did not pass, recorded without a term in it, the gradient term
+  from the effective position of the kernel to the target, which recovers a
+  known gradient, keeps its power and does not take the offset of the
+  reference from an elliptical PSF for one, the jackknife, the variants with
+  the checks they would fail and the variants that cannot be made, and the
+  witnesses of a coadd.
 """
 
 from __future__ import annotations
@@ -1863,7 +1864,9 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
     # stops neither, and adds nothing to the size systematic at the target,
     # which records its mean and its standard error. Each mode in a state
     # other than pass is named in a warning with its state, its mean and its
-    # standard error, and kept as a limitation; a size mode that fails still
+    # standard error, and kept as a limitation; the PSF at the target records
+    # every such mode, with sqrt(m^2 + SE^2) and its declaration, and none of
+    # them adds a term to its size systematic. A size mode that fails still
     # stops a PSF made from the stars, declared or not.
     short = _model(_wing_deficit(exact["cube"]), "a kernel short of wings")
     size_only = StarCheckSettings(accept_inconclusive=("size",))
@@ -1892,6 +1895,8 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
             item for item in check.record["limitations"] if item.get("mode") == mode
         )
         warned = [text for text in check.warnings if f"The {mode} mode" in text]
+        result = psf_at_target(check, target=(150.0, 150.0))
+        kept, terms = result["kept_modes"], result["systematic"]
 
         assert summary["state"] == "fail"
         assert check.decision == "pass_with_limitations"
@@ -1902,14 +1907,30 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
         assert "stars fails" in warned[0] and "tolerances are interim" in warned[0]
         assert f"{summary['mean']:+.4g}" in warned[0]
         assert f"{summary['se']:.3g}" in warned[0]
+        assert set(kept) == {
+            name for name in MODES if check.modes[name]["state"] != "pass"
+        }
+        assert kept[mode] == {
+            "state": "fail",
+            "mean": summary["mean"],
+            "se": summary["se"],
+            "root_sum_square": math.hypot(summary["mean"], summary["se"]),
+            "declared": False,
+        }
 
-    number = 3000
+        for name, entry in kept.items():
+            assert entry["declared"] is (
+                name == "size" and entry["state"] == "inconclusive"
+            ), name
 
-    while True:
+        assert terms["variance"] == pytest.approx(
+            terms["mean2"] + terms["se2"] + terms["scatter2"] + terms["colour2"]
+        )
+
+    for number in range(3000, 3020):
         field = _field(
             exact["evaluator"], TILE, np.random.default_rng(number), tau=0.02
         )
-        number += 1
 
         try:
             build = _build(field)
@@ -1917,6 +1938,8 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
             continue
 
         break
+    else:
+        pytest.fail("No field of the seeds 3000 to 3019 builds.")
 
     image, labels, excluded, stars = field
     arguments = {
@@ -1946,6 +1969,16 @@ def test_only_the_size_mode_stops(psf_reference, exact, monkeypatch) -> None:
     assert "no term for its size mode" in terms["size_mode"]["reason"]
     assert "twice" not in terms["size_mode"]["reason"]
     assert result["declared"] == {}
+    assert set(result["kept_modes"]) == {
+        name for name in MODES if check.modes[name]["state"] != "pass"
+    }
+    assert result["kept_modes"]["size"] == {
+        "state": "inconclusive",
+        "mean": size["mean"],
+        "se": size["se"],
+        "root_sum_square": math.hypot(size["mean"], size["se"]),
+        "declared": False,
+    }
     assert terms["variance"] == pytest.approx(
         terms["tau_field2"]
         + terms["tau_rest2"] / terms["n_effective"]
@@ -1979,7 +2012,8 @@ def test_a_mode_that_no_star_measures_has_no_mean(exact, monkeypatch) -> None:
     warning and the limitation of the wing mode, which does not stop, say
     that it was not measured, declared or not, and the PSF at the target
     carries no offset for it, nor for a mode measured by one star, whose
-    mean has no standard error.
+    mean has no standard error; it records the mode among those kept, with
+    its declaration and without sqrt(m^2 + SE^2).
     """
     monkeypatch.setattr(
         checks,
@@ -2025,9 +2059,19 @@ def test_a_mode_that_no_star_measures_has_no_mean(exact, monkeypatch) -> None:
     assert wing["mean"] is None and wing["se"] is None and wing["n_stars"] == 0
 
     result = psf_at_target(check, target=(150.0, 150.0))
+    unmeasured = {
+        "state": "inconclusive",
+        "mean": None,
+        "se": None,
+        "root_sum_square": None,
+    }
 
     assert result["declared"]["wing"]["carried"] is None
     assert "no mean" in result["declared"]["wing"]["reason"]
+    assert result["kept_modes"]["wing"] == {**unmeasured, "declared": True}
+    assert psf_at_target(undeclared, target=(150.0, 150.0))["kept_modes"][
+        "wing"
+    ] == {**unmeasured, "declared": False}
     json.dumps(result, allow_nan=False)
 
     record = dict(check.record)
@@ -2038,10 +2082,16 @@ def test_a_mode_that_no_star_measures_has_no_mean(exact, monkeypatch) -> None:
     single = psf_at_target(
         PSFCheck(identity=_digest("one star"), record=record, warnings=()),
         target=(150.0, 150.0),
-    )["declared"]["wing"]
+    )
 
-    assert single["mean"] == 0.004 and single["carried"] is None
-    assert "no standard error" in single["reason"]
+    assert single["declared"]["wing"]["mean"] == 0.004
+    assert single["declared"]["wing"]["carried"] is None
+    assert "no standard error" in single["declared"]["wing"]["reason"]
+    assert single["kept_modes"]["wing"] == {
+        **unmeasured,
+        "mean": 0.004,
+        "declared": True,
+    }
 
 
 def test_the_sizes_of_the_stars_are_compared_with_the_sizes_of_the_models(
@@ -2410,9 +2460,11 @@ def test_the_size_systematic_follows_each_way() -> None:
     gradient = stars["systematic"]["gradient"]
 
     # The size systematic carries the one-sided 80 per cent bound of the
-    # scatter, not the Paule-Mandel estimate, which weighs the plane.
+    # scatter, not the Paule-Mandel estimate, which weighs the plane; it
+    # holds only its terms, the bound itself staying with the scatter.
     assert tau2 > stars["scatter"]["tau2"] > 0.0
-    assert stars["systematic"]["tau2_carried"] == tau2
+    assert stars["systematic"]["tau_field2"] == tau2
+    assert "tau2_carried" not in stars["systematic"]
     assert stars["scatter"]["carried_level"] == 0.8
     assert "Paule-Mandel" in plane["weights"]
     # The variance of the plane at the target always enters; the gradient
@@ -2506,7 +2558,8 @@ def test_the_size_systematic_follows_each_way() -> None:
     # not.
     assert with_stars["systematic"]["scatter2"] == tau2
     assert without["systematic"]["scatter2"] == 0.0
-    assert without["systematic"]["tau2_carried"] == tau2
+    assert without["scatter"]["tau2_carried"] == tau2
+    assert "tau2_carried" not in without["systematic"]
 
     for result, warned in ((with_stars, True), (declared, True), (without, False)):
         assert (result["systematic"]["sigma"] > 0.01) is warned
@@ -2761,10 +2814,11 @@ def test_the_carried_scatter_has_its_closed_form_with_equal_errors() -> None:
     of 3 to 30 stars at random positions, errors from 0.002 to 0.02 and a
     scatter of 0, 1 or 3 per cent, through the size systematic of both ways.
     Independent answer: ``tau_+**2 = max(0, S / chi2_(N-1)(0.20) -
-    sigma**2)``. Tolerance: the larger of 1e-12 relative and 2e-15 absolute,
-    the tolerances of the root that the stage finds being 1e-12 relative and
-    1e-15 absolute; here 8.6e-16 at most; zero when the closed form is zero,
-    in 1 of the 20 sets. Only the bound enters the size systematic.
+    sigma**2)``. Tolerance: 2e-15 plus 2e-12 times the closed form, twice the
+    error that the root finder of the stage allows, the sum of 1e-15 absolute
+    and 1e-12 relative; here 8.6e-16 at most; zero when the closed form is
+    zero, in 1 of the 20 sets. Only the bound enters the size systematic,
+    through its terms; the bound itself stays with the scatter.
     """
     rng = np.random.default_rng(5800)
     zeros = 0
@@ -2791,10 +2845,10 @@ def test_the_carried_scatter_has_its_closed_form_with_equal_errors() -> None:
         for result in (stars, model):
             carried = result["scatter"]["tau2_carried"]
 
-            assert carried == pytest.approx(closed, rel=1.0e-12, abs=2.0e-15)
+            assert abs(carried - closed) <= 2.0e-15 + 2.0e-12 * closed
             assert (carried == 0.0) is (closed == 0.0)
             assert result["scatter"]["tau_carried"] == math.sqrt(carried)
-            assert result["systematic"]["tau2_carried"] == carried
+            assert "tau2_carried" not in result["systematic"]
 
         assert stars["systematic"]["tau_field2"] == stars["scatter"]["tau2_carried"]
         assert model["systematic"]["scatter2"] == model["scatter"]["tau2_carried"]

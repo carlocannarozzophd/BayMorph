@@ -68,17 +68,26 @@ DEFAULT_SUPPORT = 129
 
 FLUX_WITHIN_SUPPORT: Mapping[str, Any] = MappingProxyType(
     {
+        "reference_aperture_arcsec": None,
+        "source": None,
         "factor": None,
+        "factor_alternative": None,
         "applied": (
             "none: the fitted flux is the flux within the support; no reference "
             "aperture was declared"
         ),
+        "declared": False,
     }
 )
 """The flux convention of a product whose way declares no reference aperture
 of the flux: every phase of the kernel has unit sum over the support, so the
-flux of a fit is the flux within the support. Both ways write a
-``flux_convention`` section in the record of their product; the way from the
+flux of a fit is the flux within the support, and every value is None but
+``applied``, in words, and ``declared``, false. Both ways write a
+``flux_convention`` section in the record of their product, with the keys of
+this one in every form: ``reference_aperture_arcsec``, ``source``,
+``factor``, the share of the flux in the reference aperture that falls within
+the support, ``factor_alternative``, ``applied`` and ``declared``, whether
+``factor`` is declared by the caller rather than measured. The way from the
 stars always writes this one, and the way from a file writes it unless a far
 wing or a reference aperture of the flux is declared."""
 

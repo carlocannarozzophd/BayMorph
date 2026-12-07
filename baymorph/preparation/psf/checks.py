@@ -215,18 +215,21 @@ CARRIED_SCATTER_LEVEL = 0.80
 the stars that the size systematic at the target carries, ``tau_+**2``: the
 ``tau**2`` at which the Q statistic equals the 0.20 quantile of chi-square
 with ``N - 1`` degrees of freedom, zero when ``Q(0)`` is not above it, the
-upper end of the two-sided 60 per cent Q-profile interval. It is an exact
-bound, ``P(tau_+**2 >= tau**2) = 0.80``, since ``Q`` at the true ``tau**2``
-follows chi-square with ``N - 1`` degrees of freedom. On synthetic size modes
-of 8 to 30 stars uniform over 300 px with the errors of the stars of a
-drizzled tile, an intrinsic scatter of 0.5 to 2.4 per cent, no gradient and
-the target at the centre of the field, the size systematic held the error of
-the size of the kernel at the target within twice itself in 95.3 to 97.2 per
-cent of 4000 sets with this bound, the nominal 95.4 per cent within their
-noise, and in 85.5 to 94.2 per cent with the Paule-Mandel estimate, often
-zero. The plane and the gradient term keep the Paule-Mandel weights: with
-the bound in its weights, ``d / sigma_d`` could not exceed
-``sqrt(chi2_(N-1)(0.20))``, 1.955 with 8 stars, below
+upper end of the two-sided 60 per cent Q-profile interval. For size modes
+that are normal with the stated errors, ``m_i ~ N(mu, sigma_i**2 +
+tau**2)`` with the standard errors ``sigma_i`` of the comparison, it is an
+exact bound, ``P(tau_+**2 >= tau**2) = 0.80``, since ``Q`` at the true
+``tau**2`` then follows chi-square with ``N - 1`` degrees of freedom; with
+errors stated wrongly, or modes that are not normal, the level holds only
+approximately. On synthetic size modes of 8 to 30 stars uniform over 300 px
+with the errors of the stars of a drizzled tile, an intrinsic scatter of 0.5
+to 2.4 per cent, no gradient and the target at the centre of the field, the
+size systematic held the error of the size of the kernel at the target within
+twice itself in 95.3 to 97.2 per cent of 4000 sets with this bound, the
+nominal 95.4 per cent within their noise, and in 85.5 to 94.2 per cent with
+the Paule-Mandel estimate, often zero. The plane and the gradient term keep
+the Paule-Mandel weights: with the bound in its weights, ``d / sigma_d``
+could not exceed ``sqrt(chi2_(N-1)(0.20))``, 1.955 with 8 stars, below
 :data:`PLANE_SIGNIFICANCE`, and the gradient term would never be carried
 there."""
 
@@ -3049,9 +3052,10 @@ its standard error: the intrinsic scatter of the stars about the models,
 _SIZE_MODE_WORDS = (
     "a PSF made from the stars carries no term for its size mode, whatever its "
     "state: the scatter of the stars reaches the target through tau and the "
-    "plane, and the mean of the mode, an offset common to the kernels without "
-    "each star that they do not hold, is recorded with its standard error, not "
-    "carried"
+    "plane; the mean of the mode, an offset common to the kernels made without "
+    "each star, which tau and the plane do not hold, is recorded with its "
+    "standard error and not carried while the comparison is not calibrated on "
+    "synthetic fields"
 )
 """Why the size systematic of a PSF made from the stars has no term for its
 size mode, in words."""
@@ -3088,11 +3092,12 @@ def psf_at_target(
       one-sided upper bound of the Q profile at
       :data:`CARRIED_SCATTER_LEVEL`, the ``tau**2`` at which ``Q`` equals the
       20 per cent quantile of chi-square with ``N - 1`` degrees of freedom,
-      zero when ``Q(0)`` is not above it, an exact 80 per cent bound: the
-      Paule-Mandel estimate, often zero, leaves the size systematic below
-      its nominal coverage. ``tau`` and ``tau_+`` are measured about the
-      weighted mean, so a gradient across the field enters them as well as
-      ``G``: ``sigma_sys`` counts it twice, most near the kernel, and ``d /
+      zero when ``Q(0)`` is not above it, an exact 80 per cent bound for
+      size modes that are normal with the stated errors: the Paule-Mandel
+      estimate, often zero, leaves the size systematic below its nominal
+      coverage. ``tau`` and ``tau_+`` are measured about the weighted mean,
+      so a gradient across the field enters them as well as ``G``:
+      ``sigma_sys`` counts it twice, most near the kernel, and ``d /
       sigma_d`` cannot exceed ``sqrt(N - 1)``, so that with five stars or
       fewer the term is never carried;
     - a plane ``m = a + b x + c y`` through the size modes, weights
@@ -3122,10 +3127,11 @@ def psf_at_target(
       reason are recorded. When the positions of the stars do not determine
       a plane, there is no gradient term, recorded. A PSF made from the stars
       carries no term for its size mode, whatever its state: the scatter of
-      the stars reaches the target through ``tau_+`` and the plane, and the
-      mean of the mode, an offset common to the kernels without each star
-      that they do not hold, is recorded with its standard error, not
-      carried;
+      the stars reaches the target through ``tau_+`` and the plane; the mean
+      of the mode, an offset common to the kernels made without each star,
+      which ``tau_+`` and the plane do not hold, is recorded with its
+      standard error and not carried while the comparison is not calibrated
+      on synthetic fields;
     - for a PSF from a file, ``sigma_sys**2 = m**2 + SE**2 + tau_+**2 +
       colour**2``, ``m`` and ``SE`` the mean size mode and its standard
       error: how well the stars confirm the size of the model, the scatter
@@ -3138,6 +3144,15 @@ def psf_at_target(
       error; for a PSF from a file the size systematic already holds it,
       ``m**2 + SE**2``; the size mode of a PSF made from the stars is
       recorded with None and the rule above, as it enters no term;
+    - every mode in a state other than pass, none of which stopped the
+      comparison, since a comparison that stops returns no check, is
+      recorded in ``kept_modes``, declared or not: a shear or the wing mode
+      that fails or is inconclusive, and an inconclusive size mode, with its
+      state, its mean ``m``, its standard error ``SE``, ``sqrt(m**2 +
+      SE**2)`` (None without a mean or a standard error) and whether
+      ``accept_inconclusive`` declared its inconclusive state. None of them
+      adds a term to ``sigma_sys``: the uncertainties of the results read
+      these modes from here;
     - a warning when ``sigma_sys`` exceeds 0.01;
     - the witnesses of a coadd: the slope of the size modes on the logarithm
       of the peak signal-to-noise ratio of the stars with its 95 per cent
@@ -3182,12 +3197,17 @@ def psf_at_target(
         bound, ``tau2_carried`` and ``tau_carried`` at ``carried_level``,
         with its rule; ``plane``, the value at the target, ``sigma_plane``,
         the slopes with their errors, covariance and significance, and its
-        ``weights``; ``systematic``, ``sigma_sys`` with its terms, the
-        carried ``tau2_carried`` among them, for a PSF made from the stars
-        the gradient term in ``gradient`` and the size mode, which enters no
-        term, in ``size_mode``; ``declared``, the declared inconclusive modes
-        with ``sqrt(m**2 + SE**2)``; ``witnesses``; ``warnings``; and the
-        words of the rule.
+        ``weights``; ``systematic``, ``sigma_sys`` with the terms it
+        carries, the carried bound as ``tau_field2`` and ``tau_rest2`` for a
+        PSF made from the stars, as ``scatter2`` for a PSF from a file (0
+        with ``route_f_target_scatter`` ``"none"``), for a PSF made from the
+        stars the gradient term in ``gradient`` and the size mode, which
+        enters no term, in ``size_mode``; ``declared``, the declared
+        inconclusive modes with ``sqrt(m**2 + SE**2)``; ``kept_modes``,
+        every mode in a state other than pass, with ``state``, ``mean``,
+        ``se``, ``root_sum_square``, ``sqrt(m**2 + SE**2)`` or None, and
+        ``declared``, outside ``sigma_sys``; ``witnesses``; ``warnings``;
+        and the words of the rule.
 
     Raises
     ------
@@ -3323,7 +3343,31 @@ def psf_at_target(
 
             declared[mode] = entry
 
-    terms: dict[str, Any] = {"tau2_carried": carried}
+    # Every mode in a state other than pass did not stop the comparison, which
+    # returns no check when it stops; none of them enters sigma_sys.
+    kept_modes: dict[str, Any] = {}
+
+    for mode in MODES:
+        summary = check.modes[mode]
+        state = summary["state"]
+
+        if state == "pass":
+            continue
+
+        mode_mean, mode_se = summary.get("mean"), summary.get("se")
+        kept_modes[mode] = {
+            "state": state,
+            "mean": mode_mean,
+            "se": mode_se,
+            "root_sum_square": (
+                None
+                if mode_mean is None or mode_se is None
+                else math.hypot(mode_mean, mode_se)
+            ),
+            "declared": state == "inconclusive" and mode in declared_modes,
+        }
+
+    terms: dict[str, Any] = {}
     gradient: dict[str, Any] | None = None
 
     if route == "stars":
@@ -3400,6 +3444,7 @@ def psf_at_target(
         "plane": plane,
         "systematic": {"sigma": sigma, "variance": variance, **terms},
         "declared": declared,
+        "kept_modes": kept_modes,
         "witnesses": witnesses,
         "warnings": warnings,
         "rule": rule()["target"],

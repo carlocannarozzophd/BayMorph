@@ -108,20 +108,24 @@ and the project follows Semantic Versioning in spirit.
   where the far wing starts; the package holds no table. The far wing is
   the surface brightness `EE'(r) / (2 pi r)` of a monotone interpolation of
   the table, its amplitude set so that the kernel holds the encircled energy
-  of the table within that radius, and the profile of the stars is used
-  only out to it, so that a kernel of 257 px can take the profile measured
-  with the settings of the 129 px kernel. The record keeps the surface
-  brightness of the kernel and of the far wing where they meet, with a
-  warning when they differ by more than a quarter, and the light beyond the
-  support, with a warning above 0.005; an alternative table gives its share
-  of the flux beside the first. Every product of the stage records its flux
-  convention, `flux_convention`: with a far wing, the share of the flux in
-  the reference aperture of the table that falls within the support, by
-  which the fitted flux is divided in the reporting; with a declared
-  `flux_reference`, that declaration; otherwise, as for the way from the
-  stars, the fitted flux is the flux within the support. The rules of the
-  wings, which enter the identities of the products of both ways, change
-  with them.
+  of the table within that radius, the far wing inside it counted by its
+  integral, and the profile of the stars is used only out to it, so that a
+  kernel of 257 px can take the profile measured with the settings of the
+  129 px kernel. The record keeps the surface brightness of the kernel and
+  of the far wing where they meet, with a warning when they differ by more
+  than a quarter, and the light beyond the support, with a warning above
+  0.005; an alternative table gives its share of the flux beside the first.
+  Every product of the stage records its flux convention,
+  `flux_convention`, with the same keys in every form:
+  `reference_aperture_arcsec`, `source`, `factor`, `factor_alternative`,
+  `applied` and `declared`. With a far wing, `factor` is the share of the
+  flux in the reference aperture of the table that falls within the
+  support, by which the fitted flux is divided in the reporting; with a
+  declared `flux_reference`, `factor` is its declared share, applied in the
+  same way; otherwise, as for the way from the stars, `factor` is None and
+  the fitted flux is the flux within the support. The rules of the wings,
+  which enter the identities of the products of both ways, change with
+  them.
 
 ### Changed
 

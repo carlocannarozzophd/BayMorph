@@ -47,7 +47,8 @@ stage never guesses what the file holds. :func:`psf_from_file` is the route:
     to zero adds more than 1e-3 of the flux, as the way from the stars does;
 11. optionally, beyond the reach of the stars, a far wing is taken from a
     published encircled energy that the caller declares with its source, its
-    amplitude set by the encircled energy at its start; the share of the flux
+    amplitude set so that the kernel holds the encircled energy at its start,
+    the far wing inside it counted by its integral; the share of the flux
     in the reference aperture of the table that falls within the support is
     recorded, and the stage warns when the light beyond the support exceeds
     half a per cent of that flux, or when the far wing and the kernel inside
@@ -394,7 +395,8 @@ FLUX_APPLIED = (
     "in the reporting: the flux at the reference aperture is the fitted flux "
     "divided by factor"
 )
-"""How the factor of the flux convention of a far wing is applied."""
+"""How the factor of the flux convention of a far wing, or of a declared
+reference aperture of the flux, is applied."""
 
 NEGATIVE_RINGS_LIMIT = 1.0e-3
 """Share of the flux that setting the negative rings of the profile of the
@@ -483,7 +485,8 @@ class PSFFile:
         has a positive width, and :func:`psf_from_file` refuses a reach
         beyond ``r_in``, the distance from the declared centre to the
         nearest edge of the array. None takes ``r_in``. A file that holds a
-        sample exactly equal to zero inside the band stops the stage.
+        sample exactly equal to zero inside the band, out to where its rings
+        lie within the support, stops the stage.
     far_wing : Mapping, optional
         With ``wings: "stars"`` only: a far wing from a published encircled
         energy, beyond the reach of the stars, declared by the caller with
@@ -511,8 +514,9 @@ class PSFFile:
         For an image without a far wing: the reference aperture of its zero
         point, ``aperture_arcsec``, the share of the flux in it that falls
         within the support, ``share_within_support``, in ``(0, 1]``, and
-        its ``source``; recorded as declared in the flux convention of the
-        product. Refused with ``far_wing``, which measures that share.
+        its ``source``; the flux convention of the product records them,
+        that share as its ``factor``, declared. Refused with ``far_wing``,
+        which measures that share.
     accept_conversion_limit : bool, default=False
         Accept a conversion beyond its validated limits; the record keeps
         every limit that was needed.
@@ -1005,8 +1009,9 @@ def rule() -> dict[str, Any]:
             "ratio_inner_radius + footprint_margin, is refused; the stage stops "
             "when the file holds a sample exactly equal to zero at a distance "
             "from its declared centre, in image pixels, from ratio_inner_radius "
-            "to reach - footprint_margin: the band of the ratio would reach into "
-            "the zero padding of the file"
+            "to the smaller of reach - footprint_margin and the half-side of the "
+            "support plus one pixel, where the rings of the ratio may lie: the "
+            "band of the ratio would reach into the zero padding of the file"
         ),
         "far_wing_blend": FAR_WING_BLEND,
         "far_wing_ring": FAR_WING_RING,
@@ -1024,8 +1029,12 @@ def rule() -> dict[str, Any]:
             "profile_end = r_far + far_wing_ring; at each phase, b = clip((d - "
             "(r_far - far_wing_blend)) / far_wing_blend, 0, 1), d = |k + p|, K = "
             "alpha (1 - b) K_in + b S, K_in the phase after the wings of the "
-            "stars and alpha = (EE(r_far) - sum_{d <= r_far} b S) / sum_{d <= "
-            "r_far} (1 - b) K_in, so that K holds EE(r_far) within r_far; f = "
+            "stars and alpha = <EE> / sum (1 - b) K_in over the support, <EE> = "
+            "(A(r_far s) - A((r_far - far_wing_blend) s)) / (far_wing_blend s) "
+            "the mean of EE over the blend, A the antiderivative of the same "
+            "interpolation in arcsec and s the pixel scale of the image in "
+            "arcsec per pixel: the integral of b S within r_far is EE(r_far) - "
+            "<EE>, so that K holds EE(r_far) within r_far in the continuum; f = "
             "sum K over the support, the share of the flux in the reference "
             "aperture within it, and each phase then normalised to unit sum; at "
             "the zero phase, the means of alpha K_in and of S over |d - r_far| "
@@ -1036,12 +1045,16 @@ def rule() -> dict[str, Any]:
             "encircled energy of its zero phase beside them, without a cube"
         ),
         "flux_convention": (
-            "a far wing gives its reference aperture, the source of its table, "
-            "factor = f at the zero phase and the f of the alternative table, "
+            "every form holds reference_aperture_arcsec, source, factor, "
+            "factor_alternative, applied and declared; a far wing gives its "
+            "reference aperture, the source of its table, factor = f at the zero "
+            "phase and factor_alternative = the f of the alternative table, "
             "applied in the reporting: the flux at the reference aperture is the "
-            "fitted flux divided by factor; a declared flux_reference is "
-            "recorded as declared; otherwise factor is None: the fitted flux is "
-            "the flux within the support"
+            "fitted flux divided by factor, declared false; a declared "
+            "flux_reference gives its aperture, its source and factor = its "
+            "share_within_support, applied in the same way, factor_alternative "
+            "None, declared true; otherwise every value is None but applied and "
+            "declared, false: the fitted flux is the flux within the support"
         ),
         **wings_rule(),
     }
@@ -1344,7 +1357,9 @@ def psf_from_file(
     record["far_wing"] = None
 
     if declarations.wings == "stars":
-        reach = _check_reach(declarations, oriented, centre, n, footprint, record)
+        reach = _check_reach(
+            declarations, oriented, centre, n, footprint, half, record
+        )
 
         edge = reach - FOOTPRINT_MARGIN
         known = "declared" if declarations.reach is not None else "r_in of the array"
@@ -2518,25 +2533,32 @@ def _check_reach(
     centre: tuple[float, float],
     n: int,
     footprint: float,
+    half: int,
     record: dict[str, Any],
 ) -> float:
     """Return the reach of the file and write its check in ``record``.
 
     The reach is the declared one, refused beyond ``r_in``, or ``r_in``. The
     stage stops when the oriented file holds a sample exactly equal to zero
-    at a distance from its declared centre, in image pixels, inside the band
-    of the ratio of the stars to the file, ``[RATIO_INNER_RADIUS,
-    reach - FOOTPRINT_MARGIN]``: the band of a file padded with zeros beyond
-    its model would compare the stars with the padding.
+    at a distance from its declared centre, in image pixels, where the rings
+    of the ratio of the stars to the file may lie: from
+    :data:`RATIO_INNER_RADIUS` to the smaller of ``reach - FOOTPRINT_MARGIN``,
+    the outer edge of the band, and ``half + 1``, the outer edge of the
+    rings that :func:`wings_from_stars` uses inside the support of half-side
+    ``half``. The band of a file padded with zeros beyond its model would
+    compare the stars with the padding; zeros beyond the support enter no
+    ring.
     """
     declared = declarations.reach
     reach = footprint if declared is None else float(declared)
     band = [RATIO_INNER_RADIUS, reach - FOOTPRINT_MARGIN]
+    searched = [band[0], min(band[1], float(half + 1))]
     section: dict[str, Any] = {
         "value": reach,
         "source": "array" if declared is None else "declared",
         "footprint_radius": footprint,
         "band": band,
+        "searched": searched,
         "zero_samples_in_band": None,
         "nearest_zero": None,
         "unit": "image pixels, from the declared centre of the file",
@@ -2556,7 +2578,7 @@ def _check_reach(
     x = (np.arange(columns) - centre[0]) / n
     y = (np.arange(rows) - centre[1]) / n
     distance = np.hypot(x[None, :], y[:, None])
-    zeros = (distance >= band[0]) & (distance <= band[1]) & (values == 0.0)
+    zeros = (distance >= searched[0]) & (distance <= searched[1]) & (values == 0.0)
     count = int(np.count_nonzero(zeros))
     section["zero_samples_in_band"] = count
 
@@ -2566,11 +2588,13 @@ def _check_reach(
         known = "declared" if declared is not None else "r_in of the array"
         raise PSFStageError(
             f"The file holds {count} samples exactly equal to zero inside the band "
-            f"of the ratio of the stars to the file, from {band[0]:g} to "
-            f"{band[1]:.3f} px from its centre (reach = {reach:.3f} px, {known}), "
-            f"the nearest at {nearest:.3f} px: the band reaches into the zero "
-            "padding of the file, beyond its model. Declare the file's reach, the "
-            "radius out to which it holds the PSF; a reach below "
+            f"of the ratio of the stars to the file within the support, from "
+            f"{searched[0]:g} to {searched[1]:.3f} px from its centre (reach = "
+            f"{reach:.3f} px, {known}; the band ends at reach - "
+            f"{FOOTPRINT_MARGIN:g} px, its rings at half + 1 = {half + 1} px), the "
+            f"nearest at {nearest:.3f} px: the band reaches into the zero padding "
+            "of the file, beyond its model. Declare the file's reach, the radius "
+            "out to which it holds the PSF; a reach below "
             f"{nearest + FOOTPRINT_MARGIN:.3f} px keeps these zeros out of the band.",
             record=record,
         )
@@ -2880,7 +2904,8 @@ def wings_from_stars(
 
 class _EncircledEnergy:
     """A declared table of encircled energy, as a function of the radius in
-    image pixels, and the surface brightness it gives."""
+    image pixels, its mean over the blend into the far wing, and the surface
+    brightness it gives."""
 
     def __init__(self, table: Mapping[str, Any], scale: float) -> None:
         radius = np.asarray(table["radius_arcsec"], dtype=float)
@@ -2889,10 +2914,30 @@ class _EncircledEnergy:
         self.last = float(radius[-1])
         self.curve = PchipInterpolator(radius, energy, extrapolate=False)
         self.slope = self.curve.derivative()
+        self.area = self.curve.antiderivative()
 
     def at(self, radius: float) -> float:
         """Return the encircled energy within ``radius`` image pixels."""
         return float(self.curve(radius * self.scale))
+
+    def over_blend(self, start: float) -> float:
+        """Return ``<EE>``, the mean of the encircled energy over the blend
+        into a far wing that starts at ``start`` image pixels.
+
+        ``<EE> = (A(r_far s) - A((r_far - w) s)) / (w s)``, ``r_far =
+        start``, ``w`` the width of the blend, :data:`FAR_WING_BLEND`, ``s``
+        the pixel scale of the image in arcsec per pixel and ``A`` the
+        antiderivative of the same interpolation in arcsec. Since ``2 pi d
+        S(d) = EE'(d)`` and the blend ``b`` rises linearly from 0 at ``r_far -
+        w`` to 1 at ``r_far``, the integral of ``b S`` over the disc of
+        ``r_far`` is, by parts, ``EE(r_far) - <EE>``.
+        """
+        low = (start - FAR_WING_BLEND) * self.scale
+        high = start * self.scale
+
+        return float(
+            (self.area(high) - self.area(low)) / (FAR_WING_BLEND * self.scale)
+        )
 
     def surface(self, distance: FloatArray, start: float) -> FloatArray:
         """Return ``S(d) = EE'(d) / (2 pi d)`` per square pixel.
@@ -2918,43 +2963,51 @@ def _far_wing_phase(
     distance: FloatArray,
     energy: _EncircledEnergy,
     start: float,
-    held_at_start: float,
+    over_blend: float,
     label: str,
 ) -> tuple[FloatArray, float, FloatArray]:
     """Return one phase with the far wing, before its normalisation, with its
     ``alpha`` and the far wing ``S``.
 
     ``K = alpha (1 - b) K_in + b S``, ``b`` the blend into the far wing, and
-    ``alpha`` such that ``K`` holds ``EE(r_far)`` of the flux in the reference
-    aperture within ``r_far``: a scale of ``K_in`` does not change ``K``.
+    ``alpha = <EE> / sum (1 - b) K_in`` over the support, ``<EE>`` the mean of
+    the encircled energy over the blend (:meth:`_EncircledEnergy.over_blend`).
+    The integral of ``b S`` over the disc of ``r_far`` is ``EE(r_far) -
+    <EE>``, so ``K`` holds ``EE(r_far)`` of the flux in the reference aperture
+    within ``r_far`` in the continuum, not counted on the pixel centres of
+    that disc, whose number changes with the phase. A scale of ``K_in`` does
+    not change ``K``.
     """
     blend = np.clip((distance - (start - FAR_WING_BLEND)) / FAR_WING_BLEND, 0.0, 1.0)
     surface = energy.surface(distance, start)
-    inside = distance <= start
-    held = float(((1.0 - blend) * kernel)[inside].sum())
-    wing = float((blend * surface)[inside].sum())
+    held = float(((1.0 - blend) * kernel).sum())
 
     if not held > 0.0:
         raise PSFStageError(
             f"The kernel holds no light inside the start of the far wing, "
-            f"{start:g} px, outside its blend: {label} cannot be scaled to its "
-            "encircled energy there. Check the file and its reach.",
+            f"{start:g} px, with the weight 1 - b of the blend into it: {label} "
+            "cannot be joined to it, since alpha scales that light to the mean "
+            "encircled energy over the blend. Check the file and its reach.",
             record={"table": label, "start": start, "kernel_inside": held},
         )
 
-    alpha = (held_at_start - wing) / held
+    alpha = over_blend / held
 
     if not alpha > 0.0:
         raise PSFStageError(
-            f"The blend into the far wing holds {wing:.4e} of the flux in the "
-            f"reference aperture within its start, {start:g} px, not less than the "
-            f"encircled energy there, {held_at_start:.4e}: {label} cannot be joined "
-            "to the kernel there. Check the table and its pixel scale.",
+            f"The mean encircled energy of {label} over the blend into the far "
+            f"wing, from {start - FAR_WING_BLEND:g} to {start:g} px, is "
+            f"{over_blend:.4e}, not positive: alpha, that mean over the light of "
+            "the kernel inside the start, would not be positive, and the far wing "
+            "cannot be joined to the kernel there. Check the table and its pixel "
+            "scale.",
             record={
                 "table": label,
                 "start": start,
-                "blend_flux": wing,
-                "encircled_energy_at_start": held_at_start,
+                "kernel_inside": held,
+                "encircled_energy_over_blend": (
+                    over_blend if math.isfinite(over_blend) else None
+                ),
             },
         )
 
@@ -2989,6 +3042,7 @@ def _with_far_wing(
     for name, table in tables.items():
         energy = _EncircledEnergy(table, scale)
         held_at_start = energy.at(start)
+        over_blend = energy.over_blend(start)
         alphas = np.empty((_FACTOR, _FACTOR))
         factors = np.empty((_FACTOR, _FACTOR))
 
@@ -2996,7 +3050,7 @@ def _with_far_wing(
             for i in range(_FACTOR):
                 distance = _blend_distance(side, (_PHASES[i], _PHASES[j]))
                 kernel, alpha, surface = _far_wing_phase(
-                    cube[j, i], distance, energy, start, held_at_start, labels[name]
+                    cube[j, i], distance, energy, start, over_blend, labels[name]
                 )
                 alphas[j, i] = alpha
                 factors[j, i] = kernel.sum()
@@ -3017,6 +3071,7 @@ def _with_far_wing(
         built[name] = {
             "source": table["source"],
             "encircled_energy_at_start": held_at_start,
+            "encircled_energy_over_blend": over_blend,
             "alpha": {
                 "zero_phase": float(alphas[_CENTRE, _CENTRE]),
                 "smallest": float(alphas.min()),
@@ -3052,12 +3107,13 @@ def _with_far_wing(
         "alternative": built.get("alternative"),
         "unit": (
             "image pixels for radii; alpha, the factors, the light beyond the "
-            "support and the encircled energy at the start as shares of the flux "
-            "in the reference aperture; the amplitudes as shares of it per "
-            "square pixel; mismatch, the inner amplitude over the far one minus "
-            "one, None where the far wing holds no light; encircled_energy, of "
-            "the zero phase after its normalisation to unit sum, as shares of "
-            "the flux within the support"
+            "support, the encircled energy at the start and its mean over the "
+            "blend, from which alpha follows, as shares of the flux in the "
+            "reference aperture; the amplitudes as shares of it per square "
+            "pixel; mismatch, the inner amplitude over the far one minus one, "
+            "None where the far wing holds no light; encircled_energy, of the "
+            "zero phase after its normalisation to unit sum, as shares of the "
+            "flux within the support"
         ),
     }
 
@@ -3122,11 +3178,17 @@ def _flux_convention(
 ) -> dict[str, Any]:
     """Return the flux convention of a product of the route.
 
-    With a far wing, its reference aperture, the source of its table, its
-    share of the flux of that aperture within the support at the zero phase,
-    ``factor``, that of its alternative table, and how ``factor`` is applied;
-    with a declared :attr:`PSFFile.flux_reference`, that declaration; and
-    otherwise :data:`~baymorph.preparation.psf.product.FLUX_WITHIN_SUPPORT`.
+    Every form holds the keys of
+    :data:`~baymorph.preparation.psf.product.FLUX_WITHIN_SUPPORT`. With a far
+    wing, its reference aperture, the source of its table, its share of the
+    flux of that aperture within the support at the zero phase, ``factor``,
+    that of its alternative table, ``factor_alternative``, and how ``factor``
+    is applied, :data:`FLUX_APPLIED`, ``declared`` false; with a declared
+    :attr:`PSFFile.flux_reference`, its aperture, its source and its share
+    within the support as ``factor``, applied in the same way, without an
+    alternative, ``declared`` true; and otherwise
+    :data:`~baymorph.preparation.psf.product.FLUX_WITHIN_SUPPORT`, ``factor``
+    None.
     """
     if far_wing is not None:
         alternative = far_wing["alternative"]
@@ -3139,10 +3201,20 @@ def _flux_convention(
                 None if alternative is None else alternative["factor"]["zero_phase"]
             ),
             "applied": FLUX_APPLIED,
+            "declared": False,
         }
 
-    if declarations.flux_reference is not None:
-        return _plain(declarations.flux_reference)
+    reference = declarations.flux_reference
+
+    if reference is not None:
+        return {
+            "reference_aperture_arcsec": reference["aperture_arcsec"],
+            "source": reference["source"],
+            "factor": reference["share_within_support"],
+            "factor_alternative": None,
+            "applied": FLUX_APPLIED,
+            "declared": True,
+        }
 
     return dict(FLUX_WITHIN_SUPPORT)
 
