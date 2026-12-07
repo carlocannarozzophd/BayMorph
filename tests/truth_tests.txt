@@ -132,7 +132,9 @@ tests/test_preparation_noise.py::test_pure_noise_is_not_significant_and_a_field_
 tests/test_preparation_noise.py::test_the_block_bootstrap_of_white_noise_gives_its_analytic_spread  b2328d3daf5d
 tests/test_preparation_noise.py::test_the_checks_of_the_model_place_the_data_among_the_skies  b7222662b034
 tests/test_preparation_noise.py::test_the_diffuse_kernel_reproduces_the_factors_of_the_constant  a37dafd2deb1
-tests/test_preparation_noise.py::test_the_factors_equal_their_dense_computation  ade2074cba84
+# 2026-12-06: the tolerance on the smooth kernel goes from 1e-10 to 1e-8, twice the bound on
+# its rounding that DENSE_TOLERANCE states, rounded up; OpenBLAS had found a difference of 1.0e-10.
+tests/test_preparation_noise.py::test_the_factors_equal_their_dense_computation  3e90b28ed833
 tests/test_preparation_noise.py::test_the_factors_read_the_correlation_along_x_and_along_y  9db9ef5aed0c
 tests/test_preparation_noise.py::test_the_first_order_that_passes_on_the_kernel_and_its_replicas  bf988230d01a
 tests/test_preparation_noise.py::test_the_grid_of_a_finite_kernel_embeds_it_exactly  6be169b1b2ec

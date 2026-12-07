@@ -709,11 +709,22 @@ def test_the_grid_of_a_finite_kernel_embeds_it_exactly() -> None:
 
 # --- The Vecchia order ----------------------------------------------------------
 
-DENSE_TOLERANCE = 1.0e-10
+DENSE_TOLERANCE = 1.0e-8
 """Largest relative difference between the factors and their dense
-computation on the smooth kernel of :func:`_smooth_kernel`, whose conditional
-variances of 2e-4 make both computations round to about 5e-11: rounding
-only."""
+computation on the smooth kernel of :func:`_smooth_kernel`, set from a bound
+on their rounding. The two computations reach ``u^T R u``, with ``u = Q t``,
+through different sums, a dense product against Fourier transforms, so they
+can differ by about its condition number, ``|u|^T |R| |u| / u^T R u``, times
+the machine epsilon, 2.2e-16. The conditional variances of 2e-4 leave ``u``
+rough: the condition number reaches 1.9e7 on the Sérsic templates and their
+derivatives, and at most 4.2e4 on the constant and the Gaussians, a bound of
+4.2e-9. The tolerance is twice the bound, rounded up. Measured, the two
+computations differ by at most 4.9e-11 with Accelerate on macOS, by 1.0e-10
+with OpenBLAS on Ubuntu in the case that failed the former tolerance of
+1e-10, and by at most 1.3e-9 when the order of their sums and the grid of the
+transforms are drawn at random, 200 draws per case. Of the errors of the
+computation tried, the subtlest, ``W`` in place of ``W^T``, moves every factor
+by at least 2e-7."""
 
 SKY_DENSE_TOLERANCE = 1.0e-12
 """Largest relative difference between the factors and their dense
@@ -825,7 +836,9 @@ def _sky_like_kernels() -> list[np.ndarray]:
 def test_the_factors_equal_their_dense_computation() -> None:
     # The dense computation applies T, D^-1 and T^T in turn. Forming the
     # precision instead loses about 1e-10 to cancellation on the smooth
-    # kernel, which is why the reference never forms it.
+    # kernel, which is why the reference never forms it. The two computations
+    # still round u^T R u in their own orders, so on the smooth kernel the
+    # tolerance follows from its condition number, as DENSE_TOLERANCE states.
     templates = order_templates((24, 24), 11.3, 12.6)
     cases = [(_smooth_kernel(), DENSE_TOLERANCE)] + [
         (kernel, SKY_DENSE_TOLERANCE) for kernel in _sky_like_kernels()
