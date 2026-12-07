@@ -157,7 +157,9 @@ serve that aim.
   preparation, the two modes, uncertainties that also include the
   large-scale variations of the sky, the application in the browser, and two
   example notebooks, one on a simulated galaxy and one on a public observed
-  image.
+  image. It is planned for the end of December 2026, once it passes a final
+  test on public fields, or for the first days of January 2027 if the test
+  asks for fixes.
 - **Version 1.1, for several images of the same galaxy**: joint fits on the
   new preparation, external weight maps for drizzled images and coadds, the
   comparison extended to AstroPhot and Imfit and to several images, and an
@@ -165,7 +167,8 @@ serve that aim.
 - **A model classifier**, trained on simulated images, which looks at an
   image and ranks the most promising models before any fit. *Why:* machine
   learning proposes the models, and the evidence on the real images decides.
-- **The paper describing BayMorph**, after version 1.1.
+- **A first paper describing BayMorph, on one image**; a second paper will
+  describe the fits to several images, with version 1.1.
 
 ## Scope
 
