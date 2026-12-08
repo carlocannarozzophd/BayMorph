@@ -2624,10 +2624,9 @@ def build_psf_from_stars(
     core, and its fate; every run of the regression with the floor before
     and after the clipping, the passes of the clipping with the fluxes they
     restored, the pixels and the residuals that the clipping did not test,
-    and the stars dropped; every star that could not be cut on the
-    footprint, with its cut and the reason, which a warning names too; the
-    floor with its bootstrap interval;
-    the effective
+    and the stars dropped; every star left out on the footprint, by its sky
+    ring, its centroid or its window, with its cut and the reason, which a
+    warning names too; the floor with its bootstrap interval; the effective
     number of stars, the spread of the phases, the inflation of the variance
     and the standard deviation of the kernel at the 121 phases; the
     footprint; the share of the sum of every phase that setting its negative

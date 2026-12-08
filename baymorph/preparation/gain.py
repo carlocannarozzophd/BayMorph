@@ -2147,12 +2147,14 @@ def measured_gain(
     ``ln(g / g_true) / sigma`` of 1.01. With 30 point sources inside the
     galaxy, from a ``g_hint`` of a tenth of the gain, the images that voted
     gave -0.004. On the same galaxies without knots on native pixels, without
-    resampling, with a PSF of FWHM 2.5 pixels, where the cusp lowers the gain
-    of the fourth differences by about 3.4 per cent without the exclusion, the
-    mean was -0.006 (standard error 0.001). With a PSF of FWHM 5 pixels the
-    mean was -0.007 on the smooth galaxy and -0.006 on one with knots of the
-    size of that PSF (standard errors 0.002), on which the route applied in 96
-    of 100 images and voted in 93.
+    resampling, with a PSF of FWHM 2.5 pixels, the cusp lowers the gain of the
+    fourth differences by about 3.4 per cent without the exclusion, and the
+    route voted in none of 12 images, the check of the structure refusing 11;
+    with the exclusion the route voted in 389 of 400 images, with a mean of
+    -0.006 (standard error 0.001). With a PSF of FWHM 5 pixels the mean was
+    -0.007 on the smooth galaxy and -0.006 on one with knots of the size of
+    that PSF (standard errors 0.002), on which the route applied in 96 of 100
+    images and voted in 93.
 
     In a noise-free emulation of the estimator, the exclusion takes the bias
     of the gain from -1.0, -2.3 and -3.6 per cent, for knots of 0.4, 0.8 and

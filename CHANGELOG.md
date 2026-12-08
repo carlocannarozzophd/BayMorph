@@ -53,6 +53,32 @@ and the project follows Semantic Versioning in spirit.
   from 1.8e-3 of the peak at 2 px to 3.3e-3 at 1 px; above 6 px the 25 px
   kernel leaves out part of the Gaussian, 5.2e-5 of its flux at 7 px and
   4.7e-4 at 8 px.
+* `baymorph.preparation.masks` and `baymorph.preparation.sky`, the masks and
+  sky stages of the new preparation, under construction like the rest of
+  `baymorph.preparation`: neither the runner nor the command line uses them
+  yet. `excluded_pixels` gives the pixels excluded in every mode of
+  `data.mask_mode`: those without data; the exact zeros of an image whose
+  stored values are continuous, which hold no data whatever the size of their
+  area (`zero_pixels`); and the saturated pixels, at or above the saturation
+  of the header less the sky level that a pipeline subtracted
+  (`saturation_limit`). Without a saturation in the unit of the image, from
+  the header or `data.calibration.saturation`, no pixel counts as saturated,
+  as the record states. The zeros of an image whose stored values are
+  quantized, such as an image stored in integers, a tile-compressed image
+  quantized without dither (`quantization`) or an image of counts, are kept as
+  data, with a warning. `measure_sky` measures, on the region of the sky about
+  the target, the level of the sky at the target position and the scale of its
+  noise about a plane, in one pass that takes out of the region the pixels far
+  below a preliminary plane, which the fitting mask then leaves out, and the
+  positive outliers of a single pixel, such as cosmic rays; its record holds a
+  lower bound of the light of the galaxy left in the region, which is never
+  subtracted. `fitting_mask` gives the pixels of the cutout that the
+  likelihood leaves out: the masks of the other sources, by default also those
+  of the compact or bright sources inside the segment of the target, and the
+  curated mask, as `data.mask_mode` combines them; the excluded pixels; and
+  the negative outliers of the sky. Its record gives the share of the target
+  and of its light that each mask takes, and it stops when the support left to
+  the target holds no morphology to fit.
 * `baymorph.preparation.psf`, the PSF stage of the new preparation, under
   construction like the rest of `baymorph.preparation`: neither the runner
   nor the command line uses it yet. It makes the effective PSF of an image,
@@ -122,8 +148,9 @@ and the project follows Semantic Versioning in spirit.
   counted in it by the share of the cell inside. Compared with the file at
   its centred position alone, whose pixels lie closer to the centre within
   each ring, the ratio came out about 5 per cent too low on the PSF of HST
-  ACS in F814W, for stars that sit anywhere in their pixels, and the light of
-  the kernel from 8 px out to the reach of the file, about 16 px there, about
+  ACS in F814W, for stars that sit anywhere in their pixels, and tilted,
+  falling with the radius where it should be flat; the light of the kernel
+  from 8 px out to the reach of the file, about 16 px there, came out about
   4 per cent too faint. Without a far wing, the wings record the radius
   beyond which the kernel is zero, so that the flux within the support is the
   flux within that radius. A file that holds a sample exactly equal to zero
@@ -134,7 +161,10 @@ and the project follows Semantic Versioning in spirit.
   limits: the profile of the stars, interpolated linearly between the means
   of its rings, puts too much light in a convex wing, in both ways, about one
   per cent beyond 16 px for an HST wing falling as `r^-2.9` and up to 2.6 per
-  cent for a steeper one, as `r^-4.5`; its sigma-clipped rings lower its
+  cent for a steeper one, as `r^-4.5`, and, beyond the reach of the file
+  inside the window of the stars, that excess enters the window flux of the
+  kernel and lifts the fitted c0 by about 0.05 per cent on the PSF of HST ACS
+  in F814W, even when the file is right; its sigma-clipped rings lower its
   ratio to a file, most at 8 to 10 px, and the fitted c0 the more the
   brighter the stars: on the PSF of HST ACS in F814W by 1.4 per cent for
   noiseless stars, 1.1 per cent at a peak signal-to-noise ratio of 3000 per
@@ -204,7 +234,12 @@ and the project follows Semantic Versioning in spirit.
   that contradicts the gain on the side its rule names stops it. With no route
   that votes, the stage asks for a declaration,
   `{"gain": value, "reason": ...}` or `{"route": name, "reason": ...}`, which
-  settles the gain in every state and is recorded beside the routes.
+  settles the gain in every state and is recorded beside the routes. When no
+  route applies at all and no gain is declared, a lower bound of the gain,
+  `gain_lower_bound`, tells whether the source variance can be neglected:
+  when, under that bound, it stays below one per cent of the sky variance at
+  the brightest pixel of the target, the product holds no gain, in the state
+  `absent`, with a warning; otherwise the stage stops.
   - The drizzle route is judged against two witnesses of its gain: the
     weight map read as an inverse variance, once the median level of the sky
     region is taken off the image, and the sum of the sky correlation over a
@@ -249,10 +284,12 @@ and the project follows Semantic Versioning in spirit.
     the route applied in all 400 images and voted in 396, with a mean
     `ln(g / g_true)` of -0.004 (standard error 0.001), as on the same galaxies
     without knots. Without knots, on native pixels with a PSF of FWHM 2.5
-    pixels, where the cusp of the galaxy lowers the gain by about 3.4 per cent
-    without the exclusion, the mean was -0.006 (standard error 0.001). The
-    exclusion has limits. At 100 and 30 times the sky variance, started from a
-    tenth of the gain, the route voted in 99 and 64 of 100 images of the
+    pixels, the cusp of the galaxy lowers the gain by about 3.4 per cent
+    without the exclusion, and the route voted in none of 12 images, its
+    check of the structure refusing it in 11; with the exclusion the route
+    voted in 389 of 400 images, with a mean of -0.006 (standard error 0.001).
+    The exclusion has limits. At 100 and 30 times the sky variance, started
+    from a tenth of the gain, the route voted in 99 and 64 of 100 images of the
     galaxies with knots, with gains 1.0 and 2.4 per cent low on average. With a
     PSF of FWHM about 5 pixels, as from the ground, the exclusion leaves out 35
     to 44 per cent of the information on the gain of a galaxy with compact
@@ -323,6 +360,34 @@ and the project follows Semantic Versioning in spirit.
   or `gaussian_fwhm_pixels` is the Gaussian before the pixel and is written
   as given.
 
+* The cutout stage of the new preparation, `resolve_cutout`, reached only from
+  a script like the rest of `baymorph.preparation`, is now at version 4
+  (`CUTOUT_VERSION`). It detects the sources in one pass, as version 3 did,
+  its threshold measured on the whole working region, where the light of a
+  galaxy that fills the region raises it and faint sources about the galaxy
+  may stay undetected; a pass on the sky alone is an option of `detect`
+  (`threshold_passes`). It leaves the exact zeros of an image whose stored
+  values are continuous out of the detection, the profile, the far sky and the
+  noise region, and counts the areas without data that the data enclose as
+  masked, not as outside the image, in the completeness of the annuli; keeps
+  another segment masked in the profile only when it holds a source above the
+  light of the target by the local excess, `n_sigma` times the larger of the
+  noise of the detection and the scatter of the smoothed image about that
+  light; masks in the profile, by default (`target_sources` of
+  `resolve_cutout`), the compact or bright sources inside the segment of the
+  target beyond an inner radius about its position; and stops, with the
+  remedy, on an image that holds no noise, or none between adjacent pixels, as
+  when it is quantized more coarsely than its noise or its noise is correlated
+  over more than about 12 pixels. Its automatic cutout can be too small for a
+  galaxy of high Sérsic index and low surface brightness: on simulated skies
+  with the PSF and a model of the noise of a DECam coadd, three galaxies of
+  index 4.3 to 5.8 came out of fits in the fast mode with effective radii 29
+  to 51 per cent too small, and the fast mode called all three fits reliable.
+  For such a galaxy, compare the result with that of a larger fixed cutout
+  (`mode="fixed"` with `size`): on those skies a fixed cutout reaching three
+  effective radii made two of the three errors smaller without removing them
+  and left the third unchanged.
+
 ### Fixed
 
 * The pocoMC backend now accepts a `log_uniform` prior, the prior that the
@@ -353,23 +418,27 @@ and the project follows Semantic Versioning in spirit.
   versions keep the old rendering. The noise-equivalent area of a Gaussian
   PSF in the observation advisor now includes the pixel too: 7.5 % larger
   at 2.5 px FWHM, 12 % at 2 px and 26 % at 1.5 px.
-* A sky without noise, as in a mock image, now has a scale of 0 on every
-  platform: in `estimate_background_constant`, in the far sky of the cutout
-  stage and in `sky_scale`, which then stops with its own message, "The sky
-  region holds no noise". Fitted with a plane, such a sky scatters only by
-  the rounding of its values and of the fit, which some linear-algebra
-  libraries make a few units in the last place: the clipping took that
-  rounding for noise, and on those libraries the truncation correction could
-  not invert the clip and stopped with a message about the correction
-  instead. The clipping now stops once the scatter does not exceed a bound
-  on that rounding, the machine epsilon times the number of values times
-  their largest absolute value (`rounding_tolerance`, in
+* A sky without noise stored in double precision, as in a mock image, now
+  has a scale of 0 on every platform: in `estimate_background_constant`, in
+  the far sky of the cutout stage and in `sky_scale`, which then stops with
+  its own message, "The sky region holds no noise". Fitted with a plane, such
+  a sky scatters only by the rounding of its values and of the fit, which
+  some linear-algebra libraries make a few units in the last place: the
+  clipping took that rounding for noise, and on those libraries the
+  truncation correction could not invert the clip and stopped with a message
+  about the correction instead. The clipping now stops once the scatter does
+  not exceed a bound on that rounding, the machine epsilon times the number
+  of values times their largest absolute value (`rounding_tolerance`, in
   `baymorph.stats.robust`), the bound that the sky plane of the detection and
   `sky_scale` already applied, and no correction is made. Values whose
   scatter stays above the bound through the clipping give the same results
   as before. A noise below it, under about 1e-11 of the largest absolute
   value in a sky of 40 000 pixels, which only values in double precision can
-  hold, is now taken for rounding too, as `sky_scale` already took it.
+  hold, is now taken for rounding too, as `sky_scale` already took it. A sky
+  without noise that varies across its region, such as a tilted plane,
+  stored in single precision as in a mock written as 32-bit floats, still
+  scatters by the rounding of its values to 32 bits, far above the bound, and
+  keeps a small positive scale.
 * A star of a PSF made from the stars is no longer lost when its centre lies
   in a pixel next to that of its listed position. Each star is cut on a
   window about the pixel nearest its window centroid, which is measured in
@@ -426,6 +495,9 @@ and the project follows Semantic Versioning in spirit.
   `star_window`, in `baymorph.pipeline.empirical_psf_builder`, now requires
   the keyword `excluded` and raises `StarWindowCut`, with the cut and the
   reason, where it returned None.
+* A cutout of the new preparation made by 0.7.1 or earlier, by version 3 of
+  the rules of its stage, has another identity than one made now: make it
+  again with `resolve_cutout`.
 
 ---
 

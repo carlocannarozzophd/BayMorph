@@ -2727,10 +2727,13 @@ def _annulus_means(
     Moffat profile, of two Gaussians and of HST ACS in F814W, these means
     match the means over the annuli within 3e-4 at 8 to 20 px, the error of
     the lattice of ``1 / 11`` px, which grows with the curvature of the
-    profile; the pixels of the 121 phases taken whole, as a lattice that
-    holds the centre lies closer to it within each ring, give means 0.1 to
-    0.3 per cent too high, and those of the zero phase alone 2 to 9 per cent
-    too high at 8 to 14 px.
+    profile: farther out, on a steep wing, it can reach 5e-4 at 30 to 32 px on
+    a Gaussian one, but the rings of the ratio of the stars to a file end at
+    least :data:`FOOTPRINT_MARGIN` px inside its reach, at 14 px at most on
+    the PSF of HST ACS in F814W, whose files reach about 16 px. The pixels of
+    the 121 phases taken whole, as a lattice that holds the centre lies closer
+    to it within each ring, give means 0.1 to 0.3 per cent too high, and those
+    of the zero phase alone 2 to 9 per cent too high at 8 to 14 px.
 
     Parameters
     ----------
