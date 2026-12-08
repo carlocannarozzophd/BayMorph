@@ -58,7 +58,11 @@ from scipy.special import erf
 import baymorph.preparation.psf.builder as builder
 import baymorph.preparation.psf.checks as checks
 import baymorph.preparation.psf.domain as domain
-from baymorph.pipeline.empirical_psf_builder import BuilderSettings, subpixel_kernels
+from baymorph.pipeline.empirical_psf_builder import (
+    WINDOW_RULE,
+    BuilderSettings,
+    subpixel_kernels,
+)
 from baymorph.preparation.psf import (
     PSFStageError,
     StarSelection,
@@ -1366,6 +1370,50 @@ def test_a_phase_without_a_positive_sum_before_the_clip_stops(
     assert len(centroids["offsets"]) == 4
     assert centroids["stopped_at"] == [float(PHASES[4]), float(PHASES[0])]
     assert max(abs(value) for row in centroids["offsets"] for value in row) < 0.05
+
+
+def test_a_star_that_cannot_be_cut_is_recorded_and_named(exact) -> None:
+    """A star of a PSF from a file whose cutout leaves the image.
+
+    The quiet field of the test below, with its first star listed 5 px from
+    the left edge of the image, so that its cutout of half-size 12 leaves the
+    image: the star is left out, its entry records the cut
+    ``cutout_off_image`` and the reason, a warning names it, and the other 15
+    stars are compared. The identity of a comparison holds the rule by which
+    the stars are cut.
+    """
+    image, labels, excluded, stars = _field(
+        exact["evaluator"], TILE, np.random.default_rng(2004), quiet=True
+    )
+    stars = [dict(star) for star in stars]
+    stars[0]["x"] = 5.0
+
+    check = check_psf_against_stars(
+        image,
+        stars,
+        psf=exact["model"],
+        models=_models(exact["model"]),
+        labels=labels,
+        excluded=excluded,
+        sky=RING,
+        gain=None,
+        noise_correlation=None,
+        settings=DECLARED,
+    )
+
+    entry = check.record["entries"][0]
+
+    assert entry["fate"] == "dropped"
+    assert entry["cut"] == "cutout_off_image"
+    assert "leaves the image" in entry["reason"]
+    assert any(
+        f"label {stars[0]['label']}, cutout_off_image" in text
+        for text in check.warnings
+    )
+    assert {result["index"] for result in check.record["stars"]} == set(
+        range(1, len(TILE))
+    )
+    assert checks.rule()["stars"]["window"] == WINDOW_RULE
 
 
 def test_a_star_equal_to_its_model_reads_no_mode(exact) -> None:

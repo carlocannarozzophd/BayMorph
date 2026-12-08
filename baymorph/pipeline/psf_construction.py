@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from warnings import warn
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -882,7 +883,11 @@ def run_psf_construction_from_config(config: str | Path | dict[str, Any]) -> np.
     integer offsets and at every sub-pixel phase by the builder of AD-046,
     :mod:`baymorph.pipeline.empirical_psf_builder`: phase-regression core,
     sky far from each star with the other detected sources masked, and the
-    measured azimuthal wings out to the configured support.
+    measured azimuthal wings out to the configured support. A star that
+    passes but cannot be cut on the common footprint of the stars is left
+    out: the metadata lists it under ``dropped_stars``, with its position in
+    the pixels of the whole image, its cut and the reason, and a
+    ``UserWarning`` and the warnings of the metadata name it.
 
     Parameters
     ----------
@@ -1040,6 +1045,7 @@ def run_psf_construction_from_config(config: str | Path | dict[str, Any]) -> np.
         raise ValueError(f"{exc}{_region_hint(region)}") from exc
 
     stars = build.stars
+    dropped = build.dropped
 
     if region is not None:
         stars = [
@@ -1052,6 +1058,28 @@ def run_psf_construction_from_config(config: str | Path | dict[str, Any]) -> np.
             }
             for star in stars
         ]
+        dropped = [
+            {**item, "x": item["x"] + origin_x, "y": item["y"] + origin_y}
+            for item in dropped
+        ]
+
+    left_out = (
+        None
+        if not dropped
+        else (
+            f"{len(dropped)} of the {len(used_candidates)} stars that passed the "
+            "signal-to-noise screen could not be cut on the common footprint and "
+            "are left out of the empirical PSF: "
+            + "; ".join(
+                f"label {item['label']}, {item['cut']}: {item['reason']}"
+                for item in dropped
+            )
+            + "."
+        )
+    )
+
+    if left_out is not None:
+        warn(left_out, UserWarning, stacklevel=2)
 
     psf = build.native
 
@@ -1106,6 +1134,7 @@ def run_psf_construction_from_config(config: str | Path | dict[str, Any]) -> np.
             "provenance": provenance,
             "used_candidates": used_candidates,
             "rejected_candidates": rejected_candidates,
+            "dropped_stars": dropped,
             **(
                 {}
                 if screen_record is None
@@ -1121,11 +1150,14 @@ def run_psf_construction_from_config(config: str | Path | dict[str, Any]) -> np.
                     }
                 }
             ),
-            "warnings": _empirical_psf_warnings(
-                psf,
-                n_candidates_used=len(build.stars),
-                psf_equivalent_gaussian_fwhm_pix=(psf_equivalent_gaussian_fwhm),
-            ),
+            "warnings": [
+                *_empirical_psf_warnings(
+                    psf,
+                    n_candidates_used=len(build.stars),
+                    psf_equivalent_gaussian_fwhm_pix=(psf_equivalent_gaussian_fwhm),
+                ),
+                *([] if left_out is None else [left_out]),
+            ],
         },
     )
 

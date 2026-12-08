@@ -24,6 +24,8 @@ constants are those of that validation, and its radii are configuration.
 
 from __future__ import annotations
 
+import math
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -42,6 +44,51 @@ WING_START = 6.0
 WING_BLEND = 2.0
 SIGMA_CLIP = 3.0
 MIN_RING_PIXELS = 3
+
+WINDOW_CUTS = (
+    "cutout_off_image",
+    "window_shift",
+    "window_off_image",
+    "window_excluded",
+    "window_isolation",
+    "window_flux",
+)
+"""The cuts of :func:`star_window`, in the order in which it checks them."""
+
+WINDOW_RULE = (
+    "the window centroid of each star is measured in its own cutout of 2 half_size "
+    "+ 1 pixels about the pixel nearest its listed position; its window of 2 half + "
+    "1 pixels, half the smallest half-size of the stars, is cut about the pixel "
+    "nearest that centroid from the image less the sky of the star, and may reach "
+    "one pixel beyond the cutout, not more; a star is left out, the cut named and "
+    "recorded, when its cutout leaves the image (cutout_off_image), its window would "
+    "reach more than one pixel beyond its cutout (window_shift), leaves the image "
+    "(window_off_image), holds an excluded pixel (window_excluded) or, beyond its "
+    "cutout, a pixel of another detected source (window_isolation), or holds no "
+    "finite positive flux above the sky (window_flux)"
+)
+"""The words of the rule by which a star is cut on the common footprint, which
+the identities of the products made from the stars hold."""
+
+
+class StarWindowCut(Exception):
+    """A star that cannot be cut on the common footprint, and why.
+
+    Parameters
+    ----------
+    cut : str
+        The name of the cut, one of ``WINDOW_CUTS``.
+    reason : str
+        Why, in words, without positions.
+    """
+
+    def __init__(self, cut: str, reason: str) -> None:
+        if cut not in WINDOW_CUTS:
+            raise ValueError(f"Unknown cut of a star window: {cut!r}.")
+
+        super().__init__(reason)
+        self.cut = cut
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -111,6 +158,11 @@ class EmpiricalPSFBuild:
         common footprint and sub-pixel phase.
     windows : list of ndarray
         The normalized star windows on the common footprint.
+    dropped : list of dict
+        For each star left out because it could not be cut on the common
+        footprint: its ``label``, ``x``, ``y`` (its listed position, in the
+        pixels of the image given to the builder), ``half_size``, ``cut`` (one
+        of ``WINDOW_CUTS``) and ``reason``.
     """
 
     native: FloatArray
@@ -118,6 +170,7 @@ class EmpiricalPSFBuild:
     wing_profile: dict = field(repr=False)
     stars: list = field(repr=False)
     windows: list = field(repr=False)
+    dropped: list = field(default_factory=list, repr=False)
 
 
 def window_centroid(
@@ -239,14 +292,64 @@ def far_sky(
 
 
 def star_window(
-    image: FloatArray, candidate: dict, half: int, sky: tuple[float, float]
-) -> dict | None:
-    """Return one star on the common footprint, or ``None`` when unusable.
+    image: FloatArray,
+    candidate: dict,
+    half: int,
+    sky: tuple[float, float],
+    *,
+    excluded: NDArray[np.bool_] | None,
+    labels: NDArray[np.integer] | None = None,
+) -> dict:
+    """Return one star on the common footprint.
 
-    The sky-subtracted window of ``2 * half + 1`` pixels is centred on the
-    pixel nearest the windowed centroid, found in the star's own cutout of
-    ``2 * half_size + 1`` pixels. ``None`` means the window leaves that
-    cutout or holds no positive flux.
+    The window centroid of the star is measured in its own cutout of
+    ``2 * half_size + 1`` pixels about the pixel nearest its listed position.
+    The window of ``2 * half + 1`` pixels, less the sky, is cut about the
+    pixel nearest that centroid: from the cutout when it lies inside it,
+    otherwise from the image, so that a star whose centroid falls in a pixel
+    next to that of its listed position keeps its window. The window may
+    reach one pixel beyond the cutout, not more: it then stays within
+    ``half_size + 1`` pixels of the listed position, inside the square that
+    the selections screen for other sources and excluded pixels whenever
+    their isolation margin is at least one pixel.
+
+    Parameters
+    ----------
+    image : ndarray
+        The image, sky included.
+    candidate : dict
+        The star: ``x`` and ``y``, its listed position in 0-based pixels of
+        ``image``, and ``half_size``, the half-size of its cutout.
+    half : int
+        The half-size of the common footprint, at most ``half_size``.
+    sky : tuple of float
+        The sky level and noise of the star, as :func:`far_sky` returns them.
+    excluded : ndarray of bool or None
+        The excluded pixels of ``image``, ``True`` = excluded, or None when
+        it has none. The callers check that the cutout holds none; a window
+        that holds one is cut.
+    labels : ndarray of int, optional
+        The segmentation of the detected sources. When given, a window that
+        reaches beyond the cutout must hold no pixel of a source other than
+        the one under the pixel nearest the listed position.
+
+    Returns
+    -------
+    dict
+        ``window``, the window less the sky; ``flux``, its sum; ``noise`` and
+        ``sky``; ``phase``, the pixel of the centre of the window less the
+        window centroid; ``x`` and ``y``, the window centroid in pixels of
+        ``image``.
+
+    Raises
+    ------
+    StarWindowCut
+        When the star cannot be cut on the footprint, with the cut that
+        names why: ``cutout_off_image``, ``window_shift``,
+        ``window_off_image``, ``window_excluded``, ``window_isolation`` or
+        ``window_flux``.
+    ValueError, RuntimeError
+        When the window centroid fails, from :func:`window_centroid`.
     """
     centre = int(candidate["half_size"])
     x_pixel = int(round(candidate["x"]))
@@ -258,7 +361,11 @@ def star_window(
         or x_pixel + centre >= image.shape[1]
         or y_pixel + centre >= image.shape[0]
     ):
-        return None
+        raise StarWindowCut(
+            "cutout_off_image",
+            f"its cutout of half-size {centre} px leaves the image, so its window "
+            "centroid cannot be measured",
+        )
 
     stamp = (
         np.asarray(
@@ -275,20 +382,70 @@ def star_window(
     )
     window_x = int(round(x))
     window_y = int(round(y))
+    shift = max(abs(window_x - centre), abs(window_y - centre))
+    room = centre - half
+
+    if shift > room + 1:
+        raise StarWindowCut(
+            "window_shift",
+            f"the pixel of its window centroid lies {shift} px from the pixel of its "
+            f"listed position, so its window would reach {shift - room} px beyond "
+            "its cutout, more than 1",
+        )
+
+    top = y_pixel - centre + window_y - half
+    left = x_pixel - centre + window_x - half
+    side = 2 * half + 1
 
     if (
-        min(window_x, window_y) - half < 0
-        or max(window_x, window_y) + half >= stamp.shape[0]
+        top < 0
+        or left < 0
+        or top + side > image.shape[0]
+        or left + side > image.shape[1]
     ):
-        return None
+        raise StarWindowCut(
+            "window_off_image",
+            "its window, one pixel beyond its cutout, leaves the image",
+        )
 
-    window = stamp[
-        window_y - half : window_y + half + 1, window_x - half : window_x + half + 1
-    ]
+    rows = slice(top, top + side)
+    columns = slice(left, left + side)
+
+    if excluded is not None and np.any(excluded[rows, columns]):
+        raise StarWindowCut(
+            "window_excluded",
+            f"its window holds {int(np.count_nonzero(excluded[rows, columns]))} "
+            "excluded pixels",
+        )
+
+    if shift <= room:
+        # Inside the cutout: the window is the slice of the cutout, as it has
+        # always been, so the stars that fit in their cutout are unchanged.
+        window = stamp[
+            window_y - half : window_y + half + 1, window_x - half : window_x + half + 1
+        ]
+    else:
+        if labels is not None:
+            own = labels[y_pixel, x_pixel]
+            region = np.asarray(labels[rows, columns])
+            others = int(np.count_nonzero((region > 0) & (region != own)))
+
+            if others:
+                raise StarWindowCut(
+                    "window_isolation",
+                    f"its window, one pixel beyond its cutout, holds {others} pixels "
+                    "of another detected source",
+                )
+
+        window = np.asarray(image[rows, columns], dtype=float) - sky[0]
+
     flux = float(window.sum())
 
-    if flux <= 0.0:
-        return None
+    if not (math.isfinite(flux) and flux > 0.0):
+        raise StarWindowCut(
+            "window_flux",
+            f"its window holds no finite positive flux above the sky: {flux!r}",
+        )
 
     return {
         "window": window,
@@ -484,11 +641,19 @@ def build_empirical_psf(
         Pixels without data of the image (AD-053), left out of the sky and
         of the wings of every star. The cutout of a star must hold none.
 
+    Returns
+    -------
+    EmpiricalPSFBuild
+        The kernels, with the stars used and, in ``dropped``, each star left
+        out because :func:`star_window` could not cut it on the common
+        footprint, with its cut and the reason.
+
     Raises
     ------
     ValueError
         If fewer than six stars are usable, too few to fit the quadratic,
-        or the cutout of a star holds a pixel without data.
+        naming the cuts of the stars left out, or the cutout of a star holds
+        a pixel without data.
     """
     data = np.asarray(image, dtype=float)
 
@@ -511,6 +676,7 @@ def build_empirical_psf(
     stars = []
     windows = []
     profiles = []
+    dropped = []
 
     for candidate in candidates:
         if no_data is not None and window_holds(
@@ -532,9 +698,21 @@ def build_empirical_psf(
             settings,
             no_data,
         )
-        star = star_window(data, candidate, half, sky)
-
-        if star is None:
+        try:
+            star = star_window(
+                data, candidate, half, sky, excluded=no_data, labels=labels
+            )
+        except StarWindowCut as cut:
+            dropped.append(
+                {
+                    "label": candidate.get("label"),
+                    "x": float(candidate["x"]),
+                    "y": float(candidate["y"]),
+                    "half_size": int(candidate["half_size"]),
+                    "cut": cut.cut,
+                    "reason": cut.reason,
+                }
+            )
             continue
 
         windows.append(star["window"] / star["flux"])
@@ -554,9 +732,17 @@ def build_empirical_psf(
         )
 
     if len(stars) < 6:
+        counts = Counter(item["cut"] for item in dropped)
+        left_out = (
+            ""
+            if not dropped
+            else " Left out by the cut of their windows: "
+            + ", ".join(f"{counts[name]} by {name}" for name in sorted(counts))
+            + "."
+        )
         raise ValueError(
             f"Only {len(stars)} stars are usable for the empirical PSF; the "
-            "phase regression needs at least six."
+            f"phase regression needs at least six.{left_out}"
         )
 
     phases = np.array([star["phase"] for star in stars])
@@ -574,4 +760,5 @@ def build_empirical_psf(
         wing_profile=profile,
         stars=stars,
         windows=windows,
+        dropped=dropped,
     )

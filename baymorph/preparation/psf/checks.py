@@ -67,6 +67,7 @@ from scipy.ndimage import correlate, map_coordinates, spline_filter
 from scipy.optimize import brentq, nnls
 
 from baymorph.pipeline.empirical_psf_builder import (
+    WINDOW_RULE,
     WINDOW_SIGMA,
     WING_BLEND,
     WING_START,
@@ -96,6 +97,7 @@ from baymorph.preparation.psf.builder import (
     _coefficients,
     _design,
     _extract,
+    _left_out_words,
     _negative_rings,
     _phase_coverage,
     _stars,
@@ -1835,7 +1837,11 @@ def check_psf_against_stars(
         optionally ``peak_sigma`` and ``psf_size``, as
         :class:`~baymorph.preparation.psf.stars.StarSelection` holds them.
         With ``build``, the stars of the selection of the build: the stars
-        kept by the build are compared, and the others recorded.
+        kept by the build are compared, and the others recorded with the cut
+        by which the build dropped them. With ``models``, each star is cut on
+        the footprint as the way from the stars cuts it; a star that cannot
+        be cut is recorded with its cut and the reason, and a warning names
+        it.
     psf : ImagePSF, optional
         With ``models``, the model at the target, recorded and used as the
         reference of the predicted sizes. None with ``build``.
@@ -1974,6 +1980,10 @@ def check_psf_against_stars(
         inputs, upstream = _inputs_from_models(
             data, segments, mask, star_list, psf, models, gain, sky, settings, record
         )
+        left_out = _left_out_words(record["entries"])
+
+        if left_out is not None:
+            warnings.append(f"{left_out[0].upper()}{left_out[1:]}.")
 
         if settings.models_fitted_on_these_stars:
             limitations.append(
@@ -2244,14 +2254,27 @@ def _inputs_from_build(
             }
         )
 
+    dropped_by_build = {
+        int(entry["label"]): entry
+        for entry in build.psf.record.get("stars", ())
+        if entry.get("fate") == "dropped"
+    }
+
     for index, star in enumerate(star_list):
         if index not in kept:
+            cause = dropped_by_build.get(int(star["label"]))
             entries.append(
                 {
                     "index": index,
                     "label": int(star["label"]),
                     "fate": "not_in_the_build",
-                    "reason": "the build dropped it, so it is not in the kernel",
+                    "reason": (
+                        "the build dropped it, so it is not in the kernel"
+                        if cause is None
+                        else f"the build dropped it by its cut {cause['cut']}, "
+                        f"{cause['reason']}, so it is not in the kernel"
+                    ),
+                    **({} if cause is None else {"cut": cause["cut"]}),
                 }
             )
 
@@ -4480,6 +4503,7 @@ def rule() -> dict[str, Any]:
             "derivative_step": DERIVATIVE_STEP,
             "chi2_level": CHI2_LEVEL,
             "wing_clip": WING_CLIP,
+            "window": WINDOW_RULE,
             "words": (
                 "each star, held out of a kernel made from the stars or against the "
                 "model at its position, fitted within fit_radius_fhalf F_half as f "

@@ -75,7 +75,12 @@ positions within their pixels, and BayMorph uses this to describe the PSF
 on a grid eleven times finer than the pixels, which the fit needs for
 compact galaxies. The sky around each star is measured in a ring 80 to 160
 pixels from it, and the faint wings of the PSF are continued to the edge of
-the kernel from the profile of the stars.
+the kernel from the profile of the stars. Each star is cut on a window as
+large as the smallest cutout of the stars, about the pixel nearest its
+centre as measured in its own cutout; the window may reach one pixel beyond
+that cutout. A star that still cannot be cut, for example because its window
+leaves the image, is left out: `psf/psf_metadata.json` lists it under
+`dropped_stars` with the reason, and a warning names it.
 
 ```python
 psf.shape          # (129, 129)

@@ -370,6 +370,31 @@ and the project follows Semantic Versioning in spirit.
   as before. A noise below it, under about 1e-11 of the largest absolute
   value in a sky of 40 000 pixels, which only values in double precision can
   hold, is now taken for rounding too, as `sky_scale` already took it.
+* A star of a PSF made from the stars is no longer lost when its centre lies
+  in a pixel next to that of its listed position. Each star is cut on a
+  window about the pixel nearest its window centroid, which is measured in
+  the star's own cutout about its listed position. When the cutout was no
+  larger than the window, as for every star when the stars share one cutout
+  size, such a star was left out: silently by the empirical PSF builder of
+  the pipeline and by `star_profile`, and with the cut `window` in the
+  records of `build_psf_from_stars` and `check_psf_against_stars`. On
+  synthetic fields with positions listed 0.1 to 0.2 px off, 46 of 160 stars
+  were lost. With exact positions, 12 of 400 stars were lost at the peak
+  signal-to-noise ratios of the stars of an HST ACS tile, 10 of them within
+  0.02 px of the edge of their pixel, so the lost stars were those at the
+  extreme sub-pixel phases. The window is now cut about the pixel of the
+  centroid from the image and may reach one pixel beyond the cutout; every
+  star kept before is cut exactly as before. A star that still cannot be cut
+  is left out with its cut, `cutout_off_image`, `window_shift`,
+  `window_off_image`, `window_excluded`, `window_isolation` or
+  `window_flux`, and the reason, in the record of each way, in the new
+  `dropped` of `EmpiricalPSFBuild` and `dropped_stars` of
+  `psf_metadata.json`, and in a warning. An empirical PSF built by an
+  earlier version whose `n_candidates_used` is smaller than the number of
+  its `used_candidates` lost stars this way: build it again in a new output
+  folder or with `outputs.overwrite: true`. The identities of the PSFs made
+  from the stars and of the checks of a PSF against the stars now hold the
+  rule of the cut, so they change once.
 
 ### Upgrading from 0.7.1
 

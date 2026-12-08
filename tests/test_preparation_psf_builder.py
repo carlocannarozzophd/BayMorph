@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import math
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -55,6 +56,7 @@ from baymorph.pipeline.empirical_psf_builder import (
 from baymorph.preparation.psf import (
     DEFAULT_SUPPORT,
     PSFStageError,
+    StarSelection,
     StarSelectionSettings,
     StarsBuild,
     StarsBuildSettings,
@@ -535,6 +537,112 @@ def test_the_old_builder_gives_the_same_cube(grid_light) -> None:
     assert record["limitations"][0]["declaration"] == "source_variance_absent"
     assert np.abs(build.psf.cube - old.subpixel_kernels).max() <= 1.0e-12
     assert np.array_equal(build.psf.cube, subpixel_kernels(images, profile, radii))
+
+
+def _nearest(centres, star):
+    """Return the centre nearest the listed position of a star."""
+    return min(
+        centres,
+        key=lambda centre: math.hypot(centre[0] - star["x"], centre[1] - star["y"]),
+    )
+
+
+def _listed_across_a_pixel_boundary(selection, centres):
+    """Return the selection with each star listed in a pixel next to its own.
+
+    Each star is listed 0.6 px from its true centre along each axis, towards
+    the nearer side of its pixel, so that the pixel nearest its listed
+    position is a diagonal neighbour of the pixel of its centre.
+    """
+    stars = []
+
+    for star in selection.stars:
+        x, y = _nearest(centres, star)
+        stars.append(
+            {
+                **star,
+                "x": x + math.copysign(0.6, x - round(x)),
+                "y": y + math.copysign(0.6, y - round(y)),
+            }
+        )
+
+    return StarSelection(
+        stars=tuple(stars), record=selection.record, warnings=selection.warnings
+    )
+
+
+def test_stars_listed_in_a_pixel_next_to_their_own_are_kept_in_every_way(
+    grid_light,
+) -> None:
+    """The 25 stars without noise, each listed in a pixel next to its own.
+
+    Every star of the field has the cutout of half-size 12 of the selection,
+    as large as the common footprint, and is listed 0.6 px from its true centre
+    along each axis, so that its window, centred on the pixel of its window
+    centroid, reaches one pixel beyond its cutout. Every way that cuts the
+    stars keeps all 25 and warns of none: the build from the stars and its
+    record, the profile of the stars, the cut that the checks share and the
+    empirical PSF builder. Before the window of a star could reach beyond its
+    cutout, each way left all 25 out. Only the start of the iteration of each
+    window centroid moves, so the phases move by at most 2.0e-5 px, twice the
+    tolerance of the iteration, and the cube equals that of the stars listed
+    at their catalogue positions within 1e-4 of its peak (it differs by
+    5.2e-6).
+    """
+    image, labels, excluded = _grid_field(
+        grid_light, flux=1.0e5, ring_noise=1.0e-3, seed=5
+    )
+    selection = _select(image, labels, excluded, scale=1.0)
+    moved = _listed_across_a_pixel_boundary(selection, grid_light["centres"])
+    settings = StarsBuildSettings(
+        support=SUPPORT,
+        gain=1.0e-5,
+        gain_source="declared above the error of the phase model",
+        noise_correlation=None,
+        floor_bootstrap=0,
+        **RING,
+    )
+    radii = settings.builder_settings()
+
+    assert all(star["half_size"] == 12 for star in moved.stars)
+
+    for star in moved.stars:
+        x, y = _nearest(grid_light["centres"], star)
+
+        assert round(star["x"]) != round(x) and round(star["y"]) != round(y)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        build = build_psf_from_stars(
+            image, moved, labels=labels, excluded=excluded, settings=settings
+        )
+        profile = star_profile(
+            image,
+            moved.stars,
+            labels=labels,
+            excluded=excluded,
+            half=12,
+            settings=settings,
+        )
+        old = build_empirical_psf(
+            image, [dict(star) for star in moved.stars], labels, radii
+        )
+
+    usable, entries = builder._extract(image, labels, excluded, moved.stars, 12, radii)
+    listed = build_psf_from_stars(
+        image, selection, labels=labels, excluded=excluded, settings=settings
+    )
+
+    assert [star["fate"] for star in build.psf.record["stars"]] == ["kept"] * 25
+    assert not any("left out" in text for text in build.psf.warnings)
+    assert profile.n_stars == 25
+    assert len(usable) == 25
+    assert all(entry["fate"] == "kept" for entry in entries)
+    assert len(old.stars) == 25
+    assert old.dropped == []
+    assert (
+        np.abs(build.psf.cube - listed.psf.cube).max() <= 1.0e-4 * listed.psf.cube.max()
+    )
 
 
 # --- The coverage of the phases -------------------------------------------------------

@@ -9,8 +9,11 @@ that :func:`~baymorph.preparation.psf.stars.select_psf_stars` selected, with
    selection, about the pixel nearest its window centroid, less the sky of a
    ring far beyond its light, with the functions of the empirical PSF
    builder (``far_sky``, ``star_window``), and normalised by its flux in the
-   footprint; a footprint smaller than the blend radius of 8 pixels is
-   refused, since the core would be lost between the footprint and 8 pixels;
+   footprint; the window may reach one pixel beyond the cutout of the star,
+   and a star that cannot be cut on the footprint is left out, its cut and
+   the reason in the record and in a warning; a footprint smaller than the
+   blend radius of 8 pixels is refused, since the core would be lost between
+   the footprint and 8 pixels;
 2. one weight per star, the inverse of the trace over the core (the pixels
    within 8 pixels of the centre of the footprint) of the variance of its
    normalised pixels: the sky, the light of the source through the declared
@@ -85,6 +88,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from numbers import Integral, Real
 from typing import Any
+from warnings import warn
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -97,10 +101,12 @@ from baymorph.pipeline.empirical_psf_builder import (
     CENTROID_TOLERANCE,
     MIN_RING_PIXELS,
     SIGMA_CLIP,
+    WINDOW_RULE,
     WINDOW_SIGMA,
     WING_BLEND,
     WING_START,
     BuilderSettings,
+    StarWindowCut,
     combine_profiles,
     far_sky,
     other_sources,
@@ -603,7 +609,8 @@ def rule() -> dict[str, Any]:
             "half the smallest half-size of the selection, less the sigma-clipped "
             "median of its sky ring, divided by its sum F; the noise s of the star "
             "is the sigma-clipped standard deviation of the ring; the phase is the "
-            "pixel of the centre of the window less the window centroid"
+            "pixel of the centre of the window less the window centroid; "
+            + WINDOW_RULE
         ),
         "weights": (
             "V_ik = s_i^2 / F_i^2 + max(K_ik, 0) / (g F_i) + eps^2 K_ik^2 on the "
@@ -945,20 +952,14 @@ def _extract(
             continue
 
         try:
-            window = star_window(data, star, half, sky)
+            window = star_window(
+                data, star, half, sky, excluded=no_data, labels=segments
+            )
+        except StarWindowCut as cut:
+            entry.update(fate="dropped", cut=cut.cut, reason=cut.reason)
+            continue
         except (ValueError, RuntimeError) as error:
             entry.update(fate="dropped", cut="centroid", reason=str(error))
-            continue
-
-        if window is None:
-            entry.update(
-                fate="dropped",
-                cut="window",
-                reason=(
-                    "its window leaves its cutout or holds no positive flux above "
-                    "the sky"
-                ),
-            )
             continue
 
         entry.update(
@@ -969,6 +970,37 @@ def _extract(
         usable.append({**window, "entry": entry})
 
     return usable, entries
+
+
+def _left_out_words(entries: Sequence[Mapping[str, Any]]) -> str | None:
+    """Return the words that name every star left out on the footprint.
+
+    Parameters
+    ----------
+    entries : sequence of Mapping
+        The entries of the stars, with ``fate`` and, for a star left out,
+        ``label``, ``cut`` and ``reason``.
+
+    Returns
+    -------
+    str or None
+        How many stars were left out and, for each, its label, its cut and the
+        reason; None when none was.
+    """
+    dropped = [entry for entry in entries if entry.get("fate") == "dropped"]
+
+    if not dropped:
+        return None
+
+    named = "; ".join(
+        f"label {entry['label']}, {entry['cut']}: {entry['reason']}"
+        for entry in dropped
+    )
+
+    return (
+        f"{len(dropped)} of the {len(entries)} stars could not be cut on the "
+        f"footprint and are left out ({named})"
+    )
 
 
 def _ring_profiles(
@@ -1025,7 +1057,9 @@ def star_profile(
     of its window, the other sources and the excluded pixels left out; the
     profiles of the stars are combined by their inverse variances, and the
     errors multiplied by the square root of the sum of the noise
-    correlation. A star that the way from the stars cannot use is left out.
+    correlation. A star that the way from the stars cannot use is left out,
+    and a ``UserWarning`` names each star left out, its cut and the reason;
+    ``n_stars`` counts the stars in the profile.
     The build of the way from the stars divides each star it keeps by its
     flux after the clipping instead, which differs from the sum of its
     window for a star with clipped or flagged pixels.
@@ -1076,9 +1110,15 @@ def star_profile(
     if not usable:
         raise PSFStageError(
             "No star can be used for the profile of the stars: every star was "
-            "dropped by its sky ring or its window. Select other stars.",
+            "dropped by its sky ring, its centroid or its window. Select other "
+            "stars.",
             record={"stars": entries},
         )
+
+    left_out = _left_out_words(entries)
+
+    if left_out is not None:
+        warn(f"The profile of the stars: {left_out}.", UserWarning, stacklevel=2)
 
     profiles = _ring_profiles(data, segments, mask, usable, radii)
 
@@ -2584,7 +2624,9 @@ def build_psf_from_stars(
     core, and its fate; every run of the regression with the floor before
     and after the clipping, the passes of the clipping with the fluxes they
     restored, the pixels and the residuals that the clipping did not test,
-    and the stars dropped; the floor with its bootstrap interval;
+    and the stars dropped; every star that could not be cut on the
+    footprint, with its cut and the reason, which a warning names too; the
+    floor with its bootstrap interval;
     the effective
     number of stars, the spread of the phases, the inflation of the variance
     and the standard deviation of the kernel at the 121 phases; the
@@ -2719,6 +2761,11 @@ def build_psf_from_stars(
         ) from error
 
     record["stars"] = entries
+    left_out = _left_out_words(entries)
+
+    if left_out is not None:
+        warnings.append(f"{left_out[0].upper()}{left_out[1:]}.")
+
     core = _footprint_core(half)
     record["footprint"]["core_pixels"] = int(core.sum())
 

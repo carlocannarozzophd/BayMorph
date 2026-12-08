@@ -698,6 +698,7 @@ def test_psf_construction_rejects_low_snr_candidates(
             wing_profile={"radius": [], "value": [], "error": []},
             stars=[{"label": candidate["label"]} for candidate in used],
             windows=[psf],
+            dropped=[],
         )
 
     def fake_save_metadata(
@@ -777,6 +778,122 @@ def test_psf_construction_rejects_low_snr_candidates(
     assert metadata["provenance"][
         "empirical_config_sha256"
     ] == "config"
+
+
+def test_the_metadata_lists_the_stars_the_builder_left_out(monkeypatch):
+    """A star that the builder cannot cut is listed, in whole-image pixels.
+
+    The image is a working region whose origin is (100, 200) in the whole
+    image; the builder, given the positions in the region, leaves out the
+    second star by its cut ``window_off_image``. The metadata lists it under
+    ``dropped_stars`` at its position in the whole image, with its cut and
+    reason, its warnings name it, and a ``UserWarning`` does too.
+    """
+    from types import SimpleNamespace
+
+    import baymorph.pipeline.psf_construction as module
+
+    image = np.zeros((31, 31), dtype=float)
+    image[10, 10] = 100.0
+    image[20, 20] = 100.0
+    candidates = [
+        SimpleNamespace(label=1, x=110.0, y=210.0, half_size=3),
+        SimpleNamespace(label=2, x=120.0, y=220.0, half_size=3),
+    ]
+    region = SimpleNamespace(xmin=100, ymin=200)
+    observation = SimpleNamespace(
+        image=SimpleNamespace(data=image, region=region, floating_point=False)
+    )
+    captured = {}
+
+    def fake_build(image, used, labels, settings, no_data=None):
+        captured["used"] = used
+        psf = np.zeros((7, 7), dtype=float)
+        psf[3, 3] = 1.0
+        kept, left = used
+
+        return SimpleNamespace(
+            native=psf,
+            subpixel_kernels=_replicated_phases(psf),
+            wing_profile={"radius": [], "value": [], "error": []},
+            stars=[
+                {
+                    "label": kept["label"],
+                    "x": kept["x"],
+                    "y": kept["y"],
+                    "centroid_x": kept["x"],
+                    "centroid_y": kept["y"],
+                }
+            ],
+            windows=[psf],
+            dropped=[
+                {
+                    "label": left["label"],
+                    "x": left["x"],
+                    "y": left["y"],
+                    "half_size": 3,
+                    "cut": "window_off_image",
+                    "reason": "its window, one pixel beyond its cutout, leaves "
+                    "the image",
+                }
+            ],
+        )
+
+    patches = {
+        "open_configured_observation": lambda data, declarations=True: observation,
+        "load_psf_candidates": lambda _: candidates,
+        "estimate_cutout_peak_snr": lambda cutout: float(np.max(cutout)),
+        "observation_metadata_dict": lambda _: {},
+        "save_empirical_psf_diagnostics": lambda *args, **kwargs: None,
+        "save_empirical_psf": lambda *args, **kwargs: None,
+        "build_empirical_psf_provenance": lambda *_: {"empirical_config_sha256": "c"},
+        "build_empirical_psf": fake_build,
+        "detect_real_fits_sources": lambda image, **kwargs: SimpleNamespace(
+            segmentation=None
+        ),
+        "save_empirical_psf_metadata": lambda config, metadata: captured.update(
+            metadata=metadata
+        ),
+    }
+
+    for name, value in patches.items():
+        monkeypatch.setattr(module, name, value)
+
+    config = {
+        "data": {"image_path": "unused.fits"},
+        "psf": {
+            "empirical": {
+                "candidate_selection": {
+                    "min_peak_snr": 30.0,
+                    "point_source_screen": "none",
+                },
+            },
+        },
+    }
+
+    with pytest.warns(UserWarning, match="label 2, window_off_image"):
+        module.run_psf_construction_from_config(config)
+
+    metadata = captured["metadata"]
+
+    assert [(star["x"], star["y"]) for star in captured["used"]] == [
+        (10.0, 10.0),
+        (20.0, 20.0),
+    ]
+    assert metadata["dropped_stars"] == [
+        {
+            "label": 2,
+            "x": 120.0,
+            "y": 220.0,
+            "half_size": 3,
+            "cut": "window_off_image",
+            "reason": "its window, one pixel beyond its cutout, leaves the image",
+        }
+    ]
+    assert metadata["n_candidates_used"] == 1
+    assert len(metadata["used_candidates"]) == 2
+    assert any("label 2, window_off_image" in text for text in metadata["warnings"])
+    assert metadata["schema_version"] == EMPIRICAL_PSF_PRODUCT_SCHEMA_VERSION == 2
 
 
 def test_psf_construction_fails_when_all_candidates_fail_snr(
@@ -1103,6 +1220,7 @@ def test_the_metadata_of_a_screened_psf_summarizes_its_screen(monkeypatch):
             wing_profile={"radius": [], "value": [], "error": []},
             stars=[{"label": candidate["label"]} for candidate in used],
             windows=[psf],
+            dropped=[],
         )
 
     patches = {
