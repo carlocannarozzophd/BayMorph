@@ -379,20 +379,21 @@ and the project follows Semantic Versioning in spirit.
   the pipeline and by `star_profile`, and with the cut `window` in the
   records of `build_psf_from_stars` and of `check_psf_against_stars` against
   models. On synthetic fields with positions listed off by 0.09 ± 0.11 px
-  along x and 0.19 ± 0.13 px along y, 46 of 160 stars were lost. With exact
-  positions, 12 of 400 stars were lost at the peak signal-to-noise ratios of
-  the stars of an HST ACS tile, 10 of them within 0.02 px of the edge of
-  their pixel, so the loss fell mostly on the stars at the extreme sub-pixel
-  phases. The window is now cut about the pixel of the centroid from the
-  image and may reach one pixel beyond the cutout; every star kept before is
-  cut exactly as before. A star that still cannot be cut is left out with its
-  cut, `cutout_off_image`, `window_shift`, `window_off_image`,
-  `window_excluded`, `window_isolation` or `window_flux`, and the reason: in
-  the records of `build_psf_from_stars` and `check_psf_against_stars`, in the
-  new `dropped` of `EmpiricalPSFBuild` and `dropped_stars` of
-  `psf_metadata.json`, and in a warning, which `star_profile` gives too. The
-  identities of the PSFs made from the stars and of the checks of a PSF
-  against the stars now hold the rule of the cut, so they change once.
+  along x and 0.19 ± 0.13 px along y, 46 of 160 stars were lost. On
+  synthetic fields with exact positions, at the peak signal-to-noise ratios
+  of the stars of an HST ACS tile, 12 of 400 stars were lost, 10 of them
+  within 0.02 px of the edge of their pixel, so the loss fell mostly on the
+  stars at the extreme sub-pixel phases. The window is now cut about the
+  pixel of the centroid from the image and may reach one pixel beyond the
+  cutout; every star kept before is cut exactly as before. A star that still
+  cannot be cut is left out with its cut, `cutout_off_image`,
+  `window_shift`, `window_off_image`, `window_excluded`, `window_isolation`
+  or `window_flux`, and the reason: in the records of `build_psf_from_stars`
+  and `check_psf_against_stars`, in the new `dropped` of `EmpiricalPSFBuild`
+  and `dropped_stars` of `psf_metadata.json`, and in a warning, which
+  `star_profile` gives too. The identities of the PSFs made from the stars
+  and of the checks of a PSF against the stars now hold the rule of the cut,
+  so they change once.
 
 ### Upgrading from 0.7.1
 
@@ -422,8 +423,8 @@ and the project follows Semantic Versioning in spirit.
 * An empirical PSF built by an earlier version whose `n_candidates_used` is
   smaller than the number of its `used_candidates` left stars out: build it
   again in a new output folder or with `outputs.overwrite: true`.
-  `star_window`, in `baymorph.pipeline.empirical_psf_builder`, now takes the
-  keyword `excluded` and raises `StarWindowCut`, with the cut and the
+  `star_window`, in `baymorph.pipeline.empirical_psf_builder`, now requires
+  the keyword `excluded` and raises `StarWindowCut`, with the cut and the
   reason, where it returned None.
 
 ---

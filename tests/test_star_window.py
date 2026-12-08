@@ -213,6 +213,7 @@ def test_each_star_that_cannot_be_cut_is_cut_by_name(psf_reference) -> None:
     cut = _cut(image, 40.6, 40.0, 12, 12, excluded=excluded)
 
     assert cut.cut == "window_excluded"
+    assert cut.reason.endswith("excluded pixels: 1")
 
     # The same pixel not declared excluded: the window holds no finite flux.
     cut = _cut(image, 40.6, 40.0, 12, 12, excluded=None)
@@ -228,7 +229,7 @@ def test_each_star_that_cannot_be_cut_is_cut_by_name(psf_reference) -> None:
     cut = _cut(image, 40.6, 40.0, 12, 12, excluded=None, labels=labels)
 
     assert cut.cut == "window_isolation"
-    assert "3 pixels" in cut.reason
+    assert cut.reason.endswith("another detected source: 3")
     assert not isinstance(
         _cut(image, 40.3, 40.0, 12, 12, excluded=None, labels=labels), StarWindowCut
     )
@@ -266,7 +267,8 @@ def test_the_old_builder_records_the_stars_it_leaves_out(psf_reference) -> None:
     of the one leaves the image and the cutout of the other does. The build
     keeps six and records the two with their positions, cuts and reasons;
     without its first star five stars are usable, so the build stops, and the
-    stop counts the cuts in the order of ``WINDOW_CUTS``.
+    stop counts the cuts in the order of ``WINDOW_CUTS``, as it does when the
+    first star, listed 2 px from its centre, is cut by ``window_shift``.
     """
     rng = np.random.default_rng(712)
     centres = [(30.0 + 40.0 * (k % 3), 30.0 + 40.0 * (k // 3)) for k in range(6)]
@@ -308,3 +310,13 @@ def test_the_old_builder_records_the_stars_it_leaves_out(psf_reference) -> None:
 
     assert "Only 5 stars" in str(stop.value)
     assert "1 by cutout_off_image, 1 by window_off_image" in str(stop.value)
+
+    # The counts follow the order of the cuts, not the alphabet: the first
+    # star listed 2 px from its centre is cut by window_shift.
+    shifted = {**candidates[0], "x": candidates[0]["x"] + 2.0}
+
+    with pytest.raises(ValueError) as stop:
+        build_empirical_psf(image, [shifted, *candidates[2:7]], labels, settings)
+
+    assert "Only 4 stars" in str(stop.value)
+    assert "1 by window_shift, 1 by window_off_image" in str(stop.value)

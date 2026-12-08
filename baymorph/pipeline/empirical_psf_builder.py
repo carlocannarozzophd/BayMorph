@@ -421,8 +421,8 @@ def star_window(
     if excluded is not None and np.any(excluded[rows, columns]):
         raise StarWindowCut(
             "window_excluded",
-            f"its window holds {int(np.count_nonzero(excluded[rows, columns]))} "
-            "excluded pixels",
+            "its window holds excluded pixels: "
+            f"{int(np.count_nonzero(excluded[rows, columns]))}",
         )
 
     if shift <= room:
@@ -445,8 +445,8 @@ def star_window(
             if others:
                 raise StarWindowCut(
                     "window_isolation",
-                    f"beyond its cutout, its window holds {others} pixels of another "
-                    "detected source",
+                    "beyond its cutout, its window holds pixels of another detected "
+                    f"source: {others}",
                 )
 
         window = np.asarray(image[rows, columns], dtype=float) - sky[0]
