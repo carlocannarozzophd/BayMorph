@@ -57,45 +57,38 @@ from baymorph.pipeline.vecchia_factorization import (
     DEFAULT_MIN_CONDITIONAL_VARIANCE,
     PRODUCTION_VECCHIA_NEIGHBORS,
 )
-from baymorph.preparation.cutout import CUTOUT_STAGE, CUTOUT_VERSION, Cutout
+from baymorph.preparation.cutout import CUTOUT_STAGE, Cutout
 from baymorph.preparation.gain import (
     COMPUTED_ROUTES,
     GAIN_STAGE,
-    GAIN_VERSION,
     SETTLED_STATES,
     Gain,
 )
 from baymorph.preparation.identity import array_sha256
 from baymorph.preparation.masks import (
     CURATED_STAGE,
-    CURATED_VERSION,
     EXCLUDED_STAGE,
-    EXCLUDED_VERSION,
     FITTING_MASK_STAGE,
-    FITTING_MASK_VERSION,
     CuratedMask,
     ExcludedPixels,
     FittingMask,
     curated_from_settings,
     rebuild_fitting_mask,
 )
-from baymorph.preparation.noise import NOISE_STAGE, NOISE_VERSION, Noise
+from baymorph.preparation.noise import NOISE_STAGE, Noise
 from baymorph.preparation.opening import (
     OPENING_STAGE,
-    OPENING_VERSION,
     OpenedObservation,
     open_observation,
 )
 from baymorph.preparation.psf import (
     PSF_STAGE,
-    PSF_VERSION,
     ImagePSF,
     as_empirical_psf,
     psf_from_product,
 )
 from baymorph.preparation.psf.checks import (
     PSF_CHECK_STAGE,
-    PSF_CHECK_VERSION,
     PSFCheck,
 )
 from baymorph.preparation.schema import (
@@ -103,16 +96,16 @@ from baymorph.preparation.schema import (
     describe_keys,
     read_preparation_settings,
 )
-from baymorph.preparation.sky import SKY_STAGE, SKY_VERSION, Sky
+from baymorph.preparation.sky import SKY_STAGE, Sky
 from baymorph.preparation.store import (
     COMPLETE_NAME,
+    ProductError,
     ProductStatus,
     ProductStore,
     StageProduct,
 )
 from baymorph.preparation.target import (
     TARGET_STAGE,
-    TARGET_VERSION,
     Target,
     resolve_target,
 )
@@ -133,20 +126,22 @@ FIT_STAGES = (
 
 STAGE_VERSIONS: Mapping[str, int] = MappingProxyType(
     {
-        OPENING_STAGE: OPENING_VERSION,
-        TARGET_STAGE: TARGET_VERSION,
-        CUTOUT_STAGE: CUTOUT_VERSION,
-        CURATED_STAGE: CURATED_VERSION,
-        EXCLUDED_STAGE: EXCLUDED_VERSION,
-        SKY_STAGE: SKY_VERSION,
-        FITTING_MASK_STAGE: FITTING_MASK_VERSION,
-        NOISE_STAGE: NOISE_VERSION,
-        GAIN_STAGE: GAIN_VERSION,
-        PSF_STAGE: PSF_VERSION,
-        PSF_CHECK_STAGE: PSF_CHECK_VERSION,
+        OPENING_STAGE: 1,
+        TARGET_STAGE: 1,
+        CUTOUT_STAGE: 4,
+        CURATED_STAGE: 1,
+        EXCLUDED_STAGE: 1,
+        SKY_STAGE: 1,
+        FITTING_MASK_STAGE: 1,
+        NOISE_STAGE: 1,
+        GAIN_STAGE: 1,
+        PSF_STAGE: 1,
+        PSF_CHECK_STAGE: 1,
     }
 )
-"""The version of each stage whose products this adapter reads."""
+"""The version of each stage whose products this adapter reads. A new version
+of a stage must be read here on purpose: a test compares these with the
+versions that the stages make."""
 
 PREPARATION_KIND = "stages"
 """How the fit records that its inputs are the products of these stages."""
@@ -254,6 +249,13 @@ the pixel scale of the opening."""
 POSITION_TOLERANCE = 1.0e-9
 """Largest difference, in pixels, of the target position that a PSF from a
 file records and the target position."""
+
+PSF_BINDING_WARNING = (
+    "The PSF made from the stars was not made on the pixels of this opening "
+    "and the segments of this cutout, so nothing here proves that it is the "
+    "PSF of this image: the script that made it answers for it."
+)
+"""The warning of a PSF made from the stars that is bound by the script."""
 
 BOUND_BY_IDENTITY = "by identity"
 BOUND_BY_SCALE_AND_TARGET = "by its pixel scale and target position"
@@ -630,6 +632,12 @@ def save_preparation(
         status = store.status(stage, product.identity)
 
         if status is ProductStatus.COMPLETE:
+            try:
+                store.load(stage, identity=product.identity)
+            except ProductError:
+                status = ProductStatus.INCOMPLETE
+
+        if status is ProductStatus.COMPLETE:
             actions[stage] = "kept"
         elif status is ProductStatus.MISSING:
             actions[stage] = "written"
@@ -705,6 +713,8 @@ class FitInputs:
     field_calibration : Mapping or None
         The calibration record of the field-separated estimator, when it
         accepted the sky region.
+    kernel_calibration : Mapping
+        The calibration record of the estimator of the kernel of the fit.
     vecchia_order_chosen : int
         The order of the factorization that the noise stage chose.
     gain : Mapping
@@ -737,6 +747,7 @@ class FitInputs:
     estimator: str
     field_widths_mandatory: bool
     field_calibration: Mapping[str, Any] | None = field(repr=False)
+    kernel_calibration: Mapping[str, Any] = field(repr=False)
     vecchia_order_chosen: int
     gain: Mapping[str, Any]
     identities: Mapping[str, str]
@@ -887,7 +898,7 @@ def _agreement(
 def _same_setting(value: Any, recorded: Any) -> bool:
     """Return whether a resolved setting equals the setting of a record."""
     if isinstance(value, bool) or isinstance(recorded, bool):
-        return value is recorded or value == recorded
+        return value == recorded
 
     if isinstance(value, (int, float)) and isinstance(recorded, (int, float)):
         return float(value) == float(recorded)
@@ -951,11 +962,7 @@ def _psf_binding(
     ) == array_sha256(segments):
         return BOUND_BY_IDENTITY, warnings
 
-    warnings.append(
-        "The PSF made from the stars was not made on the pixels of this opening "
-        "and the segments of this cutout, so nothing here proves that it is the "
-        "PSF of this image: the script that made it answers for it."
-    )
+    warnings.append(PSF_BINDING_WARNING)
 
     return BOUND_BY_SCRIPT, warnings
 
@@ -1137,7 +1144,7 @@ def load_fit_inputs(
 
     noise_product = products[NOISE_STAGE]
     kernel_record = _record_value(noise_product.record, ("kernel",), NOISE_STAGE)
-    estimator = str(kernel_record["estimator"])
+    estimator = str(_record_value(kernel_record, ("estimator",), NOISE_STAGE))
     kernel = np.asarray(noise_product.arrays["kernel"], dtype=float)
 
     if not np.array_equal(kernel, noise_product.arrays.get(f"kernel_{estimator}")):
@@ -1146,7 +1153,9 @@ def load_fit_inputs(
             "Prepare the image again."
         )
 
-    mandatory = bool(kernel_record["field_widths_mandatory"])
+    mandatory = bool(
+        _record_value(kernel_record, ("field_widths_mandatory",), NOISE_STAGE)
+    )
 
     if mandatory != (estimator == "field_separated"):
         raise ValueError(
@@ -1155,6 +1164,9 @@ def load_fit_inputs(
             "kernel. Prepare the image again."
         )
 
+    used = _record_value(
+        noise_product.record, ("calibrations", estimator, "metadata"), NOISE_STAGE
+    )
     calibration = noise_product.record.get("calibrations", {}).get("field_separated")
     field_calibration = (
         dict(calibration["metadata"])
@@ -1232,6 +1244,7 @@ def load_fit_inputs(
             "hdu": products[OPENING_STAGE].record.get("hdu"),
             "region": products[OPENING_STAGE].record.get("region"),
             "pixel_scale": opened.pixel_scale.as_dict(),
+            "reading": products[OPENING_STAGE].record.get("reading"),
         },
         "cutout": {"bounds": bounds, "origin": dict(origin)},
         "sky": {
@@ -1300,6 +1313,7 @@ def load_fit_inputs(
         field_calibration=(
             None if field_calibration is None else MappingProxyType(field_calibration)
         ),
+        kernel_calibration=MappingProxyType(dict(used)),
         vecchia_order_chosen=int(order),
         gain=MappingProxyType(gain),
         identities=MappingProxyType(identities),
@@ -1489,8 +1503,9 @@ def fit_likelihood(
         "type": "correlated_gaussian",
         "factorization": "nearest_neighbor_conditional_gaussian",
         "approximate_likelihood": True,
-        "correlation_estimator": inputs.estimator,
-        "correlation_model": "stationary_sky_correlation",
+        "correlation_estimator": inputs.kernel_calibration.get("estimator"),
+        "correlation_estimator_label": inputs.estimator,
+        "correlation_model": inputs.kernel_calibration.get("correlation_model"),
         "marginal_model": (
             "prepared_sky_scale"
             if effective.value is None

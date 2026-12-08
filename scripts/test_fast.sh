@@ -4,7 +4,8 @@ set -euo pipefail
 # Fast local regression gate.
 #
 # Expensive scientific recovery and sampler-validation tests remain part of
-# the authoritative complete suite:
+# the authoritative complete suite, among them the small evidence fit of the
+# products of the new preparation, which takes over two minutes:
 #
 #     pytest -q
 

@@ -35,7 +35,12 @@ from baymorph.preparation.opening import forget_kept_headers
 from baymorph.preparation.schema import describe_keys
 from baymorph.preparation.store import ProductError, ProductStore, StageProduct
 
-from preparation_chain import CENTRE, CONFIG, build_chain  # noqa: E402
+from preparation_chain import (  # noqa: E402
+    CENTRE,
+    CONFIG,
+    build_chain,
+    write_curated_mask,
+)
 
 
 @pytest.fixture(scope="module")
@@ -363,6 +368,19 @@ def test_the_gain_reaches_the_likelihood_as_the_gain_stage_decided(project):
     assert state.effective_gain.source == "absent"
     assert state.effective_gain.value is None
 
+    def agreed(record, arrays):
+        record["state"], record["value"], record["route"] = "agree", 2.5, "drizzle"
+        record["sigma"] = 0.02
+
+    _rewrite(project, "gain", agreed)
+    section, state = adapter.fit_likelihood(
+        adapter.load_fit_inputs(CONFIG, project_root=project)
+    )
+
+    assert section["effective_gain"] == {"source": "declared", "gain": 2.5}
+    assert state.metadata["effective_gain_origin"]["state"] == "agree"
+    assert state.metadata["effective_gain_origin"]["route"] == "drizzle"
+
     def unsettled(record, arrays):
         record["state"] = "declaration_required"
 
@@ -467,3 +485,166 @@ def test_a_check_of_another_psf_is_not_read(project):
     assert inputs.provenance["psf_check"] is None
     assert "psf_check" not in inputs.identities
     assert any("another PSF" in warning for warning in inputs.warnings)
+
+
+# --- A curated mask and a working region ------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def curated_chain(tmp_path_factory, psf_reference):
+    """The chain with a curated mask, ``data.mask_path``."""
+    return build_chain(tmp_path_factory.mktemp("curated"), psf_reference, curated=True)
+
+
+def test_a_curated_mask_is_saved_and_read_back(curated_chain, tmp_path):
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(curated_chain.root, project)
+    config = curated_chain.config
+    inputs = adapter.load_fit_inputs(config, project_root=project)
+
+    assert inputs.identities["curated_mask"] == curated_chain.curated.identity
+    assert np.array_equal(inputs.fitting_mask, curated_chain.stages.mask.pixels)
+
+    without = {name: dict(section) for name, section in config.items()}
+    del without["data"]["mask_path"]
+
+    with pytest.raises(ValueError, match="declares no curated mask"):
+        adapter.load_fit_inputs(without, project_root=project)
+
+    with pytest.raises(ValueError, match="no curated_mask product"):
+        adapter.save_preparation(
+            ProductStore(tmp_path / "other"), **vars(curated_chain.stages)
+        )
+
+    write_curated_mask(project, box=(slice(10, 20), slice(10, 20)))
+    forget_kept_headers()
+
+    with pytest.raises(ValueError, match="not the curated mask of the products"):
+        adapter.load_fit_inputs(config, project_root=project)
+
+
+@pytest.fixture(scope="module")
+def region_chain(tmp_path_factory, psf_reference):
+    """The chain on a working region of 70 arcsec about the target."""
+    return build_chain(
+        tmp_path_factory.mktemp("region"), psf_reference, region={"size": 70.0}
+    )
+
+
+def test_a_working_region_moves_every_frame_together(region_chain, tmp_path):
+    # Independent answer: the results of the stage functions on the region.
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(region_chain.root, project)
+    stages = region_chain.stages
+    inputs = adapter.load_fit_inputs(region_chain.config, project_root=project)
+    rows, columns = stages.mask.slices
+    bounds = stages.cutout.bounds
+    peak = stages.cutout.selection.segment.peak
+
+    assert stages.cutout.origin != (0, 0)
+    assert np.array_equal(
+        inputs.data, stages.opened.pixels[rows, columns] - stages.sky.level
+    )
+    assert np.array_equal(inputs.fitting_mask, stages.mask.pixels)
+    assert np.array_equal(
+        inputs.sky_square, stages.opened.pixels[stages.sky.box.slices]
+    )
+    assert np.array_equal(inputs.sky_region, stages.sky.region)
+    assert inputs.centre == (peak[0] - bounds["xmin"], peak[1] - bounds["ymin"])
+    assert inputs.references == {
+        "target_x": CENTRE[0] - bounds["xmin"],
+        "target_y": CENTRE[1] - bounds["ymin"],
+    }
+
+
+# --- The binding of the PSF, the versions, a corrupt product -------------------
+
+
+def test_the_binding_of_the_psf_follows_its_record():
+    pixels = np.arange(12.0).reshape(3, 4)
+    segments = np.ones((3, 4), dtype=np.int32)
+    opened = SimpleNamespace(pixels=pixels, pixel_scale=SimpleNamespace(value=0.2))
+    target = SimpleNamespace(x=1.5, y=2.5)
+
+    def stars(image, labels):
+        return SimpleNamespace(
+            route="stars", record={"inputs": {"image": image, "labels": labels}}
+        )
+
+    bound, warnings = adapter._psf_binding(
+        stars(adapter.array_sha256(pixels), adapter.array_sha256(segments)),
+        opened,
+        segments,
+        target,
+    )
+
+    assert (bound, warnings) == (adapter.BOUND_BY_IDENTITY, [])
+
+    bound, warnings = adapter._psf_binding(
+        stars("0" * 64, adapter.array_sha256(segments)), opened, segments, target
+    )
+
+    assert (bound, warnings) == (
+        adapter.BOUND_BY_SCRIPT,
+        [adapter.PSF_BINDING_WARNING],
+    )
+
+    def from_file(scale, position):
+        return SimpleNamespace(
+            route="file",
+            record={"pixel_scale": {"image": scale}, "position": {"target": position}},
+        )
+
+    assert adapter._psf_binding(
+        from_file(0.2, [1.5, 2.5]), opened, segments, target
+    ) == (adapter.BOUND_BY_SCALE_AND_TARGET, [])
+    assert adapter._psf_binding(from_file(0.2, None), opened, segments, target) == (
+        adapter.BOUND_BY_SCALE,
+        [],
+    )
+
+    with pytest.raises(ValueError, match="target position"):
+        adapter._psf_binding(from_file(0.2, [1.5, 3.0]), opened, segments, target)
+
+    with pytest.raises(ValueError, match="another image"):
+        adapter._psf_binding(from_file(0.21, [1.5, 2.5]), opened, segments, target)
+
+
+def test_the_versions_read_are_those_the_stages_make():
+    from baymorph.preparation import cutout, gain, masks, noise, opening, sky, target
+    from baymorph.preparation.psf import checks, product
+
+    assert dict(adapter.STAGE_VERSIONS) == {
+        opening.OPENING_STAGE: opening.OPENING_VERSION,
+        target.TARGET_STAGE: target.TARGET_VERSION,
+        cutout.CUTOUT_STAGE: cutout.CUTOUT_VERSION,
+        masks.CURATED_STAGE: masks.CURATED_VERSION,
+        masks.EXCLUDED_STAGE: masks.EXCLUDED_VERSION,
+        sky.SKY_STAGE: sky.SKY_VERSION,
+        masks.FITTING_MASK_STAGE: masks.FITTING_MASK_VERSION,
+        noise.NOISE_STAGE: noise.NOISE_VERSION,
+        gain.GAIN_STAGE: gain.GAIN_VERSION,
+        product.PSF_STAGE: product.PSF_VERSION,
+        checks.PSF_CHECK_STAGE: checks.PSF_CHECK_VERSION,
+    }
+
+
+def test_a_corrupt_product_of_the_same_identity_is_replaced_only_on_request(
+    chain, project
+):
+    store = _store(project)
+    target = store.stage_dir("sky") / "spikes.npy"
+    payload = bytearray(target.read_bytes())
+    payload[-1] ^= 0x01
+    target.write_bytes(bytes(payload))
+
+    with pytest.raises(FileExistsError, match="Nothing was written"):
+        adapter.save_preparation(store, **vars(chain.stages))
+
+    actions = adapter.save_preparation(store, **vars(chain.stages), overwrite=True)
+
+    assert actions["sky"] == "replaced"
+    assert actions["noise"] == "kept"
+    assert store.load("sky").identity == chain.stages.sky.identity

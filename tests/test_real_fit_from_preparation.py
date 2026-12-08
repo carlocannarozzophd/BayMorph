@@ -139,7 +139,11 @@ def test_a_fast_fit_runs_on_the_products_and_records_them(chain, fitted):
     assert marker["preparation"]["manifests"] == {
         stage: recorded[stage]["manifest_sha256"] for stage in recorded
     }
-    assert resolved["preparation"]["identities"] == marker["preparation"]["identities"]
+    assert (
+        resolved["preparation_products"]["identities"]
+        == (marker["preparation"]["identities"])
+    )
+    assert resolved["preparation"]["masking"]["contaminant_rule"] == "local_excess"
     assert resolved["fit"]["mode"] == "fast"
     assert resolved["data"]["image_path"] == "galaxy.fits"
     assert "Preparation: the products of the new stages" in text
@@ -164,6 +168,25 @@ def test_the_saved_fit_reads_back_without_the_products_of_the_preparation(
     assert loaded.best_parameters == pytest.approx(products.best_parameters)
 
 
+def test_the_loader_reads_only_a_completed_fit_of_this_path(project):
+    marker = _fit_folder(project) / "COMPLETE.json"
+    record = json.loads(marker.read_text())
+    del record["preparation"]
+    marker.write_text(json.dumps(record))
+
+    with pytest.raises(ValueError, match="names no products"):
+        real_fit.load_prepared_fit_products(
+            _config(), "single_sersic", project_root=project, allow_unreliable=True
+        )
+
+    marker.unlink()
+
+    with pytest.raises(ValueError, match="not completed"):
+        real_fit.load_prepared_fit_products(
+            _config(), "single_sersic", project_root=project, allow_unreliable=True
+        )
+
+
 def test_a_finished_fit_is_reused_only_on_the_same_products(project, monkeypatch):
     def no_fit(**kwargs):
         raise AssertionError("the finished fit was fitted again")
@@ -175,17 +198,27 @@ def test_a_finished_fit_is_reused_only_on_the_same_products(project, monkeypatch
 
     store = adapter.preparation_store(CONFIG, project_root=project)
     gain = store.load("gain")
+    record = json.loads(json.dumps(dict(gain.record), default=dict))
+    record["warnings"] = list(record.get("warnings", [])) + ["other bytes"]
     store.save(
         StageProduct(
-            stage="gain",
-            version=gain.version,
-            identity="5" * 64,
-            record=json.loads(json.dumps(dict(gain.record), default=dict)),
+            stage="gain", version=gain.version, identity=gain.identity, record=record
         ),
         overwrite=True,
     )
 
-    with pytest.raises((FileExistsError, ValueError)):
+    # The same identity with other bytes: its manifest differs.
+    with pytest.raises(FileExistsError, match="on other products"):
+        real_fit.run_real_fit_from_preparation(_config(), project_root=project)
+
+    store.save(
+        StageProduct(
+            stage="gain", version=gain.version, identity="5" * 64, record=record
+        ),
+        overwrite=True,
+    )
+
+    with pytest.raises(FileExistsError, match="on other products"):
         real_fit.run_real_fit_from_preparation(_config(), project_root=project)
 
 
@@ -395,9 +428,19 @@ def test_the_stages_and_the_fit_import_in_any_order(first):
     assert result.returncode == 0, result.stderr
 
 
-def test_an_evidence_fit_runs_on_the_products_and_signs_its_checkpoint(chain, tmp_path):
+def test_an_evidence_fit_runs_on_the_products_and_signs_its_checkpoint(
+    chain, tmp_path, monkeypatch
+):
     # A small Nautilus run, in the complete suite only (scripts/test_fast.sh).
     forget_kept_headers()
+    calls = []
+    signature = real_fit._real_fit_problem_signature
+
+    def recorded(**kwargs):
+        calls.append(kwargs)
+        return signature(**kwargs)
+
+    monkeypatch.setattr(real_fit, "_real_fit_problem_signature", recorded)
     project = tmp_path / "project"
     shutil.copytree(chain.root, project)
     config = _config()
@@ -412,7 +455,7 @@ def test_an_evidence_fit_runs_on_the_products_and_signs_its_checkpoint(chain, tm
     products = real_fit.run_real_fit_from_preparation(config, project_root=project)
     folder = project / "runs" / "galaxy" / "fits" / "single_sersic"
     marker = json.loads((folder / "COMPLETE.json").read_text())
-    signature = json.loads(
+    signature_file = json.loads(
         (folder / "nautilus_checkpoint.hdf5.target.json").read_text()
     )
 
@@ -420,7 +463,11 @@ def test_an_evidence_fit_runs_on_the_products_and_signs_its_checkpoint(chain, tm
     assert marker["mode"] == "evidence"
     assert marker["evidence_method"] is not None
     assert marker["preparation"]["kind"] == "stages"
-    assert str(signature).count("sha256:") >= 1
+    assert len(calls) == 1
+    assert calls[0]["preparation"]["identities"] == marker["preparation"]["identities"]
+    assert calls[0]["preparation"]["manifests"] == marker["preparation"]["manifests"]
+    assert signature_file["signature"].startswith("sha256:")
+    assert len(signature_file["signature"]) == len("sha256:") + 64
     forget_kept_headers()
 
 

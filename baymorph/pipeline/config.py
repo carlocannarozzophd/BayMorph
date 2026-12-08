@@ -1997,7 +1997,9 @@ def resolve_fit_section(config: Mapping[str, Any]) -> dict[str, Any]:
     ``psf`` sections are left out, so that a reader with other rules for
     them, such as that of the new preparation, can read them. The result
     equals ``resolve_config(config)["fit"]`` for every configuration that
-    :func:`resolve_config` accepts.
+    :func:`resolve_config` accepts, since :func:`validate_config` and
+    :func:`resolve_config` read no section but ``fit`` to resolve and check
+    ``fit``; the stand-ins of :data:`FIT_SECTION_CARRIER` only let them run.
 
     Parameters
     ----------

@@ -238,6 +238,20 @@ class CuratedMask:
         """int : The pixels of the working region that the mask excludes."""
         return int(np.count_nonzero(self.pixels))
 
+    def product(self) -> StageProduct:
+        """Return the curated mask as a product of the store.
+
+        The pixels are not stored: they follow from the file of the mask,
+        whose content the identity covers, and the fitting mask stores them on
+        the cutout.
+        """
+        return StageProduct(
+            stage=CURATED_STAGE,
+            version=CURATED_VERSION,
+            identity=self.identity,
+            record=dict(self.record),
+        )
+
 
 def read_curated_mask(
     path: str | Path, opened: OpenedObservation, *, project_root: str | Path

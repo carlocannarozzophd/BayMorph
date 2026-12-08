@@ -86,6 +86,12 @@ def test_mandatory_widths_are_computed_and_recorded(fitted):
     assert record["noise_estimator"] == "field_separated_sky_autocovariance_v1"
     assert summary["sky_field"]["status"] == record["status"] == marker["sky_field"]
     assert summary["sky_field"]["limit"] == real_fit.SKY_FIELD_LIMIT
+    assert summary["sky_field"]["field"]["length_px"] == record["field"]["length_px"]
+    assert summary["sky_field"]["field"]["reach_px"] == record["field"]["reach_px"]
+    assert summary["sky_field"]["flags"] == record["flags"]
+
+    for flag in record["flags"]:
+        assert "Flag of the widths" in text
     assert summary["preparation"]["noise"]["field_widths_mandatory"] is True
     assert "Sky-field widths: mandatory" in text
 
@@ -105,6 +111,7 @@ def test_widths_that_the_sky_cannot_give_are_recorded_as_failed(fitted, monkeypa
         raise ValueError("Fewer than three lag lengths of the region")
 
     monkeypatch.setattr(sky_field_module, "estimate_sky_field", fails)
+    sky_field, failure = real_fit._estimate_field(inputs)
     names = list(products.posterior.posterior.parameter_names)
     record = real_fit._sky_field_widths(
         inputs,
@@ -114,8 +121,11 @@ def test_widths_that_the_sky_cannot_give_are_recorded_as_failed(fitted, monkeypa
             weights=np.ones(3),
             parameter_names=names,
         ),
+        sky_field=sky_field,
+        field_failure=failure,
     )
 
+    assert sky_field is None
     assert record["status"] == "failed"
     assert "Fewer than three lag lengths" in record["reason"]
     assert real_fit._sky_field_summary(record)["status"] == "failed"
@@ -161,3 +171,65 @@ def test_the_autocovariance_kernel_needs_no_widths():
         "Sky-field widths: not applicable; the autocovariance kernel keeps the "
         "field in the noise",
     )
+
+
+def test_widths_that_the_fit_cannot_give_complete_it_as_failed(
+    fitted, tmp_path, monkeypatch
+):
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(fitted[0], project)
+
+    def fails(*args, **kwargs):
+        raise ValueError(
+            "Every parameter needs a positive posterior standard deviation"
+        )
+
+    monkeypatch.setattr(sky_field_module, "sky_field_uncertainty", fails)
+    config = _config()
+    config["outputs"] = {**config["outputs"], "overwrite": True}
+
+    with pytest.warns(RuntimeWarning, match="were not computed"):
+        real_fit.run_real_fit_from_preparation(config, project_root=project)
+
+    folder = _folder(project)
+    marker = json.loads((folder / "COMPLETE.json").read_text())
+    summary = json.loads((folder / "fit_summary.json").read_text())
+    record = json.loads((folder / real_fit.SKY_FIELD_FILE).read_text())
+
+    assert marker["sky_field"] == summary["sky_field"]["status"] == "failed"
+    assert "positive posterior standard deviation" in record["reason"]
+    assert record["field"]["length_px"] > 0
+
+    with pytest.raises(ValueError, match="allow_without_field_widths"):
+        real_fit.load_prepared_fit_products(
+            _config(), "single_sersic", project_root=project, allow_unreliable=True
+        )
+
+    forget_kept_headers()
+
+
+def test_a_calibration_that_the_widths_would_refuse_stops_before_sampling(
+    fitted, tmp_path, monkeypatch
+):
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(fitted[0], project)
+    inputs = adapter.load_fit_inputs(_config(), project_root=project)
+    wrong = sky_field_module.CorrelatedGaussianNoiseCalibration(
+        correlation_kernel=np.array(inputs.correlation_kernel),
+        metadata={"estimator": "masked_sky_autocovariance_v1"},
+    )
+
+    def never(*args, **kwargs):
+        raise AssertionError("the sampler was reached")
+
+    monkeypatch.setattr(adapter, "field_calibration", lambda inputs: wrong)
+    monkeypatch.setattr(real_fit, "make_sampler", never)
+    config = _config()
+    config["outputs"] = {**config["outputs"], "overwrite": True}
+
+    with pytest.raises(ValueError, match="counted twice"):
+        real_fit.run_real_fit_from_preparation(config, project_root=project)
+
+    forget_kept_headers()

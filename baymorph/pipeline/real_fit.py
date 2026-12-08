@@ -306,12 +306,6 @@ class _ConfiguredOutputs:
         save_bayesian_model_comparison(resolved, comparison)
 
 
-PREPARATION_SECTIONS_REFUSED = ("simulation", "diagnostics")
-"""Sections that a fit of the products of the new preparation refuses: no
-simulation runs and no figure is drawn on that path, so their keys would have
-no effect."""
-
-
 def run_real_fit_from_preparation(
     config: str | Path | Mapping[str, Any], *, project_root: str | Path
 ):
@@ -363,6 +357,7 @@ def run_real_fit_from_preparation(
     # The stages of the new preparation import this package, so the adapter
     # is imported here, when the fit runs.
     from baymorph.preparation.fit_inputs import (
+        REFUSED_FIT_SECTIONS,
         fit_likelihood,
         load_fit_inputs,
         preparation_namespace,
@@ -374,7 +369,7 @@ def run_real_fit_from_preparation(
     if not isinstance(raw, Mapping):
         raise TypeError("A configuration is a mapping of sections.")
 
-    refused = [name for name in PREPARATION_SECTIONS_REFUSED if name in raw]
+    refused = [name for name in REFUSED_FIT_SECTIONS if name in raw]
 
     if refused:
         raise ValueError(
@@ -389,18 +384,27 @@ def run_real_fit_from_preparation(
     validate_fit_priors(resolved)
     _refuse_fixed_priors(resolved)
 
+    namespace = preparation_namespace(settings, project_root=project_root)
+    _refuse_old_products(namespace)
     inputs = load_fit_inputs(settings, project_root=project_root)
+    _require_inputs_centre_within_priors(resolved, inputs)
     likelihood_cfg, likelihood_state = fit_likelihood(
         inputs, resolved["fit"].get("likelihood")
     )
     require_complete_likelihood_normalization(likelihood_state)
-    _require_inputs_centre_within_priors(resolved, inputs)
-
-    namespace = preparation_namespace(settings, project_root=project_root)
-    _refuse_old_products(namespace)
+    sky_field, field_failure = _estimate_field(inputs)
     outputs = _PreparedOutputs.of(
-        resolved, inputs, namespace=namespace, likelihood_state=likelihood_state
+        resolved,
+        inputs,
+        namespace=namespace,
+        likelihood_state=likelihood_state,
+        sky_field=sky_field,
+        field_failure=field_failure,
     )
+
+    for message in outputs.notices:
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
+
     outputs.make_tree()
 
     return _fit_models(
@@ -531,20 +535,52 @@ SKY_FIELD_LIMIT = (
 """The limit of the widths, as the documentation states it."""
 
 
-def _sky_field_widths(inputs: Any, problem: Any, posterior: Any) -> dict[str, Any]:
+def _estimate_field(inputs: Any) -> tuple[Any, str | None]:
+    """Return the large-scale sky field of the fit, or why it cannot be fitted.
+
+    The field is fitted once, before any output, when the noise product makes
+    its widths mandatory: to the final sky region of the sky stage on its
+    square, with the sky scale of the sky stage. A field that the sky of the
+    image cannot give, a condition of the data that
+    :func:`~baymorph.analysis.sky_field.estimate_sky_field` names, returns its
+    reason; without mandatory widths the field is not fitted.
+    """
+    from baymorph.analysis.sky_field import estimate_sky_field
+
+    if not inputs.field_widths_mandatory:
+        return None, None
+
+    try:
+        sky_field = estimate_sky_field(
+            inputs.sky_square, inputs.sky_region, sky_scale=inputs.sky_scale
+        )
+    except ValueError as error:
+        return None, f"The field cannot be fitted to the sky of the image: {error}"
+
+    return sky_field, None
+
+
+def _sky_field_widths(
+    inputs: Any,
+    problem: Any,
+    posterior: Any,
+    *,
+    sky_field: Any = None,
+    field_failure: str | None = None,
+) -> dict[str, Any]:
     """Return the record of the widths of the large-scale sky field of one fit.
 
     The widths are computed when the noise product makes them mandatory, the
-    fit using the field-separated kernel: the field is fitted to the final
-    sky region of the sky stage on its square, with the sky scale of the
-    sky stage, and its widths are those of
-    :func:`baymorph.analysis.sky_field.sky_field_uncertainty` at the
-    maximum-likelihood estimate found from the posterior. A field that the sky
-    of the image cannot fit, a condition of the data that
-    :func:`~baymorph.analysis.sky_field.estimate_sky_field` names, gives the
-    status ``"failed"`` with the reason; any other error stops the fit.
+    fit using the field-separated kernel, from ``sky_field``, the field of
+    :func:`_estimate_field`, at the maximum-likelihood estimate that
+    :func:`baymorph.analysis.sky_field.sky_field_uncertainty` finds from the
+    posterior. The conditions of the data that stop them, a field that the
+    sky cannot give (``field_failure``), a posterior without a positive
+    standard deviation or a covariance that the image does not constrain,
+    give the status ``"failed"`` with the reason; any other error stops the
+    fit.
     """
-    from baymorph.analysis.sky_field import estimate_sky_field, sky_field_uncertainty
+    from baymorph.analysis.sky_field import sky_field_uncertainty
     from baymorph.preparation.fit_inputs import field_calibration
 
     if not inputs.field_widths_mandatory:
@@ -557,24 +593,42 @@ def _sky_field_widths(inputs: Any, problem: Any, posterior: Any) -> dict[str, An
             ),
         }
 
+    if field_failure is not None or sky_field is None:
+        return {
+            "status": "failed",
+            "reason": field_failure or "The field of the sky was not fitted.",
+        }
+
     try:
-        sky_field = estimate_sky_field(
-            inputs.sky_square, inputs.sky_region, sky_scale=inputs.sky_scale
+        uncertainty = sky_field_uncertainty(
+            problem,
+            posterior,
+            sky_field,
+            noise_calibration=field_calibration(inputs),
         )
     except ValueError as error:
         return {
             "status": "failed",
-            "reason": f"The field cannot be fitted to the sky of the image: {error}",
+            "reason": f"The widths cannot be computed from this fit: {error}",
+            "field": sky_field.as_dict(),
         }
 
-    uncertainty = sky_field_uncertainty(
-        problem,
-        posterior,
-        sky_field,
-        noise_calibration=field_calibration(inputs),
-    )
-
     return uncertainty.as_dict()
+
+
+def _require_field_calibration(inputs: Any, problem: Any) -> None:
+    """Check, before sampling, that the widths will accept the likelihood.
+
+    The calibration of the field-separated kernel must be that of the
+    likelihood of the problem, which a fit with mandatory widths needs after
+    its sampling; a mismatch is an error of the code, so it stops the fit
+    before the sampler runs.
+    """
+    from baymorph.analysis.sky_field import _require_field_separated
+    from baymorph.preparation.fit_inputs import field_calibration
+
+    if inputs.field_widths_mandatory:
+        _require_field_separated(problem.likelihood, field_calibration(inputs))
 
 
 def _sky_field_summary(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -587,9 +641,19 @@ def _sky_field_summary(record: Mapping[str, Any]) -> dict[str, Any]:
     if record.get("field") is not None:
         summary["field"] = {
             key: record["field"][key]
-            for key in ("amplitude", "length", "offset", "reach")
-            if key in record["field"]
+            for key in (
+                "amplitude",
+                "length_px",
+                "offset",
+                "reach_px",
+                "region_lengths",
+                "reach_lengths",
+                "length_at_bound",
+            )
         }
+
+    if "flags" in record:
+        summary["flags"] = list(record["flags"])
 
     if record.get("prior_bound_contacts"):
         summary["prior_bound_contacts"] = record["prior_bound_contacts"]
@@ -640,6 +704,16 @@ def _sky_field_text(summary: Mapping[str, Any]) -> tuple[str, ...]:
             f"of the posterior only: {summary.get('reason')}"
         ]
 
+    flag_words = {
+        "estimate_not_converged": (
+            "the search for the maximum-likelihood estimate did not converge"
+        ),
+        "field_length_at_bound": "the length of the field ended on a bound",
+    }
+    lines.extend(
+        f"Flag of the widths: {flag_words.get(flag, flag)}"
+        for flag in summary.get("flags", [])
+    )
     lines.append(f"Limit: {SKY_FIELD_LIMIT}")
 
     return tuple(lines)
@@ -663,6 +737,9 @@ class _PreparedOutputs:
     summary: dict[str, Any]
     text_lines: tuple[str, ...]
     inputs: Any = None
+    sky_field: Any = None
+    field_failure: str | None = None
+    notices: tuple[str, ...] = ()
     problems: dict[str, Any] = field(default_factory=dict)
     sky_fields: dict[str, str] = field(default_factory=dict)
 
@@ -674,13 +751,30 @@ class _PreparedOutputs:
         *,
         namespace: Path,
         likelihood_state: RealFitLikelihoodState,
+        sky_field: Any = None,
+        field_failure: str | None = None,
     ) -> _PreparedOutputs:
         """Return the outputs of a fit of these inputs and this configuration."""
+        from baymorph.preparation.fit_inputs import PSF_BINDING_WARNING
+
         fast = str(resolved["fit"].get("mode", "evidence")) == "fast"
         summary = _plain(inputs.provenance)
-        summary["noise"]["vecchia_order_used"] = int(
-            likelihood_state.vecchia_factorization.max_neighbors
-        )
+        used = int(likelihood_state.vecchia_factorization.max_neighbors)
+        summary["noise"]["vecchia_order_used"] = used
+        notices = list(inputs.warnings)
+
+        if inputs.vecchia_order_chosen > used:
+            notices.append(
+                f"The noise stage chose {inputs.vecchia_order_chosen} nearest "
+                f"neighbours for the factorization of this image, and the fit "
+                f"builds {used}: the widths it reports may be too narrow."
+            )
+
+        if field_failure is not None:
+            notices.append(
+                "The widths of the large-scale sky field are mandatory for this "
+                f"image and will not be computed: {field_failure}"
+            )
 
         return cls(
             namespace=namespace,
@@ -697,8 +791,16 @@ class _PreparedOutputs:
                 "manifests": dict(inputs.manifests),
             },
             summary=summary,
-            text_lines=_preparation_text_lines(summary),
+            text_lines=_preparation_text_lines(summary)
+            + tuple(f"Warning of the preparation: {notice}" for notice in notices),
             inputs=inputs,
+            sky_field=sky_field,
+            field_failure=field_failure,
+            notices=tuple(
+                notice
+                for notice in notices
+                if notice not in inputs.warnings or notice == PSF_BINDING_WARNING
+            ),
         )
 
     def make_tree(self) -> None:
@@ -732,7 +834,10 @@ class _PreparedOutputs:
         paths = self.model_paths[model_name]
         remove_figures(paths[key] for key in DIAGNOSTIC_FIGURE_KEYS)
         (paths["dir"] / SKY_FIELD_FILE).unlink(missing_ok=True)
-        record = {**_plain(model_config), "preparation": _plain(self.preparation)}
+        record = {
+            **_plain(model_config),
+            "preparation_products": _plain(self.preparation),
+        }
 
         with paths["config_resolved"].open("w") as stream:
             yaml.safe_dump(record, stream, sort_keys=False)
@@ -740,8 +845,12 @@ class _PreparedOutputs:
     def execution_keywords(self, model_name: str) -> dict[str, Any]:
         return {
             "preparation": self.preparation,
-            "on_problem": partial(self.problems.__setitem__, model_name),
+            "on_problem": partial(self._keep_problem, model_name),
         }
+
+    def _keep_problem(self, model_name: str, problem: Any) -> None:
+        _require_field_calibration(self.inputs, problem)
+        self.problems[model_name] = problem
 
     def save(self, model_config, model_name, products, *, boundary_priors) -> None:
         paths = self.model_paths[model_name]
@@ -749,6 +858,8 @@ class _PreparedOutputs:
             self.inputs,
             self.problems.get(model_name),
             None if products.posterior is None else products.posterior.posterior,
+            sky_field=self.sky_field,
+            field_failure=self.field_failure,
         )
 
         if record["status"] != "not_applicable":
@@ -758,6 +869,14 @@ class _PreparedOutputs:
 
         sky_field = _sky_field_summary(record)
         self.sky_fields[model_name] = sky_field["status"]
+
+        if sky_field["status"] == "failed":
+            warnings.warn(
+                f"The widths of the large-scale sky field of {model_name!r} are "
+                f"mandatory and were not computed: {sky_field.get('reason')}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         save_real_fit_products(
             model_config,
             model_name,
@@ -878,6 +997,22 @@ def load_prepared_fit_products(
         fast=str(fit.get("mode", "evidence")) == "fast",
         plot_format=diagnostic_format({}),
     )[model_name]
+
+    try:
+        marker = json.loads(paths["complete"].read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"The fit of {model_name!r} in {paths['dir']} has no readable "
+            f"completion marker ({exc}): it was not completed, so it is not read."
+        ) from exc
+
+    if not isinstance(marker, dict) or not isinstance(marker.get("preparation"), dict):
+        raise ValueError(
+            f"The completion marker of the fit of {model_name!r} in {paths['dir']} "
+            "names no products of the new preparation: it is not a fit of "
+            "run_real_fit_from_preparation."
+        )
+
     _refuse_unreliable(paths, model_name, allow_unreliable=allow_unreliable)
 
     if paths["complete"].exists() and not allow_without_field_widths:

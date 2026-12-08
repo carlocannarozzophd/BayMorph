@@ -20,7 +20,11 @@ from scipy.special import gammaincinv
 from baymorph.preparation import fit_inputs as adapter
 from baymorph.preparation.cutout import resolve_cutout
 from baymorph.preparation.gain import measure_gain
-from baymorph.preparation.masks import excluded_pixels, fitting_mask
+from baymorph.preparation.masks import (
+    excluded_pixels,
+    fitting_mask,
+    read_curated_mask,
+)
 from baymorph.preparation.noise import measure_noise
 from baymorph.preparation.opening import forget_kept_headers, open_image
 from baymorph.preparation.profile import Ellipse
@@ -117,20 +121,57 @@ def write_psf_file(folder: Path, psf_reference) -> Path:
     return path
 
 
-def build_chain(root: Path, psf_reference) -> SimpleNamespace:
+CURATED_BOX = (slice(330, 341), slice(320, 351))
+"""The pixels that the curated mask of :func:`build_chain` excludes, rows and
+columns of the whole image, far from the galaxy."""
+
+
+def write_curated_mask(root: Path, box=CURATED_BOX, name: str = "mask.fits") -> Path:
+    """Write a curated mask of the whole image that excludes ``box``."""
+    mask = np.zeros(SHAPE, dtype=np.uint8)
+    mask[box] = 1
+    path = root / name
+    fits.PrimaryHDU(mask).writeto(path, overwrite=True)
+
+    return path
+
+
+def build_chain(
+    root: Path, psf_reference, *, region=None, curated: bool = False
+) -> SimpleNamespace:
     """Run the stages on the synthetic image in ``root`` and save their products.
 
-    Returns the folder, the result of every stage and what the save did.
+    ``region`` is the ``data.region`` of the opening; ``curated`` adds the
+    curated mask of :func:`write_curated_mask` as ``data.mask_path``. Returns
+    the folder, the configuration that describes the products, the result of
+    every stage and what the save did.
     """
     forget_kept_headers()
+    config = {name: dict(section) for name, section in CONFIG.items()}
     fits.PrimaryHDU(galaxy().astype(np.float32)).writeto(root / "galaxy.fits")
     write_psf_file(root, psf_reference)
-    opened = open_image("galaxy.fits", project_root=root, pixel_scale=PIXEL_SCALE)
+    opened = open_image(
+        "galaxy.fits",
+        project_root=root,
+        pixel_scale=PIXEL_SCALE,
+        region=region,
+        target_position=CONFIG["data"]["target_position"],
+    )
+    curated_mask = None
+
+    if region is not None:
+        config["data"]["region"] = region
+
+    if curated:
+        write_curated_mask(root)
+        config["data"]["mask_path"] = "mask.fits"
+        curated_mask = read_curated_mask("mask.fits", opened, project_root=root)
+
     target = resolve_target(opened, CONFIG["data"]["target_position"])
-    cutout = resolve_cutout(opened, target, mode="auto")
+    cutout = resolve_cutout(opened, target, mode="auto", curated=curated_mask)
     excluded = excluded_pixels(opened, cutout)
     sky = measure_sky(opened, cutout, excluded)
-    mask = fitting_mask(cutout, excluded, sky)
+    mask = fitting_mask(cutout, excluded, sky, curated=curated_mask)
     noise = measure_noise(
         opened, cutout, excluded, sky, mask, replicas=39, order_replicas=1
     )
@@ -178,8 +219,10 @@ def build_chain(root: Path, psf_reference) -> SimpleNamespace:
         gain=gain,
         psf=psf,
     )
-    store = adapter.preparation_store(CONFIG, project_root=root)
-    actions = adapter.save_preparation(store, **vars(stages))
+    store = adapter.preparation_store(config, project_root=root)
+    actions = adapter.save_preparation(store, **vars(stages), curated=curated_mask)
     forget_kept_headers()
 
-    return SimpleNamespace(root=root, stages=stages, actions=actions)
+    return SimpleNamespace(
+        root=root, config=config, stages=stages, curated=curated_mask, actions=actions
+    )
