@@ -72,7 +72,12 @@ from baymorph.likelihood.vecchia_gaussian import (
     VecchiaFactorization,
     build_vecchia_factorization,
 )
-from baymorph.preparation.cutout import MASK_GROWTH_PIXELS, Cutout, noise_region
+from baymorph.preparation.cutout import (
+    MASK_GROWTH_PIXELS,
+    MINIMUM_NOISE_PIXELS,
+    Cutout,
+    noise_region,
+)
 from baymorph.preparation.identity import stage_identity
 from baymorph.preparation.masks import ExcludedPixels, FittingMask
 from baymorph.preparation.opening import OpenedObservation, remedy_for_more_image
@@ -193,9 +198,10 @@ pass, its largest factor at most :data:`VECCHIA_TOLERANCE`: a choice. The
 simulated kernels take the upper bound alone. They are estimates of the
 kernel on simulated skies of the same region, and their estimation noise can
 push a factor below the lower bound, ``1 / VECCHIA_TOLERANCE``. Such a factor
-only makes the reported widths too wide, the safe side, and it comes from the
-noise of the estimates, not from the image, so it does not count against the
-order."""
+says that the order would report widths too wide, the safe side, for a kernel
+that differs from the one used by the noise of its estimate; by choice the
+simulated kernels judge only the side on which the widths would be too
+narrow."""
 
 ORDER_ACCEPTED_SHARE = 0.5
 """Smallest share of the simulated kernels of an order that must be accepted
@@ -1481,6 +1487,7 @@ def choose_vecchia_order(
     orders: Sequence[int] = VECCHIA_ORDERS,
     tolerance: float = VECCHIA_TOLERANCE,
     share: float = ORDER_SHARE,
+    note: str = "",
 ) -> tuple[int, dict[str, Any], dict[str, float]]:
     """Return the first Vecchia order that passes on a kernel and its replicas.
 
@@ -1518,6 +1525,9 @@ def choose_vecchia_order(
     share : float, default=ORDER_SHARE
         The smallest share of the accepted replica kernels on which the order
         must pass, in (0, 1].
+    note : str, default=""
+        What the caller knows of the kernel, such as how noisy its estimate
+        is, added to the message when no order passes.
 
     Returns
     -------
@@ -1546,8 +1556,8 @@ def choose_vecchia_order(
         :data:`ORDER_ACCEPTED_SHARE` of the replica kernels are accepted at
         an order whose kernel passes (the message names the rejected and the
         refused kernels), or no order passes: the message gives every factor
-        by order and template, the side on which the kernel fails, and the
-        shares computed.
+        by order and template, the side on which the kernel fails, the shares
+        computed and the note.
     """
     replicas = list(replica_kernels)
 
@@ -1704,7 +1714,7 @@ def choose_vecchia_order(
                 f"replica kernels {share_text}"
             )
 
-        raise ValueError(
+        message = (
             "No Vecchia order passes: an order passes when every calibration "
             f"factor of the templates on the kernel lies within [1/{limit:g}, "
             f"{limit:g}], and the largest factor of at least {fraction:.0%} of "
@@ -1715,6 +1725,11 @@ def choose_vecchia_order(
             "would report them wider: the fit cannot report honest widths with "
             "the orders tried."
         )
+
+        if note:
+            message = f"{message} {note}"
+
+        raise ValueError(message)
 
     return (
         chosen,
@@ -2070,7 +2085,10 @@ def measure_noise(
         estimators reject the sky region, the kernel needed was rejected,
         fewer than two simulated skies give a kernel of the estimator used,
         the window of the order has no valid pixel, too few replica kernels
-        of the order are accepted, or no Vecchia order passes.
+        of the order are accepted, or no Vecchia order passes: that message
+        also gives the kernel sum, its standard deviation over the simulated
+        skies and the pixels of the sky region, which tell a stop driven by
+        the noise of the estimated kernel.
     """
     started = time.perf_counter()
     _check_products(opened, cutout, excluded, sky, mask)
@@ -2205,10 +2223,22 @@ def measure_noise(
     # The checks of the model of the simulated skies, recorded only.
     model_checks = _model_checks(calibrations, skies)
 
-    # 7. The Vecchia order.
+    # 7. The Vecchia order. When no order passes, the stop gives what tells a
+    # stop driven by the noise of the estimated kernel.
     start = time.perf_counter()
     order, order_record, order_seconds = choose_vecchia_order(
-        window, used.correlation_kernel, templates, skies.kept_kernels[estimator]
+        window,
+        used.correlation_kernel,
+        templates,
+        skies.kept_kernels[estimator],
+        note=(
+            f"The kernel sum is {kernel_sum:.3f}, with a standard deviation of "
+            f"{kernel_sum_sd:.3f} over the simulated skies, on a sky region of "
+            f"{int(np.count_nonzero(region))} pixels: on a sky region near the "
+            f"{MINIMUM_NOISE_PIXELS} pixels that the preparation accepts at least, "
+            "the noise of the estimated kernel alone can stop the stage on a sky "
+            "whose noise is uncorrelated."
+        ),
     )
     seconds.update({f"order_{key}": value for key, value in order_seconds.items()})
     seconds["order_total"] = time.perf_counter() - start

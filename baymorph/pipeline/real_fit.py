@@ -328,9 +328,9 @@ def run_real_fit_from_preparation(
     configuration states no order, and the resolved configuration that the
     fit records holds the likelihood section that the fit built. After the
     fit of each model, in either mode and whatever its reliability, the
-    ratio of the width of every parameter under the exact sky correlation to
-    the width that the factorization reports is computed at the posterior
-    median by
+    ratio of the width of every parameter under the exact correlation of the
+    likelihood's kernel, up to lag 8, to the width that the factorization
+    reports is computed at the posterior median by
     :func:`baymorph.analysis.factorization_widths.factorization_check`,
     recorded in its summary as ``factorization_check`` and warned about
     outside the tolerance of the noise stage; it never stops the fit, and
@@ -852,8 +852,9 @@ def _factorization_check_warning(
         f"The factorization check of {model_name!r} finds factors outside "
         f"[1/{tolerance:.12g}, {tolerance:.12g}] at the posterior median: "
         f"{_factor_list(record, record['outside'])}, the ratio of the true width "
-        "of each parameter under the exact sky correlation to the width that the "
-        "factorization reports. The widths of the fit are not corrected by them."
+        "of each parameter under the exact correlation of the likelihood's "
+        "kernel, up to lag 8, to the width that the factorization reports. The "
+        "widths of the fit are not corrected by them."
     )
 
 

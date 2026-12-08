@@ -13,9 +13,11 @@ are written into the copy as products whose records differ. The tests check:
 - that saving the products writes nothing when one of them is refused;
 - the likelihood that the fit builds: the order of its factorization, the one
   that the noise stage chose, refused before any output when its record fails
-  the rule of the stage or the configuration states an order, the gain of the
-  gain stage, the strict ``fit.likelihood`` section, and the calibration that
-  the widths of a large-scale sky field take.
+  the rule of the stage, judged on the numbers of the record and not on its
+  verdicts, or does not show it to be the first order that passes, or when
+  the configuration states an order; the gain of the gain stage, the strict
+  ``fit.likelihood`` section, and the calibration that the widths of a
+  large-scale sky field take.
 """
 
 from __future__ import annotations
@@ -108,25 +110,66 @@ def _thawed(value):
     return value
 
 
-def _choosing(order: int, *, share: float = 1.0):
+REPLICA_KERNELS = 20
+"""Replica kernels of the entry of the order that a test makes the stage
+choose."""
+
+
+def _failing(entry: dict) -> dict:
+    """Return the entry of an order whose kernel fails, as the stage records
+    one: the factor 1.08 for the template ``constant``, above the tolerance,
+    and no replica kernel tried."""
+    factors = dict(entry["factors"], constant=1.08)
+
+    return {
+        "factors": factors,
+        "smallest": min(factors.values()),
+        "largest": max(factors.values()),
+        "passes": False,
+        "replica_share": None,
+    }
+
+
+def _choosing(order: int, *, passing: int = REPLICA_KERNELS):
     """Return a change of the noise record that chooses ``order``.
 
-    The entry of ``order`` among the orders tried is the stage's own entry at
-    24 with the factors ``1 + 0.001 k`` on the kernel for the k-th template of
-    the stage, within the tolerance on both sides, their smallest and their
-    largest, and ``share`` of the accepted replica kernels passing.
+    As on an image where the orders before ``order`` fail on the kernel,
+    their entries are those of :func:`_failing`. The entry of ``order`` among
+    the orders tried is the stage's own entry at 24 with the factors
+    ``1 + 0.001 k`` on the kernel for the k-th template of the stage, within
+    the tolerance on both sides, their smallest and their largest, and
+    :data:`REPLICA_KERNELS` accepted replica kernels, of which ``passing``
+    have the largest factor 1.0 and the others 1.06, above the tolerance; the
+    share that the entry states is that of the kernels that pass.
     """
     factors = {name: 1.0 + 0.001 * index for index, name in enumerate(TEMPLATES)}
+    largest = [1.0] * passing + [1.06] * (REPLICA_KERNELS - passing)
 
     def change(record, arrays):
         orders = record["order"]["orders"]
+        stage_entry = copy.deepcopy(orders["24"])
+
+        for key in list(orders):
+            if int(key) < order:
+                orders[key] = _failing(orders[key])
+
         orders[str(order)] = {
-            **copy.deepcopy(orders["24"]),
+            **stage_entry,
             "factors": dict(factors),
             "smallest": min(factors.values()),
             "largest": max(factors.values()),
             "passes": True,
-            "replica_share": share,
+            "replica_share": passing / REPLICA_KERNELS,
+            "replica_smallest": [1.0] * REPLICA_KERNELS,
+            "replica_largest": list(largest),
+            "replicas": REPLICA_KERNELS,
+            "replicas_accepted": REPLICA_KERNELS,
+            "replicas_passed": passing,
+            "replicas_rejected": 0,
+            "replicas_refused": 0,
+            "rejected_replicas": [],
+            "refused_replicas": [],
+            "refusal_messages": [],
         }
         record["order"]["chosen"] = order
 
@@ -403,23 +446,19 @@ def test_the_fit_builds_the_order_that_the_noise_stage_chose(project):
 
 def test_the_factors_at_the_order_chosen_and_at_24_are_recorded(project):
     # Independent answer: the smallest and the largest of the factors written
-    # into the record, the shares as written; exact. As on an image where 24
-    # fails on the kernel and 48 passes, the entry at 24 has a factor above
-    # the tolerance and no replica kernel tried, and the stage chose 48.
-    choose_48 = _choosing(48, share=0.95)
+    # into the record, and the share counted by hand from the largest factors
+    # of the replica kernels written at 48, 19 of 20 at most 1.05; exact. As
+    # on an image where 24 fails on the kernel and 48 passes, the entry at 24
+    # has a factor above the tolerance and no replica kernel tried, and the
+    # stage chose 48. The share that the entry at 48 states, 1.0, is not the
+    # one shown: the share is counted from the largest factors.
+    choose_48 = _choosing(48, passing=19)
 
-    def fails_at_24(record, arrays):
+    def states_another_share(record, arrays):
         choose_48(record, arrays)
-        factors = dict(record["order"]["orders"]["24"]["factors"], constant=1.2)
-        record["order"]["orders"]["24"] = {
-            "factors": factors,
-            "smallest": min(factors.values()),
-            "largest": max(factors.values()),
-            "passes": False,
-            "replica_share": None,
-        }
+        record["order"]["orders"]["48"]["replica_share"] = 1.0
 
-    _rewrite(project, "noise", fails_at_24)
+    _rewrite(project, "noise", states_another_share)
     stored = _store(project).load("noise").record["order"]
     inputs = adapter.load_fit_inputs(CONFIG, project_root=project)
     _, state = adapter.fit_likelihood(inputs)
@@ -427,13 +466,15 @@ def test_the_factors_at_the_order_chosen_and_at_24_are_recorded(project):
         order: {
             "smallest": min(entry["factors"].values()),
             "largest": max(entry["factors"].values()),
-            "replica_share": entry["replica_share"],
+            "replica_share": None if order == "24" else 19 / 20,
         }
         for order, entry in stored["orders"].items()
     }
 
-    assert expected["24"]["largest"] == 1.2
-    assert expected["24"]["replica_share"] is None
+    assert list(stored["orders"]) == ["24", "48"]
+    assert expected["24"]["largest"] == 1.08
+    assert "replica_largest" not in stored["orders"]["24"]
+    assert stored["orders"]["48"]["replica_share"] == 1.0
     assert expected["48"] == {"smallest": 1.0, "largest": 1.009, "replica_share": 0.95}
     assert inputs.provenance["noise"]["vecchia_orders_tried"] == expected
     assert state.metadata["vecchia_order_factors"] == expected["48"]
@@ -461,7 +502,53 @@ def _a_factor_below_the_lower_bound(record, arrays):
 
 
 def _a_share_below_the_rule(record, arrays):
-    record["order"]["orders"]["24"]["replica_share"] = 0.85
+    # The share that the entry states still says that every replica kernel
+    # passes, and 17 of the 20 largest factors are at most 1.05.
+    entry = record["order"]["orders"]["24"]
+    entry["replica_largest"] = [1.0] * 17 + [1.06] * 3
+    entry["replica_share"] = 1.0
+
+
+def _too_few_accepted_kernels(record, arrays):
+    # None marks a replica kernel that was not accepted: 9 of 20 accepted,
+    # below the half on which the stage judges an order.
+    record["order"]["orders"]["24"]["replica_largest"] = [None] * 11 + [1.0] * 9
+
+
+def _a_largest_factor_that_is_not_a_number(record, arrays):
+    record["order"]["orders"]["24"]["replica_largest"] = ["1.0"]
+
+
+def _an_earlier_order_that_passes(record, arrays):
+    # The entry at 24 stays the stage's own, which passes on both sides of
+    # the kernel and on its replica kernel.
+    stage_entry = copy.deepcopy(record["order"]["orders"]["24"])
+    _choosing(48)(record, arrays)
+    record["order"]["orders"]["24"] = stage_entry
+
+
+def _an_earlier_order_missing(record, arrays):
+    _choosing(48)(record, arrays)
+    del record["order"]["orders"]["24"]
+
+
+def _an_earlier_order_without_its_replica_kernels(record, arrays):
+    # Every factor of the entry at 24 lies within the tolerance, and its
+    # replica kernels are not recorded: the record cannot tell whether 24
+    # passes.
+    stage_entry = copy.deepcopy(record["order"]["orders"]["24"])
+    _choosing(48)(record, arrays)
+    del stage_entry["replica_largest"]
+    record["order"]["orders"]["24"] = stage_entry
+
+
+def _an_earlier_order_without_accepted_kernels(record, arrays):
+    # Every factor of the entry at 24 lies within the tolerance, and none of
+    # its replica kernels was accepted: the stage would have stopped at 24.
+    stage_entry = copy.deepcopy(record["order"]["orders"]["24"])
+    _choosing(48)(record, arrays)
+    stage_entry["replica_largest"] = [None] * len(stage_entry["replica_largest"])
+    record["order"]["orders"]["24"] = stage_entry
 
 
 @pytest.mark.parametrize(
@@ -485,19 +572,62 @@ def _a_share_below_the_rule(record, arrays):
         ),
         (
             _a_share_below_the_rule,
-            "At the Vecchia order 24 that the noise product chose, the share of "
-            "the accepted replica kernels on which the order passes must be at "
-            "least 0.9, and the record gives 0.85.",
+            "At the Vecchia order 24 that the noise product chose, the largest "
+            "factor is at most 1.05 on 17 of the 20 accepted replica kernels, a "
+            "share of 0.85, below 0.9; the share is counted from the largest "
+            "factors of the replica kernels, whatever share the record states "
+            "(1.0).",
+        ),
+        (
+            _too_few_accepted_kernels,
+            "At the Vecchia order 24 that the noise product chose, the accepted "
+            "replica kernels are 9 of 20, below the 50% on which the noise stage "
+            "judges an order.",
+        ),
+        (
+            _a_largest_factor_that_is_not_a_number,
+            "At the Vecchia order 24 that the noise product chose, the record does "
+            "not hold the largest factor of each replica kernel as a finite "
+            "number, or None for a kernel not accepted: ('1.0',).",
+        ),
+        (
+            _an_earlier_order_that_passes,
+            "The noise product chose the Vecchia order 48, but by its own record "
+            "the noise stage would have chosen 24: at that order every calibration "
+            "factor of the templates on the kernel lies within [1/1.05, 1.05], ",
+        ),
+        (
+            _an_earlier_order_missing,
+            "The noise product chose the Vecchia order 48, and its record holds no "
+            "entry for the order 24, which the noise stage tries before it: the "
+            "record is incomplete.",
+        ),
+        (
+            _an_earlier_order_without_its_replica_kernels,
+            "so it cannot tell whether that order passes: the record is "
+            "incomplete.",
+        ),
+        (
+            _an_earlier_order_without_accepted_kernels,
+            "and the accepted replica kernels are 0 of 1, below the 50% on which "
+            "the noise stage judges an order: by its own record the stage would "
+            "have stopped there.",
         ),
     ],
 )
 def test_an_order_that_fails_the_rule_of_the_stage_is_refused_before_any_output(
     project, change, words
 ):
-    # The checks read the factors and the share of the entry against the
-    # constants of the stage: 1/1.05 = 0.952..., above the factor 0.95, and
-    # 0.9, above the share 0.85. A fit of the products stops before it
-    # writes anything.
+    # The checks read the factors and the largest factors of the replica
+    # kernels of the entries against the constants of the stage, never the
+    # verdicts or the share that an entry states: 1/1.05 = 0.952..., above
+    # the factor 0.95; 0.9, above the share 17/20 = 0.85; a half of the 20
+    # replica kernels, above the 9 accepted. The order chosen must be the
+    # first that passes: the stage's own entry at 24, every factor within
+    # [1.0015, 1.0202] and its one replica kernel passing, would have been
+    # chosen before 48, and an entry at 24 that is missing or that cannot be
+    # judged leaves the choice of 48 unproved. A fit of the products stops
+    # before it writes anything.
     _rewrite(project, "noise", change)
 
     with pytest.raises(ValueError) as refusal:

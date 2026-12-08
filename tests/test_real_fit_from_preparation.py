@@ -115,22 +115,50 @@ def _fit_folder(project: Path) -> Path:
 def _choose(project: Path, order: int) -> None:
     """Make the stored noise product choose ``order``, with an entry for it.
 
-    The entry is the stage's own entry at 24 with the factors ``1 + 0.001 k``
-    on the kernel for the k-th template of the stage, within the tolerance on
-    both sides, and every accepted replica kernel passing.
+    As on an image where the orders before ``order`` fail on the kernel,
+    their entries take the factor 1.08 for the template ``constant``, above
+    the tolerance, and no replica kernel tried, as the stage records an order
+    whose kernel fails. The entry of ``order`` is the stage's own entry at 24
+    with the factors ``1 + 0.001 k`` on the kernel for the k-th template of
+    the stage, within the tolerance on both sides, and 20 accepted replica
+    kernels whose largest factors, 1.0, all pass.
     """
     store = adapter.preparation_store(CONFIG, project_root=project)
     noise = store.load("noise")
     record = json.loads(json.dumps(dict(noise.record), default=dict))
     names = list(order_templates((3, 3), 1.0, 1.0))
     factors = {name: 1.0 + 0.001 * index for index, name in enumerate(names)}
-    record["order"]["orders"][str(order)] = {
-        **record["order"]["orders"]["24"],
+    orders = record["order"]["orders"]
+    stage_entry = dict(orders["24"])
+
+    for key in list(orders):
+        if int(key) < order:
+            failing = dict(orders[key]["factors"], constant=1.08)
+            orders[key] = {
+                "factors": failing,
+                "smallest": min(failing.values()),
+                "largest": max(failing.values()),
+                "passes": False,
+                "replica_share": None,
+            }
+
+    orders[str(order)] = {
+        **stage_entry,
         "factors": factors,
         "smallest": min(factors.values()),
         "largest": max(factors.values()),
         "passes": True,
         "replica_share": 1.0,
+        "replica_smallest": [1.0] * 20,
+        "replica_largest": [1.0] * 20,
+        "replicas": 20,
+        "replicas_accepted": 20,
+        "replicas_passed": 20,
+        "replicas_rejected": 0,
+        "replicas_refused": 0,
+        "rejected_replicas": [],
+        "refused_replicas": [],
+        "refusal_messages": [],
     }
     record["order"]["chosen"] = order
     store.save(
@@ -509,9 +537,9 @@ def test_factors_outside_the_tolerance_are_warned_about_and_the_fit_completes(
     assert messages == [
         "The factorization check of 'single_sersic' finds factors outside "
         f"[1/{limit:.12g}, {limit:.12g}] at the posterior median: {pairs}, the "
-        "ratio of the true width of each parameter under the exact sky "
-        "correlation to the width that the factorization reports. The widths of "
-        "the fit are not corrected by them."
+        "ratio of the true width of each parameter under the exact correlation "
+        "of the likelihood's kernel, up to lag 8, to the width that the "
+        "factorization reports. The widths of the fit are not corrected by them."
     ]
     assert (
         f"Factorization check: outside the tolerance, {pairs}; the widths of the "

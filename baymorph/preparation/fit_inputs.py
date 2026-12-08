@@ -76,6 +76,7 @@ from baymorph.preparation.masks import (
 )
 from baymorph.preparation.noise import (
     NOISE_STAGE,
+    ORDER_ACCEPTED_SHARE,
     ORDER_SHARE,
     VECCHIA_ORDERS,
     VECCHIA_TOLERANCE,
@@ -976,20 +977,116 @@ def _template_factors(entry: Any) -> dict[str, float] | None:
     return {str(name): float(value) for name, value in factors.items()}
 
 
+def _replica_counts(entry: Any) -> tuple[int, int, int] | None:
+    """Return the replica kernels of one order that the noise stage tried,
+    counted from the largest factor of each: all of them, the accepted ones,
+    whose largest factor is a finite number, and those among them that pass,
+    with a largest factor at most ``VECCHIA_TOLERANCE``, as the stage judges
+    them. None when the record of the order holds no list of those factors,
+    or one with a value that is neither a finite number nor None, the mark of
+    a kernel not accepted."""
+    largest = entry.get("replica_largest") if isinstance(entry, Mapping) else None
+
+    if not isinstance(largest, (list, tuple)):
+        return None
+
+    if not all(value is None or _finite_number(value) for value in largest):
+        return None
+
+    accepted = [float(value) for value in largest if value is not None]
+    passed = sum(1 for value in accepted if value <= VECCHIA_TOLERANCE)
+
+    return len(largest), len(accepted), passed
+
+
 def _order_summary(entry: Any) -> dict[str, Any]:
     """Return the smallest and the largest calibration factor of one order on
     the kernel, from its factors, None when its record does not hold them,
-    and the share of the accepted replica kernels on which it passes, as its
-    record holds it, None when the replica kernels were not tried."""
+    and the share of the accepted replica kernels on which it passes, derived
+    from the largest factors of the replica kernels and not read from the
+    share that the record states, None when the replica kernels were not
+    tried or none was accepted."""
     factors = _template_factors(entry)
+    counts = _replica_counts(entry)
 
     return {
         "smallest": None if factors is None else min(factors.values()),
         "largest": None if factors is None else max(factors.values()),
         "replica_share": (
-            entry.get("replica_share") if isinstance(entry, Mapping) else None
+            None if counts is None or counts[1] == 0 else counts[2] / counts[1]
         ),
     }
+
+
+def _earlier_order_refusal(
+    tried: Mapping[str, Any], earlier: int, order: int
+) -> str | None:
+    """Return why an order that the noise stage tries before the order it
+    chose contradicts that choice, or None when the order fails the rule of
+    the stage, as it must: a calibration factor of the templates on the
+    kernel outside ``[1 / VECCHIA_TOLERANCE, VECCHIA_TOLERANCE]`` or, with
+    every factor inside, a share of the accepted replica kernels below
+    ``ORDER_SHARE``, over accepted kernels that are at least
+    ``ORDER_ACCEPTED_SHARE`` of them. The factors and the share are derived
+    from the numbers of its entry, never from the verdicts that it states."""
+    chose = f"The noise product chose the Vecchia order {order}"
+    before = f"the order {earlier}, which the noise stage tries before it"
+    entry = tried.get(str(earlier))
+
+    if not isinstance(entry, Mapping):
+        return (
+            f"{chose}, and its record holds no entry for {before}: the record is "
+            "incomplete."
+        )
+
+    factors = _template_factors(entry)
+
+    if factors is None:
+        return (
+            f"{chose}, and the entry of {before} does not hold the calibration "
+            "factors of the templates as finite numbers: the record is "
+            "incomplete."
+        )
+
+    lower = 1.0 / VECCHIA_TOLERANCE
+
+    if not all(lower <= value <= VECCHIA_TOLERANCE for value in factors.values()):
+        return None
+
+    inside = (
+        "every calibration factor of the templates on the kernel lies within "
+        f"[1/{VECCHIA_TOLERANCE:g}, {VECCHIA_TOLERANCE:g}], from "
+        f"{min(factors.values()):.4f} to {max(factors.values()):.4f}"
+    )
+    counts = _replica_counts(entry)
+
+    if counts is None:
+        return (
+            f"{chose}, and at {before}, {inside}, but the record does not hold the "
+            "largest factor of each replica kernel as a finite number, or None for "
+            "a kernel not accepted, so it cannot tell whether that order passes: "
+            "the record is incomplete."
+        )
+
+    kernels, accepted, passed = counts
+
+    if accepted == 0 or accepted < ORDER_ACCEPTED_SHARE * kernels:
+        return (
+            f"{chose}, but at {before}, {inside}, and the accepted replica kernels "
+            f"are {accepted} of {kernels}, below the {ORDER_ACCEPTED_SHARE:.0%} on "
+            "which the noise stage judges an order: by its own record the stage "
+            "would have stopped there."
+        )
+
+    if passed / accepted < ORDER_SHARE:
+        return None
+
+    return (
+        f"{chose}, but by its own record the noise stage would have chosen "
+        f"{earlier}: at that order {inside}, and the largest factor is at most "
+        f"{VECCHIA_TOLERANCE:g} on {passed} of the {accepted} accepted replica "
+        f"kernels, a share of {passed / accepted:.4g}, at least {ORDER_SHARE:g}."
+    )
 
 
 def _psf_binding(
@@ -1414,17 +1511,27 @@ def fit_vecchia_order(inputs: FitInputs) -> int:
 
     It is the order that the noise stage chose, once the record of the order,
     :attr:`FitInputs.vecchia_order_record`, passes the rule of the stage
-    again. The checks use the constants of :mod:`baymorph.preparation.noise`,
-    never the values that the record holds, such as its tolerance or its
-    share: the order is one of
+    again and shows that order to be the first that passes. The checks use
+    the constants of :mod:`baymorph.preparation.noise`, never the values that
+    the record holds, such as its tolerance or its share, and they derive
+    every verdict from the numbers of the record, never from the verdicts
+    that it states: the order is one of
     :data:`~baymorph.preparation.noise.VECCHIA_ORDERS` and the order that the
     record chose; the record holds its entry among the orders tried; every
     calibration factor of the templates on the kernel at that order lies
     within ``[1 / VECCHIA_TOLERANCE, VECCHIA_TOLERANCE]``, both bounds
     included, read from the factors of the entry and not from the smallest,
-    the largest or the verdict that it states; and the share of the accepted
-    replica kernels on which the order passes, a finite number, is at least
-    :data:`~baymorph.preparation.noise.ORDER_SHARE`.
+    the largest or the verdict that it states; the share of the accepted
+    replica kernels on which the order passes is at least
+    :data:`~baymorph.preparation.noise.ORDER_SHARE`, derived from the largest
+    factor of each replica kernel, a finite number, or None for a kernel not
+    accepted, and not read from the share that the entry states, over
+    accepted kernels that are at least
+    :data:`~baymorph.preparation.noise.ORDER_ACCEPTED_SHARE` of them; and the
+    record holds an entry for every order that the stage tries before that
+    one, which fails the same rule, by a factor on the kernel outside the
+    bounds or, with every factor inside, by a share below ``ORDER_SHARE``
+    over enough accepted kernels, both derived in the same way.
 
     Parameters
     ----------
@@ -1509,14 +1616,41 @@ def fit_vecchia_order(inputs: FitInputs) -> int:
             f"the lower bound wider. {remedy}"
         )
 
-    share = entry.get("replica_share")
+    counts = _replica_counts(entry)
 
-    if not _finite_number(share) or not share >= ORDER_SHARE:
+    if counts is None:
         raise ValueError(
-            f"At the Vecchia order {order} that the noise product chose, the share "
-            "of the accepted replica kernels on which the order passes must be at "
-            f"least {ORDER_SHARE:g}, and the record gives {share!r}. {remedy}"
+            f"At the Vecchia order {order} that the noise product chose, the record "
+            "does not hold the largest factor of each replica kernel as a finite "
+            "number, or None for a kernel not accepted: "
+            f"{entry.get('replica_largest')!r}. {remedy}"
         )
+
+    kernels, accepted, passed = counts
+
+    if accepted == 0 or accepted < ORDER_ACCEPTED_SHARE * kernels:
+        raise ValueError(
+            f"At the Vecchia order {order} that the noise product chose, the "
+            f"accepted replica kernels are {accepted} of {kernels}, below the "
+            f"{ORDER_ACCEPTED_SHARE:.0%} on which the noise stage judges an order. "
+            f"{remedy}"
+        )
+
+    if passed / accepted < ORDER_SHARE:
+        raise ValueError(
+            f"At the Vecchia order {order} that the noise product chose, the "
+            f"largest factor is at most {VECCHIA_TOLERANCE:g} on {passed} of the "
+            f"{accepted} accepted replica kernels, a share of "
+            f"{passed / accepted:.4g}, below {ORDER_SHARE:g}; the share is "
+            "counted from the largest factors of the replica kernels, whatever "
+            f"share the record states ({entry.get('replica_share')!r}). {remedy}"
+        )
+
+    for earlier in VECCHIA_ORDERS[: VECCHIA_ORDERS.index(order)]:
+        refusal = _earlier_order_refusal(tried, earlier, order)
+
+        if refusal is not None:
+            raise ValueError(f"{refusal} {remedy}")
 
     return int(order)
 

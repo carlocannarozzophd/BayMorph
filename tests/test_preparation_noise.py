@@ -28,7 +28,8 @@ answers they build:
   share of an order over its accepted replica kernels; the bounds on both
   sides on the kernel, whose lower bound stops the diffuse kernel at the
   last order, and the upper bound alone on the replica kernels, which a
-  band-limited replica tells apart from bounds on both sides;
+  band-limited replica tells apart from bounds on both sides; the note that
+  ends a stop of the order;
 - the block bootstrap of white noise against its analytic spread, and the
   blocks it leaves out;
 - a region of the sky too thin for the field-separated estimator, which is
@@ -42,8 +43,9 @@ pixels, the sky and the fitting mask, on a synthetic image written to a FITS
 file: the region rebuilt at the growth of the sky stage, the checks of the
 inputs and of the settings, the stop when both estimators reject the sky, the
 product through the store, the same record and the same bytes in two stores
-from the same inputs, and the field-separated kernel when the stability check
-fails.
+from the same inputs, the field-separated kernel when the stability check
+fails, and the kernel sum, its standard deviation and the pixels of the sky
+region in a stop of the order.
 """
 
 from __future__ import annotations
@@ -66,7 +68,11 @@ import baymorph.preparation.noise as noise_stage
 import baymorph.preparation.opening as opening
 from baymorph.core.correlated_noise import calibrate_correlated_gaussian_noise
 from baymorph.likelihood.vecchia_gaussian import build_vecchia_factorization
-from baymorph.preparation.cutout import MASK_GROWTH_PIXELS, resolve_cutout
+from baymorph.preparation.cutout import (
+    MASK_GROWTH_PIXELS,
+    MINIMUM_NOISE_PIXELS,
+    resolve_cutout,
+)
 from baymorph.preparation.masks import excluded_pixels, fitting_mask
 from baymorph.preparation.noise import (
     ESTIMATORS,
@@ -1137,6 +1143,27 @@ def test_a_replica_kernel_passes_on_the_upper_bound_alone() -> None:
         choose_vecchia_order(mask, white, templates, [white], tolerance=0.99)
 
 
+def test_a_note_ends_the_stop_of_the_order() -> None:
+    # The kernel of a resampling by a Gaussian of width 1 pixel fails at 24
+    # on the domain of these tests, its factors within [0.872, 1.116]: with
+    # that order alone the stage stops, and the note of the caller ends the
+    # message, after the rest of it, unchanged.
+    _, mask, templates = _order_domain_of_the_tests()
+    kernel = _band_limited_kernel(1.0)
+    note = "The kernel sum is 12.564, on a sky region of 100000 pixels."
+
+    with pytest.raises(ValueError, match="No Vecchia order passes") as plain:
+        choose_vecchia_order(mask, kernel, templates, [kernel], orders=(24,))
+
+    with pytest.raises(ValueError, match="No Vecchia order passes") as noted:
+        choose_vecchia_order(
+            mask, kernel, templates, [kernel], orders=(24,), note=note
+        )
+
+    assert str(plain.value).endswith("with the orders tried.")
+    assert str(noted.value) == f"{plain.value} {note}"
+
+
 # --- The block bootstrap --------------------------------------------------------
 
 
@@ -1650,6 +1677,46 @@ def test_a_failed_stability_check_makes_the_stage_use_the_field_separated_kernel
     assert record["order"]["factorization"]["correlation_kernel_sha256"] == (
         direct.correlation_kernel_sha256
     )
+
+
+def test_a_stop_of_the_order_gives_the_kernel_sum_and_the_sky_region(
+    stages, noise, monkeypatch
+) -> None:
+    # The stage on the same scene with an order step that cannot pass: the
+    # first order alone at a tolerance of 1, which no factor of an estimated
+    # kernel meets exactly. The stop ends with the note of the stage: the
+    # kernel sum, its standard deviation over the simulated skies and the
+    # pixels of the sky region, those of the run of the module, which the same
+    # inputs and seed give again, and why they matter.
+    notes = []
+
+    def first_order_alone(*args, **kwargs):
+        notes.append(kwargs["note"])
+
+        return choose_vecchia_order(
+            *args, **kwargs, orders=VECCHIA_ORDERS[:1], tolerance=1.0
+        )
+
+    monkeypatch.setattr(noise_stage, "choose_vecchia_order", first_order_alone)
+
+    with pytest.raises(ValueError, match="No Vecchia order passes") as stop:
+        measure_noise(
+            *stages, replicas=MINIMUM_REPLICAS, order_replicas=ORDER_KERNELS
+        )
+
+    pixels = int(np.count_nonzero(stages[3].region))
+    note = (
+        f"The kernel sum is {noise.kernel_sum:.3f}, with a standard deviation of "
+        f"{noise.kernel_sum_sd:.3f} over the simulated skies, on a sky region of "
+        f"{pixels} pixels: on a sky region near the 100000 pixels that the "
+        "preparation accepts at least, the noise of the estimated kernel alone "
+        "can stop the stage on a sky whose noise is uncorrelated."
+    )
+
+    assert MINIMUM_NOISE_PIXELS == 100_000
+    assert pixels == noise.record["data"]["region_pixels"]
+    assert notes == [note]
+    assert str(stop.value).endswith(f"with the orders tried. {note}")
 
 
 def test_replica_kernels_not_accepted_beyond_a_tenth_are_warned_about() -> None:

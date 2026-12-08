@@ -9,18 +9,18 @@ which replaces ``R`` by ``Q^-1``, with ``Q = T^T D^-1 T``, ``T = I - W``,
 order and ``D`` its conditional variances. With ``J`` the Jacobian of the
 expected image on the likelihood support, residual background included, and
 ``t = S^-1 J``, the factorized likelihood reports the covariance ``F^-1``,
-``F = t^T Q t``. Under the exact correlation its maximum-likelihood estimate
-scatters with the sandwich covariance
+``F = t^T Q t``. Under the exact correlation ``R`` its maximum-likelihood
+estimate scatters with the sandwich covariance
 
 ``V = F^-1 M F^-1``, with ``M = u^T R u`` and ``u = Q t``.
 
 The factor of a parameter is ``sqrt(V_kk / (F^-1)_kk)``: the ratio of its
-true width, under the exact correlation up to lag 8, to the width that the
-factorized likelihood reports. Above 1 the reported width is too narrow,
-below 1 too wide. The noise stage chooses the order of the factorization on
-templates, whose factors do not bound those of every direction of the
-parameters; this check, made after each fit on the parameters of the fit, is
-the guard.
+true width, under the exact correlation of the likelihood's kernel, up to
+lag 8, to the width that the factorized likelihood reports. Above 1 the
+reported width is too narrow, below 1 too wide. The noise stage chooses the
+order of the factorization on templates, whose factors do not bound those of
+every direction of the parameters; this check, made after each fit on the
+parameters of the fit, is the guard.
 
 ``Q`` is applied as the sky-field widths apply it,
 ``baymorph.analysis.sky_field._sandwich``: the same operator, the innovations
@@ -31,14 +31,15 @@ as :func:`baymorph.preparation.noise.order_factors` does for the templates:
 it does not depend on the factorization.
 
 The check is the linear expansion of the widths about one point, the
-posterior median, as the sandwich of the sky-field widths is. With an
-effective gain the scale ``S`` depends on the source part of the model; the
-check takes ``S`` at the point and leaves out the information that this
-dependence adds, the variance term ``tr(C^-1 dC/da C^-1 dC/db) / 2`` of the
-Fisher information of a Gaussian, from ``F`` and from ``V`` alike. It
-measures the factorization against the kernel of the likelihood only:
-neither the correlation beyond lag 8 nor the error of the estimated kernel
-enters it. The widths of the fit are never corrected by the factors.
+posterior median (the sky-field widths expand about the maximum-likelihood
+estimate instead). With an effective gain the scale ``S`` depends on the
+source part of the model; the check takes ``S`` at the point and leaves out
+the information that this dependence adds, the variance term
+``tr(C^-1 dC/da C^-1 dC/db) / 2`` of the Fisher information of a Gaussian,
+from ``F`` and from ``V`` alike. It measures the factorization against the
+kernel of the likelihood only: neither the correlation beyond lag 8 nor the
+error of the estimated kernel enters it. The widths of the fit are never
+corrected by the factors.
 """
 
 from __future__ import annotations
@@ -76,10 +77,10 @@ FACTORIZATION_CHECK_SCHEMA_VERSION = 1
 
 FACTORIZATION_CHECK_STATEMENT = (
     "Each factor is the ratio of the width of a parameter under the exact "
-    "correlation of the sky up to lag 8 to the width that the nearest-neighbour "
-    "factorization of the likelihood reports, from the sandwich covariance of "
-    "the estimate expanded at the posterior median; the widths of the fit are "
-    "not corrected by these factors."
+    "correlation of the likelihood's kernel, up to lag 8, to the width that the "
+    "nearest-neighbour factorization of the likelihood reports, from the "
+    "sandwich covariance of the estimate expanded at the posterior median; the "
+    "widths of the fit are not corrected by these factors."
 )
 """The statement of every record of :func:`factorization_check`."""
 
@@ -91,10 +92,11 @@ class FactorizationWidthsError(ValueError):
     """The factors are undefined at the point, a condition of the data.
 
     Raised only when the curvature ``F`` of the factorized likelihood or the
-    covariance ``M`` of its score under the exact correlation is not finite,
-    when ``F`` is not positive definite, so that the expected image does not
-    constrain every parameter on the likelihood support, or when the
-    covariances are not finite with a positive diagonal.
+    covariance ``M`` of its score under the exact correlation of the
+    likelihood's kernel is not finite, when ``F`` is not positive definite,
+    so that the expected image does not constrain every parameter on the
+    likelihood support, or when the covariances are not finite with a
+    positive diagonal.
     """
 
 
@@ -112,7 +114,7 @@ class FactorizationWidths:
         ``F^-1``, the covariance that the factorized likelihood reports.
     true_covariance : ndarray
         ``F^-1 M F^-1``, the covariance of the estimate under the exact
-        correlation up to lag 8.
+        correlation of the likelihood's kernel, up to lag 8.
     factors : ndarray
         The ratio of the true width of each parameter to its reported width,
         in sampling order.
@@ -142,7 +144,7 @@ class FactorizationWidths:
 
     @property
     def true_widths(self) -> dict[str, float]:
-        """Return the widths under the exact correlation, by name."""
+        """Return the widths under the exact correlation of the kernel, by name."""
         return _by_name(self.parameter_names, np.sqrt(np.diag(self.true_covariance)))
 
     def as_dict(self) -> dict[str, Any]:
@@ -256,7 +258,8 @@ def _covariances(
     if not (np.all(np.isfinite(fisher)) and np.all(np.isfinite(middle))):
         raise FactorizationWidthsError(
             "The curvature of the factorized likelihood, or the covariance of "
-            "its score under the exact correlation, is not finite at this point."
+            "its score under the exact correlation of the likelihood's kernel, is "
+            "not finite at this point."
         )
 
     diagonal = np.diag(fisher)
