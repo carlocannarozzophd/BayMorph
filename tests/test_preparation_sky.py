@@ -5,6 +5,8 @@ These tests check each estimator against answers they build:
 - the scale and the level of pure skies, white, tilted, correlated and
   Poisson at 3 and 10 counts, at a target position, against their truth and
   against the far sky of the cutout stage;
+- a tilted sky without noise and a sky whose pixels differ only by a unit in
+  the last place, whose scale stops on every platform;
 - the negative outliers on skies tilted by 0 to 16 sky scales, and a deep
   strip, flagged whole;
 - the positive single-pixel outliers: isolated spikes taken out of the region
@@ -236,6 +238,26 @@ def test_a_sky_without_noise_stops() -> None:
 
     with pytest.raises(ValueError, match="holds no noise"):
         sky_scale(image, np.ones(image.shape, dtype=bool))
+
+
+@pytest.mark.parametrize(
+    ("level", "shape"),
+    [(3.0, (200, 200)), (0.1, (150, 160)), (1234.5678, (151, 149)), (-2.5, (120, 120))],
+)
+def test_a_sky_of_rounding_alone_stops_on_every_platform(level, shape) -> None:
+    # Every other pixel, as on a chessboard, one unit in the last place above
+    # the level: the sky holds no noise, yet scatters about any plane fitted
+    # to it by half that unit, whatever the linear algebra of the platform
+    # does. Its scale is 0, found before any clipping, and the stage stops.
+    image = np.full(shape, level)
+    image[np.indices(shape).sum(axis=0) % 2 == 1] = np.nextafter(level, np.inf)
+
+    stop = "holds no noise: its scale about the plane, 0,"
+
+    assert np.std(image) > 0.0
+
+    with pytest.raises(ValueError, match=stop):
+        sky_scale(image, np.ones(shape, dtype=bool))
 
 
 def test_the_sky_scale_needs_enough_pixels() -> None:

@@ -6,7 +6,7 @@ import numpy as np
 from astropy.stats import mad_std
 from photutils.background import Background2D, MedianBackground
 
-from baymorph.stats.robust import truncated_gaussian_sigma
+from baymorph.stats.robust import rounding_scale, truncated_gaussian_sigma
 
 
 @dataclass(slots=True)
@@ -253,7 +253,10 @@ def _detrended_background(
             np.std(residuals)
         )
 
-        if scatter == 0.0:
+        if scatter <= rounding_scale(values):
+            # Only the rounding of the fit is left, which is not noise: a
+            # clip of it would hand the truncation correction a sample it
+            # cannot invert.
             break
 
         keep = np.abs(residuals) < sigma_clip * scatter
@@ -289,6 +292,12 @@ def _detrended_background(
             residuals,
             method=noise_method,
         )
+
+    if float(np.std(residuals)) <= rounding_scale(values):
+        # The values hold no noise. The passes stop before they clip their
+        # rounding, so any clip above was far wider than the rounding and the
+        # correction could not refuse it.
+        sigma = 0.0
 
     return BackgroundResult(
         background_level=float(
@@ -337,7 +346,11 @@ def estimate_background_constant(
     -------
     BackgroundResult
         Estimated scalar background level and RMS noise. With ``detrend``, the
-        gradient and its significance are reported in ``parameters``.
+        gradient and its significance are reported in ``parameters``. The
+        noise is 0.0 when the scatter of the surviving values about the
+        constant or the plane does not exceed the rounding of the fit
+        (:func:`baymorph.stats.robust.rounding_scale`), as for an image
+        without noise.
 
     Raises
     ------
@@ -369,6 +382,13 @@ def estimate_background_constant(
     The returned ``background_level`` is the median of the surviving values in
     both cases. Detrending changes how the scale is measured, not what is
     subtracted.
+
+    Values without noise, such as the pixels of a plane, still scatter about
+    their fit by the rounding of the values and of the fit, a few units in
+    the last place at most, and by how much depends on the platform. The
+    clipping stops once only that rounding is left and never clips it, since
+    the truncation correction cannot invert a clip of rounding; the noise is
+    then 0.0 on every platform.
     """
     image = np.asarray(data, dtype=float)
     mask = _excluded_pixels(
@@ -405,7 +425,8 @@ def estimate_background_constant(
         median = np.median(values)
         std = np.std(values)
 
-        if std == 0:
+        if std <= rounding_scale(values):
+            # Only the rounding of the mean is left, which is not noise.
             break
 
         keep = np.abs(values - median) < sigma_clip * std
@@ -428,6 +449,10 @@ def estimate_background_constant(
             values,
             method=noise_method,
         )
+
+    if float(np.std(values)) <= rounding_scale(values):
+        # The values hold no noise, as in the detrended case.
+        sigma = 0.0
 
     return BackgroundResult(
         background_level=float(np.median(values)),

@@ -654,6 +654,37 @@ def test_the_far_sky_keeps_its_floor_of_three_pixels_per_sector() -> None:
     assert balanced.error == every.error
 
 
+@pytest.mark.parametrize("level", [3.0, 0.1, 1234.5678, -2.5])
+def test_a_reference_sky_without_noise_has_no_scale_on_every_platform(level) -> None:
+    # Every other pixel, as on a chessboard, one unit in the last place above
+    # the level: the sky holds no noise, yet scatters about any plane fitted
+    # to it by half that unit, whatever the linear algebra of the platform
+    # does, so only the rounding of the fit tells it from noise.
+    shape = (151, 151)
+    image = np.full(shape, level)
+    image[np.indices(shape).sum(axis=0) % 2 == 1] = np.nextafter(level, np.inf)
+    ellipse = Ellipse(x0=75.0, y0=75.0, q=1.0, theta=0.0)
+
+    reference = reference_sky(image, np.zeros(shape, bool), ellipse, radius=20.0)
+
+    assert np.std(image) > 0.0
+    assert reference.scale == 0.0
+    assert reference.pixels >= MINIMUM_REFERENCE_PIXELS
+
+
+def test_a_tilted_reference_sky_without_noise_has_no_scale() -> None:
+    # The pixels of a plane carry the rounding of their own arithmetic; on
+    # some platforms the clipping of that rounding never settled.
+    rows, columns = np.indices((200, 200), dtype=float)
+    image = 3.0 + 1.0e-3 * columns - 2.0e-3 * rows
+    ellipse = Ellipse(x0=99.5, y0=99.5, q=1.0, theta=0.0)
+
+    reference = reference_sky(image, np.zeros(image.shape, bool), ellipse, radius=0.0)
+
+    assert reference.scale == 0.0
+    assert reference.pixels == image.size
+
+
 # --- The radius ------------------------------------------------------------------
 
 

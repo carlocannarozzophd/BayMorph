@@ -10,6 +10,39 @@ MAD_TO_SIGMA = 1.0 / norm.ppf(0.75)
 """Scale factor converting a median absolute deviation to a Gaussian sigma."""
 
 
+def rounding_scale(values) -> float:
+    """Return the scale up to which a scatter about a fit to the values is rounding.
+
+    A least-squares fit to values without noise, such as the pixels of a
+    plane, leaves residuals of at most a few units in the last place of the
+    values, from the rounding of the values and of the fit; how many depends
+    on the linear-algebra library of the platform. The tolerance here, the
+    machine epsilon times the number of values times their largest absolute
+    value, that of :func:`numpy.linalg.matrix_rank`, lies above that rounding
+    by about the number of values: a scatter that does not exceed it is
+    rounding, not noise.
+
+    Parameters
+    ----------
+    values : array-like
+        The fitted values; values that are not finite are left out.
+
+    Returns
+    -------
+    float
+        ``eps * n * max(abs(values))``, with ``eps`` the machine epsilon of
+        float64 and ``n`` the number of finite values; 0.0 when there are
+        none.
+    """
+    values = np.asarray(values, dtype=float)
+    values = values[np.isfinite(values)]
+
+    if values.size == 0:
+        return 0.0
+
+    return float(np.finfo(float).eps * values.size * np.max(np.abs(values)))
+
+
 def robust_sigma(values, *, center=None):
     """Compute a robust Gaussian-equivalent sigma from a scaled MAD.
 

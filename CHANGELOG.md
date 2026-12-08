@@ -353,6 +353,19 @@ and the project follows Semantic Versioning in spirit.
   versions keep the old rendering. The noise-equivalent area of a Gaussian
   PSF in the observation advisor now includes the pixel too: 7.5 % larger
   at 2.5 px FWHM, 12 % at 2 px and 26 % at 1.5 px.
+* A sky without noise, as in a mock image, now has a scale of 0 on every
+  platform: in `estimate_background_constant`, in the far sky of the cutout
+  stage and in `sky_scale`, which then stops with its own message, "The sky
+  region holds no noise". Fitted with a plane, such a sky scatters only by
+  the rounding of its values and of the fit, which some linear-algebra
+  libraries make a few units in the last place: the clipping took that
+  rounding for noise, and on those libraries the truncation correction could
+  not invert the clip and stopped with a message about the correction
+  instead. The clipping now stops once the scatter does not exceed the
+  rounding of the fit, the machine epsilon times the number of values times
+  their largest absolute value (`rounding_scale`, in `baymorph.stats.robust`),
+  as the sky plane of the detection already did. Values with noise give the
+  same results as before.
 
 ### Upgrading from 0.7.1
 

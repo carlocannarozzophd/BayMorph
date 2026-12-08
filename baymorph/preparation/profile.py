@@ -49,7 +49,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.ndimage import distance_transform_edt, label
 
-from baymorph.stats.robust import truncated_gaussian_sigma
+from baymorph.stats.robust import rounding_scale, truncated_gaussian_sigma
 
 COMPLETE_FRACTION = 0.98
 """Smallest fraction of the pixels of an annulus on an unbounded grid that
@@ -718,7 +718,10 @@ class ReferenceSky:
         means of the angular sectors that hold at least
         :data:`FAR_SKY_SECTOR_PIXELS` pixels.
     scale : float
-        The scale of the sky about the plane, corrected for the clipping.
+        The scale of the sky about the plane, corrected for the clipping; 0.0
+        when it does not exceed the rounding of the fit
+        (:func:`baymorph.stats.robust.rounding_scale`), as for a sky without
+        noise, whose rounding is never clipped.
     pixels : int
         The pixels of the fit, after the masks.
     inner_minus_outer : float
@@ -864,7 +867,9 @@ def reference_sky(
         residual = values - design @ coefficients
         scale = float(np.std(residual[keep]))
 
-        if scale == 0.0:
+        if scale <= rounding_scale(values[keep]):
+            # Only the rounding of the fit is left, which is not noise and is
+            # never clipped.
             break
 
         updated = np.abs(residual) < CLIP_SIGMA * scale
@@ -877,6 +882,13 @@ def reference_sky(
 
     residual = values - design @ coefficients
     kept = residual[keep]
+    # A sky without noise leaves its plane only the rounding of the fit, and
+    # its scale is 0.
+    scale = (
+        0.0
+        if float(np.std(kept)) <= rounding_scale(values[keep])
+        else float(truncated_gaussian_sigma(kept, threshold, center=0.0))
+    )
     sectors = _sector(angle[rows, columns])[keep]
     outer = radii[rows, columns][keep] >= float(np.median(radii[rows, columns][keep]))
     differences = []
@@ -904,7 +916,7 @@ def reference_sky(
         radius=float(radius),
         plane=(float(coefficients[0]), float(coefficients[1]), float(coefficients[2])),
         error=_sector_error(kept, sectors, FAR_SKY_SECTOR_PIXELS),
-        scale=float(truncated_gaussian_sigma(kept, threshold, center=0.0)),
+        scale=scale,
         pixels=int(kept.size),
         inner_minus_outer=difference,
         inner_outer_error=difference_error,
