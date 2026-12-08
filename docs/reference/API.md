@@ -169,11 +169,12 @@ export, checks the widths that the nearest-neighbour factorization of the
 likelihood reports, on the problem of the fit of one image.
 `factorization_widths(problem, theta)` returns, at one point, a
 `FactorizationWidths` with the width of each parameter that the factorized
-likelihood reports, its true width under the exact correlation of the sky up
-to lag 8, from the sandwich covariance of the estimate, and the ratio of the
-true to the reported width: above 1 the reported width is too narrow, below 1
-too wide. With an effective gain the variance of a pixel follows the source,
-and the information that this adds is left out of both widths.
+likelihood reports, its true width under the exact correlation of the
+likelihood's kernel, up to lag 8, from the sandwich covariance of the
+estimate, and the ratio of the true to the reported width: above 1 the
+reported width is too narrow, below 1 too wide. With an effective gain the
+variance of a pixel follows the source, and the information that this adds
+is left out of both widths.
 `factorization_check(problem, posterior, tolerance=...)`, whose tolerance has
 no default, computes the ratios at the posterior median and returns a record
 with the status `computed`; `at_prior_bound`, without ratios, when the median
@@ -261,16 +262,19 @@ field are then mandatory for a fit of the image. The order is the first of
 24, 48, 64 and 96 neighbours at which every calibration factor of a set of
 templates on the kernel, the ratio of the true width of the amplitude of a
 template to the width that the factorization reports, lies within
-[1/1.05, 1.05], so that the reported widths are neither more than about 5
-per cent too narrow nor 5 per cent too wide, and at which the largest factor
+[1/1.05, 1.05], so that the widths that the factorization reports for those
+templates lie within about 5 per cent of their true widths under the exact
+correlation of the kernel, on either side, and at which the largest factor
 is at most 1.05 for 90 per cent of the kernels estimated again on its
 simulated skies. Those kernels take the bound above alone: their estimation
 noise can push a factor below the lower bound, which only makes the reported
 widths wider. The record keeps, for every order tried, the smallest and the
 largest factor on the kernel, `smallest` and `largest`, and, at an order whose
 kernel passes, on each kernel estimated again, `replica_smallest` and
-`replica_largest`. When no order passes, the stage stops with every factor
-and the side on which each order fails. The fit of the products of the new
+`replica_largest`. When no order passes, the stage stops with every factor,
+the side on which each order fails, the kernel sum, its standard deviation
+over the simulated skies and the pixels of the sky region (see the limits in
+[Noise Models](../models/NOISE.md)). The fit of the products of the new
 preparation builds the factorization with the order chosen.
 
 The gain stage compares every route to the effective gain that the image
@@ -474,9 +478,10 @@ factorization of the likelihood from the kernel and the fitting mask of the
 products, with the order that the noise stage chose, after checking that
 order against the rule of the stage: one of the orders that the stage tries,
 every calibration factor of the kernel at that order within its tolerance,
-and enough of its simulated kernels passing. A record that fails the check
-stops the fit before any output, and so does a noise product made by an
-earlier version of the rules of the noise stage. The order is never
+enough of its simulated kernels passing, and every order that the stage
+tries before it failing that rule. A record that fails the check stops the
+fit before any output, and so does a noise product made by an earlier
+version of the rules of the noise stage. The order is never
 configured on this path: `fit.likelihood.factorization.max_neighbors` is
 refused, whatever its value. The factorization, with its order, the digests
 of its kernel and of its mask and the log determinant of the correlation that
@@ -485,16 +490,16 @@ the completion marker, and a sampler checkpoint is signed with it. After the
 fit of each model, in either mode, `fit_summary.json` holds the section
 `factorization_check`, the check of `baymorph.analysis.factorization_widths`
 at the posterior median: the ratio of the true width of each parameter,
-under the exact correlation of the sky up to lag 8, to the width that the
-factorization reports. A ratio outside [1/1.05, 1.05], the tolerance of the
-noise stage, or a check that could not be made gives a `RuntimeWarning`; the
-check never stops the fit, and the widths of the fit are not corrected by it.
-Every warning that the stages recorded is shown once when the fit starts and
-listed in `fit_summary.txt`. The sections `simulation` and `diagnostics`
-are refused, since this path runs no simulation and draws no figure: draw the
-figures from the products with the plotting functions. A folder that holds
-products of the preparation that `baymorph run` makes is refused too, so that
-the two never mix.
+under the exact correlation of the likelihood's kernel, up to lag 8, to the
+width that the factorization reports. A ratio outside [1/1.05, 1.05], the
+tolerance of the noise stage, or a check that could not be made gives a
+`RuntimeWarning`; the check never stops the fit, and the widths of the fit
+are not corrected by it. Every warning that the stages recorded is shown
+once when the fit starts and listed in `fit_summary.txt`. The sections
+`simulation` and `diagnostics` are refused, since this path runs no
+simulation and draws no figure: draw the figures from the products with the
+plotting functions. A folder that holds products of the preparation that
+`baymorph run` makes is refused too, so that the two never mix.
 
 When the noise stage uses the `field_separated` kernel, the widths of the
 large-scale sky field are mandatory: the fit computes them for every model,

@@ -32,18 +32,18 @@ and the project follows Semantic Versioning in spirit.
   recorded with the identities. After the fit of each model, in either mode,
   `fit_summary.json` holds `factorization_check`: at the posterior median,
   the ratio of the true width of each parameter, under the exact correlation
-  of the sky up to lag 8, to the width that the factorization reports, from
-  the new module `baymorph.analysis.factorization_widths`, with a
-  `RuntimeWarning` when a ratio lies outside the tolerance of the noise stage,
-  [1/1.05, 1.05], or the check cannot be made; the check never stops the fit
-  and corrects no width. When the noise stage uses the `field_separated`
-  kernel, the widths of a large-scale sky field are computed for every model
-  and written to `sky_field_widths.json`, and a fit whose widths cannot be
-  computed is written with the status `failed`, with a warning, which
-  `load_prepared_fit_products` reads only when told to. The warnings of the
-  stages are shown when the fit starts. `CuratedMask` gains `product()`, so
-  that a curated mask is saved with the products. The runner and the command
-  line are unchanged.
+  of the likelihood's kernel, up to lag 8, to the width that the factorization
+  reports, from the new module `baymorph.analysis.factorization_widths`, with
+  a `RuntimeWarning` when a ratio lies outside the tolerance of the noise
+  stage, [1/1.05, 1.05], or the check cannot be made; the check never stops
+  the fit and corrects no width. When the noise stage uses the
+  `field_separated` kernel, the widths of a large-scale sky field are computed
+  for every model and written to `sky_field_widths.json`, and a fit whose
+  widths cannot be computed is written with the status `failed`, with a
+  warning, which `load_prepared_fit_products` reads only when told to. The
+  warnings of the stages are shown when the fit starts. `CuratedMask` gains
+  `product()`, so that a curated mask is saved with the products. The runner
+  and the command line are unchanged.
 * The diagnostics of a fast fit record the precision of the ends of its
   credible intervals under `precision`: the ratio of the calibrated error of
   each end to the half-width of its interval, for every parameter, the
@@ -423,9 +423,10 @@ and the project follows Semantic Versioning in spirit.
 * The noise stage of the new preparation, `measure_noise`, now bounds the
   calibration factors of an order on its kernel on both sides: an order passes
   when every factor of the templates on the kernel lies within [1/1.05, 1.05],
-  so that the widths that the fit reports are neither more than about 5 per
-  cent too narrow nor 5 per cent too wide, where only the largest factor was
-  bounded before. The kernels estimated again on the simulated skies keep the
+  so that the widths that the factorization reports for those templates lie
+  within about 5 per cent of their true widths under the exact correlation of
+  the kernel, on either side, where only the largest factor was bounded
+  before. The kernels estimated again on the simulated skies keep the
   bound above alone, at least 90 per cent of them passing: their estimation
   noise can push a factor below the lower bound, which only makes the reported
   widths wider. An order that passed on its largest factor alone can now fail

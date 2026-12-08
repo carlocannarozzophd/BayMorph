@@ -125,6 +125,14 @@ assumed independent of each other.
 - The correlation is measured on the sky region of the cutout: a small
   cutout gives a noisy estimate, and faint light of the galaxy beyond the
   plateau, if any, raises it.
+- The order of the factorization is chosen on the estimated kernel, whose
+  far lags carry the noise of the estimate: on a sky region near the
+  smallest that the preparation accepts, about 100 000 pixels, that noise
+  alone can raise the order or stop the noise stage on a sky whose noise is
+  uncorrelated. The stage also stops on the kernels of a strong, smooth
+  resampling, with kernel sums of about 10 or more, for which no order tried
+  keeps the widths of its templates within 5 percent on both sides; such an
+  image cannot be fitted on the path of the new preparation.
 - With `field_separated`, the line between the noise and the large-scale
   structure is an assumption: structure between about 8 and 30 pixels can
   be counted as either. Each calibration records as `attribution_ratio` the
@@ -176,12 +184,14 @@ reported width for every parameter of the fit, records it and warns when one
 lies outside those bounds.
 
 The absolute evidence depends on the order: the logarithm of the determinant
-of the factorized correlation enters the likelihood, and it changes with the
-number of neighbours. Bayes factors therefore compare the fits of one
-preparation only, whose models share one order, chosen before any of them is
-fitted; never compare evidences of fits made with different orders, such as
-those of two preparations of one image whose noise stages chose different
-orders.
+of the factorized correlation enters the likelihood and changes with the
+number of neighbours. Bayes factors compare only the fits of one preparation,
+whose models share the data, the fitting mask, the kernel and the order, the
+last chosen before any of them is fitted. Never compare the evidences of two
+preparations of one image: their data, masks or kernels may differ, and so
+may their orders. Within one preparation a Bayes factor driven by a misfit
+still carries the error of the factorization along the direction of that
+misfit.
 
 ## Widths with a large-scale sky field
 
