@@ -365,11 +365,11 @@ and the project follows Semantic Versioning in spirit.
   on that rounding, the machine epsilon times the number of values times
   their largest absolute value (`rounding_tolerance`, in
   `baymorph.stats.robust`), the bound that the sky plane of the detection and
-  `sky_scale` already applied, and no correction is made. A scatter above the
-  bound gives the same results as before. A noise below it, under about
-  1e-11 of the largest value in a sky of 40 000 pixels, which only values in
-  double precision can hold, is now taken for rounding too, as `sky_scale`
-  already took it.
+  `sky_scale` already applied, and no correction is made. Values whose
+  scatter stays above the bound through the clipping give the same results
+  as before. A noise below it, under about 1e-11 of the largest absolute
+  value in a sky of 40 000 pixels, which only values in double precision can
+  hold, is now taken for rounding too, as `sky_scale` already took it.
 
 ### Upgrading from 0.7.1
 

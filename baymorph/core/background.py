@@ -348,9 +348,9 @@ def estimate_background_constant(
         Estimated scalar background level and RMS noise. With ``detrend``, the
         gradient and its significance are reported in ``parameters``. The
         noise is 0.0 when the scatter of the surviving values about the
-        constant or the plane does not exceed the rounding of the fit
-        (:func:`baymorph.stats.robust.rounding_tolerance`), as for an image
-        without noise.
+        constant or the plane does not exceed the tolerance for the rounding
+        of the fit (:func:`baymorph.stats.robust.rounding_tolerance`), as for
+        an image without noise.
 
     Raises
     ------

@@ -11,7 +11,7 @@ MAD_TO_SIGMA = 1.0 / norm.ppf(0.75)
 
 
 def rounding_tolerance(values) -> float:
-    """Return the scatter about a fit to the values that is taken for rounding.
+    """Return the largest scatter about a fit to the values that is taken for rounding.
 
     A least-squares fit to values without noise, such as the pixels of a
     plane, leaves residuals of a few units in the last place of the values,
@@ -22,7 +22,8 @@ def rounding_tolerance(values) -> float:
     lies above that rounding by about the number of values. A scatter that
     does not exceed it is taken for rounding, not noise, even when it is
     noise that small: in a sky of 40 000 pixels, a noise under about 1e-11
-    of the largest value, which only values in double precision can hold.
+    of the largest absolute value, which only values in double precision can
+    hold.
 
     Parameters
     ----------

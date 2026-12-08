@@ -720,8 +720,9 @@ class ReferenceSky:
     scale : float
         The scale of the sky about the plane, corrected for the clipping; 0.0
         when the standard deviation of the kept residuals does not exceed the
-        rounding of the fit (:func:`baymorph.stats.robust.rounding_tolerance`),
-        as for a sky without noise, whose rounding is never clipped.
+        tolerance for the rounding of the fit
+        (:func:`baymorph.stats.robust.rounding_tolerance`), as for a sky
+        without noise, whose rounding is never clipped.
     pixels : int
         The pixels of the fit, after the masks.
     inner_minus_outer : float
