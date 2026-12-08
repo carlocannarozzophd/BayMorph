@@ -326,7 +326,15 @@ def run_real_fit_from_preparation(
     that the noise stage chose, checked by
     :func:`baymorph.preparation.fit_inputs.fit_vecchia_order`: the
     configuration states no order, and the resolved configuration that the
-    fit records holds the likelihood section that the fit built.
+    fit records holds the likelihood section that the fit built. After the
+    fit of each model, in either mode and whatever its reliability, the
+    ratio of the width of every parameter under the exact sky correlation to
+    the width that the factorization reports is computed at the posterior
+    median by
+    :func:`baymorph.analysis.factorization_widths.factorization_check`,
+    recorded in its summary as ``factorization_check`` and warned about
+    outside the tolerance of the noise stage; it never stops the fit, and
+    the widths of the fit are not corrected by it.
 
     The fit writes into ``<outputs.root>/<object.name>/fits/``, relative to
     the project folder, the products that :func:`run_real_fit_from_config`
@@ -741,6 +749,114 @@ def _sky_field_text(summary: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def _factorization_tolerance() -> float:
+    """Return the tolerance of the factors of the check after each fit.
+
+    It is the bound of the noise stage on the calibration factors of the
+    order it chooses, ``VECCHIA_TOLERANCE``, imported when a fit is saved
+    because the stages of the new preparation import this package.
+    """
+    from baymorph.preparation.noise import VECCHIA_TOLERANCE
+
+    return float(VECCHIA_TOLERANCE)
+
+
+def _factorization_check(problem: Any, posterior: Any) -> dict[str, Any]:
+    """Return the record of the factorization check of one fit.
+
+    The record of
+    :func:`baymorph.analysis.factorization_widths.factorization_check` at the
+    posterior median, with the tolerance of :func:`_factorization_tolerance`.
+    A median on a bound of its prior, or at which the factors are undefined,
+    is a condition of the data that the record states; any other error stops
+    the fit before its completion marker.
+    """
+    from baymorph.analysis.factorization_widths import factorization_check
+
+    return factorization_check(
+        problem, posterior, tolerance=_factorization_tolerance()
+    )
+
+
+def _factor_list(record: Mapping[str, Any], names: list[str]) -> str:
+    """Return the factors of the named parameters, as ``name factor`` pairs."""
+    return ", ".join(f"{name} {float(record['factors'][name]):.4f}" for name in names)
+
+
+def _factorization_check_text(record: Mapping[str, Any]) -> tuple[str, ...]:
+    """Return the lines of the text summary on the factorization check."""
+    status = record["status"]
+
+    if status == "at_prior_bound":
+        return (
+            "Factorization check not made: the posterior median lies on a bound "
+            f"of the prior of {sorted(record['prior_bound_contacts'])}",
+        )
+
+    if status != "computed":
+        return (f"Factorization check not made: {record['reason']}",)
+
+    factors = record["factors"]
+    smallest = min(factors, key=factors.get)
+    largest = max(factors, key=factors.get)
+    tolerance = float(record["tolerance"])
+    lines = [
+        "Factorization check, at the posterior median: the true width of each "
+        "parameter over the width that the factorization reports lies from "
+        f"{float(factors[smallest]):.4f} ({smallest}) to "
+        f"{float(factors[largest]):.4f} ({largest}), with "
+        f"{record['max_neighbors']} nearest neighbours and the tolerance "
+        f"[1/{tolerance:.12g}, {tolerance:.12g}]"
+    ]
+
+    if record["outside"]:
+        lines.append(
+            "Factorization check: outside the tolerance, "
+            f"{_factor_list(record, record['outside'])}; the widths of the fit "
+            "are not corrected"
+        )
+
+    return tuple(lines)
+
+
+def _factorization_check_warning(
+    model_name: str, record: Mapping[str, Any]
+) -> str | None:
+    """Return the warning of the factorization check of one fit, or None.
+
+    A warning names the factors outside the tolerance, or says why the check
+    was not made.
+    """
+    status = record["status"]
+
+    if status == "at_prior_bound":
+        return (
+            f"The factorization check of {model_name!r} was not made: the "
+            "posterior median lies on a bound of the prior of "
+            f"{sorted(record['prior_bound_contacts'])}, where the widths have no "
+            "linear expansion."
+        )
+
+    if status != "computed":
+        return (
+            f"The factorization check of {model_name!r} was not made: "
+            f"{record['reason']}"
+        )
+
+    if not record["outside"]:
+        return None
+
+    tolerance = float(record["tolerance"])
+
+    return (
+        f"The factorization check of {model_name!r} finds factors outside "
+        f"[1/{tolerance:.12g}, {tolerance:.12g}] at the posterior median: "
+        f"{_factor_list(record, record['outside'])}, the ratio of the true width "
+        "of each parameter under the exact sky correlation to the width that the "
+        "factorization reports. The widths of the fit are not corrected by them."
+    )
+
+
 def _factorization_fingerprint(
     factorization: VecchiaFactorization,
 ) -> dict[str, Any]:
@@ -771,7 +887,9 @@ class _PreparedOutputs:
     digests of the products and the fingerprint of the factorization of the
     likelihood, ``preparation``, enter the signature of a sampler checkpoint
     and the completion marker; ``summary`` is the section ``preparation`` of
-    the summary.
+    the summary. Before the products of a model are saved, its problem, kept
+    when it is built, gives the sections ``sky_field`` and
+    ``factorization_check`` of its summary.
     """
 
     namespace: Path
@@ -912,6 +1030,19 @@ class _PreparedOutputs:
                 RuntimeWarning,
                 stacklevel=2,
             )
+
+        # The factorization check never stops the fit: only its conditions of
+        # the data become a status, and it runs before the completion marker,
+        # so an error of its code stops the fit unmarked.
+        check = _factorization_check(
+            self.problems.get(model_name),
+            None if products.posterior is None else products.posterior.posterior,
+        )
+        warning = _factorization_check_warning(model_name, check)
+
+        if warning is not None:
+            warnings.warn(warning, RuntimeWarning, stacklevel=2)
+
         save_real_fit_products(
             model_config,
             model_name,
@@ -919,8 +1050,14 @@ class _PreparedOutputs:
             observation=None,
             boundary_priors=boundary_priors,
             paths=paths,
-            summary_extra={"preparation": self.summary, "sky_field": sky_field},
-            text_lines=self.text_lines + _sky_field_text(sky_field),
+            summary_extra={
+                "preparation": self.summary,
+                "sky_field": sky_field,
+                "factorization_check": check,
+            },
+            text_lines=self.text_lines
+            + _sky_field_text(sky_field)
+            + _factorization_check_text(check),
         )
 
     def mark(self, completion_path, *, model_name, config, products) -> None:

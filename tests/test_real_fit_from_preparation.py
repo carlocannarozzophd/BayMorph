@@ -5,10 +5,12 @@ each test works on a copy of its project. The tests check that the fit runs
 on the products in the fast mode and records them, reuses a finished fit only
 on the same products, refuses what this path does not read before writing
 anything, builds the order of the factorization that the noise stage chose
-when the configuration states no likelihood, signs its checkpoint with the
-identities of the products and the fingerprint of the factorization, resolves
-its ``fit`` section as the reader of the runner does, and that the stages can
-be imported before the fit.
+when the configuration states no likelihood, records the factorization check
+after each fit and warns of the factors outside its tolerance without
+stopping the fit, signs its checkpoint with the identities of the products
+and the fingerprint of the factorization, resolves its ``fit`` section as the
+reader of the runner does, and that the stages can be imported before the
+fit.
 """
 
 from __future__ import annotations
@@ -27,12 +29,13 @@ import numpy as np
 import pytest
 import yaml
 
+import baymorph.analysis.factorization_widths as factorization_widths_module
 from baymorph.likelihood.vecchia_gaussian import build_vecchia_factorization
 from baymorph.pipeline import real_fit
 from baymorph.pipeline.config import load_config, resolve_config, resolve_fit_section
 from baymorph.pipeline.vecchia_factorization import DEFAULT_MIN_CONDITIONAL_VARIANCE
 from baymorph.preparation import fit_inputs as adapter
-from baymorph.preparation.noise import order_templates
+from baymorph.preparation.noise import VECCHIA_TOLERANCE, order_templates
 from baymorph.preparation.opening import forget_kept_headers
 from baymorph.preparation.store import StageProduct
 from baymorph.results import EvidenceEstimate, InferenceResult, PosteriorSamples
@@ -175,6 +178,24 @@ class _PriorDraws:
                     key: value for key, value in self.config.items() if key != "init"
                 }
             },
+        )
+
+
+class _UnreliableDraws(_PriorDraws):
+    """The draws of :class:`_PriorDraws`, returned as a fast fit that its
+    checks mark unreliable."""
+
+    def fit(self, progress_label=None):
+        result = super().fit(progress_label)
+
+        return InferenceResult(
+            posterior=result.posterior,
+            diagnostics={
+                "backend": "fast",
+                "reliable": False,
+                "flags": ["several_modes"],
+            },
+            provenance=result.provenance,
         )
 
 
@@ -389,6 +410,234 @@ def test_the_old_loader_never_reloads_a_fit_of_this_path(fitted):
         )
 
 
+# --- The factorization check -------------------------------------------------------
+
+
+def test_the_fit_records_its_factorization_check(fitted):
+    # The kernel of the chain is nearly white, its calibration factors at 24
+    # neighbours within [1.0015, 1.0202] on the templates: the check is made
+    # at the posterior median of the fit, on the factorization of the fit,
+    # and every factor lies within the tolerance of the noise stage, so
+    # nothing is warned about.
+    project, products = fitted
+    folder = _fit_folder(project)
+    summary = json.loads((folder / "fit_summary.json").read_text())
+    text = (folder / "fit_summary.txt").read_text()
+    check = summary["factorization_check"]
+    posterior = products.posterior.posterior
+    names = list(posterior.parameter_names)
+    factors = check["factors"]
+
+    assert check["status"] == "computed"
+    assert check["tolerance"] == VECCHIA_TOLERANCE == 1.05
+    assert check["max_neighbors"] == 24
+    assert check["valid_pixels"] == (
+        summary["preparation"]["noise"]["factorization"]["valid_pixels"]
+    )
+    assert check["point"]["kind"] == "posterior_median"
+    assert list(check["point"]["values"]) == list(factors) == names
+    assert check["outside"] == []
+    assert all(1.0 / 1.05 <= value <= 1.05 for value in factors.values())
+    assert check["prior_bound_contacts"] == {}
+
+    for name in names:
+        if name != "theta":
+            assert check["point"]["values"][name] == pytest.approx(
+                posterior.summary(name)["median"], rel=1e-12
+            )
+
+        assert factors[name] == pytest.approx(
+            check["true_widths"][name] / check["reported_widths"][name], rel=1e-12
+        )
+
+    smallest = min(factors, key=factors.get)
+    largest = max(factors, key=factors.get)
+
+    assert (
+        "Factorization check, at the posterior median: the true width of each "
+        "parameter over the width that the factorization reports lies from "
+        f"{factors[smallest]:.4f} ({smallest}) to {factors[largest]:.4f} "
+        f"({largest}), with 24 nearest neighbours and the tolerance [1/1.05, 1.05]"
+    ) in text
+    assert "outside the tolerance" not in text
+    assert not any("factorization check" in warning for warning in fitted_warnings())
+
+
+def test_factors_outside_the_tolerance_are_warned_about_and_the_fit_completes(
+    chain, tmp_path, monkeypatch
+):
+    # A tolerance of 1 + 1e-12 leaves outside it every factor that is not 1 to
+    # within 1e-12: the fit warns of them, names them in its summary and its
+    # text, and completes with its marker. The sampler draws the posterior
+    # from the prior, so that the fit runs to its end in a moment.
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    limit = 1.0 + 1.0e-12
+    monkeypatch.setattr(real_fit, "_factorization_tolerance", lambda: limit)
+    monkeypatch.setattr(real_fit, "make_sampler", _PriorDraws)
+
+    with pytest.warns(RuntimeWarning, match="finds factors outside") as caught:
+        products = real_fit.run_real_fit_from_preparation(
+            _config(), project_root=project
+        )
+
+    folder = _fit_folder(project)
+    summary = json.loads((folder / "fit_summary.json").read_text())
+    marker = json.loads((folder / "COMPLETE.json").read_text())
+    text = (folder / "fit_summary.txt").read_text()
+    check = summary["factorization_check"]
+    outside = [
+        name
+        for name, factor in check["factors"].items()
+        if not 1.0 / limit <= factor <= limit
+    ]
+    pairs = ", ".join(f"{name} {check['factors'][name]:.4f}" for name in outside)
+    messages = [
+        str(item.message)
+        for item in caught
+        if "factorization check" in str(item.message)
+    ]
+
+    assert check["status"] == "computed"
+    assert check["tolerance"] == limit
+    assert outside
+    assert check["outside"] == outside
+    assert marker["mode"] == "fast"
+    assert marker["status"] == real_fit.FIT_STATUS_COMPLETE
+    assert products.model_name == "single_sersic"
+    assert messages == [
+        "The factorization check of 'single_sersic' finds factors outside "
+        f"[1/{limit:.12g}, {limit:.12g}] at the posterior median: {pairs}, the "
+        "ratio of the true width of each parameter under the exact sky "
+        "correlation to the width that the factorization reports. The widths of "
+        "the fit are not corrected by them."
+    ]
+    assert (
+        f"Factorization check: outside the tolerance, {pairs}; the widths of the "
+        "fit are not corrected"
+    ) in text
+    forget_kept_headers()
+
+
+@pytest.mark.parametrize(
+    ("mode", "sampler", "status"),
+    [
+        ("evidence", _PriorDraws, real_fit.FIT_STATUS_COMPLETE),
+        ("fast", _UnreliableDraws, real_fit.FIT_STATUS_UNRELIABLE),
+    ],
+)
+def test_the_check_is_made_in_both_modes_and_on_an_unreliable_fast_fit(
+    chain, tmp_path, monkeypatch, mode, sampler, status
+):
+    # With samplers that draw the posterior from the prior, so that a fit runs
+    # to its end in a moment: the check is recorded in the evidence mode and
+    # on a fast fit that its checks mark unreliable.
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    monkeypatch.setattr(real_fit, "make_sampler", sampler)
+    config = _config()
+    folder = _fit_folder(project)
+
+    if mode == "evidence":
+        del config["fit"]["fast"]
+        config["fit"]["mode"] = "evidence"
+        config["fit"]["sampler"] = {
+            "name": "nautilus",
+            "seed": 5,
+            "init": {"n_live": 100, "filepath": "auto"},
+            "execution": {"processes": 1, "progress": False},
+        }
+        folder = folder.parent
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        real_fit.run_real_fit_from_preparation(config, project_root=project)
+
+    summary = json.loads((folder / "fit_summary.json").read_text())
+    marker = json.loads((folder / "COMPLETE.json").read_text())
+
+    assert marker["mode"] == mode
+    assert marker["status"] == status
+    assert summary["factorization_check"]["status"] == "computed"
+    assert summary["factorization_check"]["max_neighbors"] == 24
+    forget_kept_headers()
+
+
+def test_an_error_of_the_code_in_the_check_stops_the_fit_before_its_marker(
+    chain, tmp_path, monkeypatch
+):
+    # Only a median on a bound of its prior and factors that the image cannot
+    # define, conditions of the data, become a status of the check; any other
+    # error is an error of the code and stops the fit before its summary and
+    # its completion marker are written.
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+
+    def broken(*args, **kwargs):
+        raise TypeError("an error of the code")
+
+    monkeypatch.setattr(factorization_widths_module, "factorization_check", broken)
+    monkeypatch.setattr(real_fit, "make_sampler", _PriorDraws)
+
+    with pytest.raises(TypeError, match="an error of the code"):
+        real_fit.run_real_fit_from_preparation(_config(), project_root=project)
+
+    folder = _fit_folder(project)
+
+    assert (folder / "config_resolved.yaml").is_file()
+    assert not (folder / "COMPLETE.json").exists()
+    assert not (folder / "fit_summary.json").exists()
+    forget_kept_headers()
+
+
+def test_a_check_that_was_not_made_says_why():
+    at_bound = {
+        "status": "at_prior_bound",
+        "prior_bound_contacts": {"n": {"side": "upper", "unit_position": 0.9999}},
+        "reason": None,
+    }
+    undefined = {
+        "status": "not_computed",
+        "prior_bound_contacts": {},
+        "reason": "The expected image does not change with ['n'].",
+    }
+    within = {
+        "status": "computed",
+        "factors": {"flux": 1.01, "re": 0.99},
+        "outside": [],
+        "tolerance": 1.05,
+        "max_neighbors": 48,
+    }
+
+    assert real_fit._factorization_check_text(at_bound) == (
+        "Factorization check not made: the posterior median lies on a bound of "
+        "the prior of ['n']",
+    )
+    assert real_fit._factorization_check_warning("single_sersic", at_bound) == (
+        "The factorization check of 'single_sersic' was not made: the posterior "
+        "median lies on a bound of the prior of ['n'], where the widths have no "
+        "linear expansion."
+    )
+    assert real_fit._factorization_check_text(undefined) == (
+        "Factorization check not made: The expected image does not change with "
+        "['n'].",
+    )
+    assert real_fit._factorization_check_warning("single_sersic", undefined) == (
+        "The factorization check of 'single_sersic' was not made: The expected "
+        "image does not change with ['n']."
+    )
+    assert real_fit._factorization_check_warning("single_sersic", within) is None
+    assert real_fit._factorization_check_text(within) == (
+        "Factorization check, at the posterior median: the true width of each "
+        "parameter over the width that the factorization reports lies from "
+        "0.9900 (re) to 1.0100 (flux), with 48 nearest neighbours and the "
+        "tolerance [1/1.05, 1.05]",
+    )
+
+
 def test_a_fit_without_a_likelihood_section_builds_the_order_the_stage_chose(
     chain, tmp_path, monkeypatch
 ):
@@ -445,6 +694,7 @@ def test_a_fit_without_a_likelihood_section_builds_the_order_the_stage_chose(
     assert summary["preparation"]["noise"]["vecchia_order_used"] == 48
     assert summary["preparation"]["noise"]["vecchia_order_chosen"] == 48
     assert summary["likelihood"]["vecchia_max_neighbors"] == 48
+    assert summary["factorization_check"]["max_neighbors"] == 48
     assert (
         "nearest neighbours 48 (the noise stage chose 48: calibration factors of "
         "the templates on the kernel from 1.0000 to 1.0090, passing on 100% of "
