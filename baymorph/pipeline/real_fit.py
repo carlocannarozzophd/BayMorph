@@ -29,6 +29,7 @@ from baymorph.fitting.parameters import Parameter, ParameterSet
 from baymorph.likelihood import CorrelatedGaussianImageLikelihood, make_likelihood
 from baymorph.likelihood.vecchia_gaussian import (
     VecchiaCorrelatedGaussianImageLikelihood,
+    VecchiaFactorization,
 )
 from baymorph.models import get_model
 from baymorph.models.geometry import parameter_periods
@@ -321,13 +322,20 @@ def run_real_fit_from_preparation(
     products of the preparation that the runner makes. Every check is made
     before any output is written.
 
+    The nearest-neighbour factorization of the likelihood takes the order
+    that the noise stage chose, checked by
+    :func:`baymorph.preparation.fit_inputs.fit_vecchia_order`: the
+    configuration states no order, and the resolved configuration that the
+    fit records holds the likelihood section that the fit built.
+
     The fit writes into ``<outputs.root>/<object.name>/fits/``, relative to
     the project folder, the products that :func:`run_real_fit_from_config`
     writes, with a section ``preparation`` in its summary that records the
     identity of every product it read; the signature of a sampler checkpoint
-    and the completion marker cover those identities, so a fit is never
-    resumed or reused on other products. The diagnostic figures are not drawn
-    on this path: draw them from the products.
+    and the completion marker cover those identities and the fingerprint of
+    the factorization, so a fit is never resumed or reused on other products
+    or with another factorization. The diagnostic figures are not drawn on
+    this path: draw them from the products.
 
     Parameters
     ----------
@@ -335,7 +343,8 @@ def run_real_fit_from_preparation(
         The configuration, a YAML file or its mapping. Its sections
         ``object``, ``data``, ``outputs``, ``preparation`` and ``psf`` are read
         by the reader of the new preparation, its ``fit`` section by the rules
-        of the fit; ``simulation`` and ``diagnostics`` are refused.
+        of the fit, with ``fit.likelihood`` read as the configuration states
+        it; ``simulation`` and ``diagnostics`` are refused.
     project_root : str or pathlib.Path
         The folder of the project, to which ``data.image_path`` and
         ``outputs.root`` are relative.
@@ -352,7 +361,9 @@ def run_real_fit_from_preparation(
     ValueError
         If a section is refused, the products do not belong together or to
         the configuration, the likelihood section asks for what this path
-        does not read, or the centre of the target lies outside its priors.
+        does not read or states the order of the factorization, the order
+        that the noise stage chose fails its checks, or the centre of the
+        target lies outside its priors.
     """
     # The stages of the new preparation import this package, so the adapter
     # is imported here, when the fit runs.
@@ -388,9 +399,14 @@ def run_real_fit_from_preparation(
     _refuse_old_products(namespace)
     inputs = load_fit_inputs(settings, project_root=project_root)
     _require_inputs_centre_within_priors(resolved, inputs)
+    # The resolved section holds the order of the fit of the runner, 24
+    # neighbours, which this fit would refuse: it reads fit.likelihood as the
+    # configuration states it, checked by resolve_fit_section, and records the
+    # section that it builds, with the order that the noise stage chose.
     likelihood_cfg, likelihood_state = fit_likelihood(
-        inputs, resolved["fit"].get("likelihood")
+        inputs, raw["fit"].get("likelihood") if "fit" in raw else None
     )
+    resolved["fit"]["likelihood"] = deepcopy(likelihood_cfg)
     require_complete_likelihood_normalization(likelihood_state)
     sky_field, field_failure = _estimate_field(inputs)
     outputs = _PreparedOutputs.of(
@@ -483,6 +499,8 @@ def _preparation_text_lines(provenance: Mapping[str, Any]) -> tuple[str, ...]:
     gain = provenance["gain"]
     psf = provenance["psf"]
     store = provenance["store"]
+    chosen = noise["vecchia_order_chosen"]
+    factors = noise["vecchia_orders_tried"][str(chosen)]
     lines = [
         f"Preparation: the products of the new stages, in {store['path']}",
         (
@@ -492,8 +510,11 @@ def _preparation_text_lines(provenance: Mapping[str, Any]) -> tuple[str, ...]:
         (
             f"Sky correlation: the {noise['estimator']} kernel, sum "
             f"{float(noise['kernel_sum']):.6g}; nearest neighbours "
-            f"{noise['vecchia_order_used']} (the noise stage chose "
-            f"{noise['vecchia_order_chosen']})"
+            f"{noise['vecchia_order_used']} (the noise stage chose {chosen}: "
+            "calibration factors of the templates on the kernel from "
+            f"{float(factors['smallest']):.4f} to {float(factors['largest']):.4f}, "
+            f"passing on {float(factors['replica_share']):.0%} of the accepted "
+            "replica kernels)"
         ),
         (
             "Effective gain: the source variance is absent"
@@ -720,15 +741,37 @@ def _sky_field_text(summary: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def _factorization_fingerprint(
+    factorization: VecchiaFactorization,
+) -> dict[str, Any]:
+    """Return what identifies the nearest-neighbour factorization of a fit.
+
+    Its order, its smallest conditional variance, its number of valid pixels,
+    the log determinant of the correlation it factorizes, the digests of its
+    kernel and of its mask, and its schema and version.
+    """
+    return {
+        "max_neighbors": int(factorization.max_neighbors),
+        "min_conditional_variance": float(factorization.min_conditional_variance),
+        "valid_pixels": int(factorization.n_valid_pixels),
+        "correlation_logdet": float(factorization.correlation_logdet),
+        "correlation_kernel_sha256": str(factorization.correlation_kernel_sha256),
+        "valid_mask_sha256": str(factorization.valid_mask_sha256),
+        "schema": str(factorization.schema),
+        "version": int(factorization.version),
+    }
+
+
 @dataclass
 class _PreparedOutputs:
     """Where the fit of the products of the new preparation writes.
 
     The paths are those of the output tree, under the folder of the object
     resolved against the project folder; the identities and the manifest
-    digests of the products, ``preparation``, enter the signature of a
-    sampler checkpoint and the completion marker; ``summary`` is the section
-    ``preparation`` of the summary.
+    digests of the products and the fingerprint of the factorization of the
+    likelihood, ``preparation``, enter the signature of a sampler checkpoint
+    and the completion marker; ``summary`` is the section ``preparation`` of
+    the summary.
     """
 
     namespace: Path
@@ -758,10 +801,11 @@ class _PreparedOutputs:
         """Return the outputs of a fit of these inputs and this configuration."""
         fast = str(resolved["fit"].get("mode", "evidence")) == "fast"
         summary = _plain(inputs.provenance)
-        used = int(likelihood_state.vecchia_factorization.max_neighbors)
-        summary["noise"]["vecchia_order_used"] = used
-        # The noise stage records its own warning when it chose more neighbours
-        # than the fit builds; every warning of the stages is shown.
+        fingerprint = _factorization_fingerprint(likelihood_state.vecchia_factorization)
+        summary["noise"]["vecchia_order_used"] = fingerprint["max_neighbors"]
+        summary["noise"]["factorization"] = dict(fingerprint)
+        # Every warning of the stages is shown. None concerns the order of the
+        # factorization: the fit builds the order that the noise stage chose.
         notices = list(inputs.warnings)
 
         if field_failure is not None:
@@ -783,6 +827,7 @@ class _PreparedOutputs:
                 "kind": summary["kind"],
                 "identities": dict(inputs.identities),
                 "manifests": dict(inputs.manifests),
+                "factorization": dict(fingerprint),
             },
             summary=summary,
             text_lines=_preparation_text_lines(summary)
@@ -905,7 +950,8 @@ def _load_completed_prepared_fit(
 
     As :func:`_load_completed_model_fit`, with the digest of the completion
     marker covering the identities and the manifest digests of the products
-    of the new preparation that the fit read.
+    of the new preparation that the fit read and the fingerprint of the
+    factorization of its likelihood.
     """
     advice = "Use a new output namespace, or set outputs.overwrite=true explicitly."
     exists = (
@@ -1343,11 +1389,12 @@ def _write_fit_completion_marker(
     """Mark a fully persisted model fit complete.
 
     ``preparation`` holds the identities and the manifest digests of the
-    products of the new preparation that the fit read: the digest of the
-    marker then covers them with the configuration, and the marker records
-    them. ``sky_field`` is the status of the widths of the large-scale sky
-    field of the fit, recorded when given. Without them the marker is the one
-    the fit has always written.
+    products of the new preparation that the fit read and the fingerprint of
+    the factorization of its likelihood: the digest of the marker then covers
+    them with the configuration, and the marker records them. ``sky_field``
+    is the status of the widths of the large-scale sky field of the fit,
+    recorded when given. Without them the marker is the one the fit has
+    always written.
     """
     posterior = products.posterior
     evidence = None if posterior is None else posterior.evidence
@@ -1384,7 +1431,8 @@ def _completion_digest(
 
     It digests the part of the configuration of
     :func:`_completion_digest_config` and, when the fit read the products of
-    the new preparation, their identities and manifest digests with it.
+    the new preparation, their identities and manifest digests and the
+    fingerprint of the factorization with it.
     """
     configuration = _checkpoint_signature_value(
         _completion_digest_config(config, model_name)
@@ -1433,8 +1481,9 @@ def _real_fit_problem_signature(
     """Return a strict signature of one real-fit posterior target.
 
     ``preparation``, the identities and the manifest digests of the products
-    of the new preparation that the fit read, enters the signature when it
-    is given; without it the signature is the one the fit has always made.
+    of the new preparation that the fit read and the fingerprint of the
+    factorization of its likelihood, enters the signature when it is given;
+    without it the signature is the one the fit has always made.
     """
     parameter_state = []
 
@@ -1552,9 +1601,10 @@ def _execute_single_model_fit(
     fast backend with ``fast_cfg`` and writes no evidence. ``before_sampling``
     is called once the parameters, the problem, the signed checkpoint and the
     backend are all validated, and before the sampler starts.
-    ``preparation``, the identities of the products of the new preparation,
-    enters the signature of the checkpoint; ``on_problem`` receives the
-    inference problem once it is built.
+    ``preparation``, the identities of the products of the new preparation
+    and the fingerprint of the factorization, enters the signature of the
+    checkpoint; ``on_problem`` receives the inference problem once it is
+    built.
     """
     parameter_names, parameters = _build_parameter_set(
         model_name,

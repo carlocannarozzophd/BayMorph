@@ -4,7 +4,9 @@ One chain of the stages runs once for the module (:mod:`preparation_chain`);
 each test works on a copy of its project. The tests check that the fit runs
 on the products in the fast mode and records them, reuses a finished fit only
 on the same products, refuses what this path does not read before writing
-anything, signs its checkpoint with the identities of the products, resolves
+anything, builds the order of the factorization that the noise stage chose
+when the configuration states no likelihood, signs its checkpoint with the
+identities of the products and the fingerprint of the factorization, resolves
 its ``fit`` section as the reader of the runner does, and that the stages can
 be imported before the fit.
 """
@@ -12,6 +14,7 @@ be imported before the fit.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import re
 import shutil
@@ -24,11 +27,15 @@ import numpy as np
 import pytest
 import yaml
 
+from baymorph.likelihood.vecchia_gaussian import build_vecchia_factorization
 from baymorph.pipeline import real_fit
 from baymorph.pipeline.config import load_config, resolve_config, resolve_fit_section
+from baymorph.pipeline.vecchia_factorization import DEFAULT_MIN_CONDITIONAL_VARIANCE
 from baymorph.preparation import fit_inputs as adapter
+from baymorph.preparation.noise import order_templates
 from baymorph.preparation.opening import forget_kept_headers
 from baymorph.preparation.store import StageProduct
+from baymorph.results import EvidenceEstimate, InferenceResult, PosteriorSamples
 
 from preparation_chain import CONFIG, FIT, build_chain  # noqa: E402
 
@@ -102,6 +109,75 @@ def _fit_folder(project: Path) -> Path:
     return project / "runs" / "galaxy" / "fits" / "single_sersic" / "fast"
 
 
+def _choose(project: Path, order: int) -> None:
+    """Make the stored noise product choose ``order``, with an entry for it.
+
+    The entry is the stage's own entry at 24 with the factors ``1 + 0.001 k``
+    on the kernel for the k-th template of the stage, within the tolerance on
+    both sides, and every accepted replica kernel passing.
+    """
+    store = adapter.preparation_store(CONFIG, project_root=project)
+    noise = store.load("noise")
+    record = json.loads(json.dumps(dict(noise.record), default=dict))
+    names = list(order_templates((3, 3), 1.0, 1.0))
+    factors = {name: 1.0 + 0.001 * index for index, name in enumerate(names)}
+    record["order"]["orders"][str(order)] = {
+        **record["order"]["orders"]["24"],
+        "factors": factors,
+        "smallest": min(factors.values()),
+        "largest": max(factors.values()),
+        "passes": True,
+        "replica_share": 1.0,
+    }
+    record["order"]["chosen"] = order
+    store.save(
+        StageProduct(
+            stage="noise",
+            version=noise.version,
+            identity=noise.identity,
+            record=record,
+            arrays=dict(noise.arrays),
+        ),
+        overwrite=True,
+    )
+
+
+class _PriorDraws:
+    """A sampler whose posterior is drawn from the prior, so that a fit runs
+    to its end in a moment."""
+
+    def __init__(self, config, *, problem):
+        self.config = dict(config)
+        self.problem = problem
+
+    def fit(self, progress_label=None):
+        rng = np.random.default_rng(11)
+        names = list(self.problem.parameter_names)
+        cube = rng.uniform(0.3, 0.7, size=(80, len(names)))
+        posterior = PosteriorSamples(
+            samples=np.array([self.problem.prior_transform(row) for row in cube]),
+            weights=np.ones(80),
+            parameter_names=names,
+            log_likelihood=-np.sum((cube - 0.5) ** 2, axis=1),
+        )
+
+        return InferenceResult(
+            posterior=posterior,
+            evidence=EvidenceEstimate(
+                logz=-1234.5,
+                method="nautilus",
+                uncertainty=0.25,
+                uncertainty_kind="bootstrap",
+            ),
+            diagnostics={},
+            provenance={
+                "sampler": {
+                    key: value for key, value in self.config.items() if key != "init"
+                }
+            },
+        )
+
+
 # --- The fit ---------------------------------------------------------------------
 
 
@@ -164,8 +240,44 @@ def test_a_fast_fit_runs_on_the_products_and_records_them(chain, fitted):
     assert resolved["preparation"]["masking"]["contaminant_rule"] == "local_excess"
     assert resolved["fit"]["mode"] == "fast"
     assert resolved["data"]["image_path"] == "galaxy.fits"
+
+    # The noise stage chose 24 neighbours, and the window on which it chose
+    # holds the whole cutout here: the factorization of the fit, which the
+    # marker, the summary and the resolved configuration record, is the one
+    # that the stage built at 24.
+    order = chain.stages.noise.record["order"]
+    factorization = marker["preparation"]["factorization"]
+    compared = (
+        "valid_pixels",
+        "correlation_logdet",
+        "correlation_kernel_sha256",
+        "valid_mask_sha256",
+    )
+
+    assert order["chosen"] == 24
+    assert factorization["max_neighbors"] == 24
+    assert factorization["min_conditional_variance"] == (
+        DEFAULT_MIN_CONDITIONAL_VARIANCE
+    )
+    assert {key: factorization[key] for key in compared} == {
+        key: order["factorization"][key] for key in compared
+    }
+    assert summary["preparation"]["noise"]["factorization"] == factorization
+    assert resolved["preparation_products"]["factorization"] == factorization
+    assert resolved["fit"]["likelihood"]["factorization"] == {
+        "type": "nearest_neighbor",
+        "max_neighbors": 24,
+    }
+
+    factors = order["orders"]["24"]["factors"].values()
+
+    assert order["orders"]["24"]["replica_share"] == 1.0
     assert "Preparation: the products of the new stages" in text
-    assert "nearest neighbours 24 (the noise stage chose 24)" in text
+    assert (
+        "nearest neighbours 24 (the noise stage chose 24: calibration factors of "
+        f"the templates on the kernel from {min(factors):.4f} to "
+        f"{max(factors):.4f}, passing on 100% of the accepted replica kernels)"
+    ) in text
     assert str(project) not in json.dumps(summary["preparation"])
     assert not (project / "runs" / "galaxy" / "image_preparation").exists()
     assert summary["sky_field"]["status"] == "not_applicable"
@@ -277,6 +389,75 @@ def test_the_old_loader_never_reloads_a_fit_of_this_path(fitted):
         )
 
 
+def test_a_fit_without_a_likelihood_section_builds_the_order_the_stage_chose(
+    chain, tmp_path, monkeypatch
+):
+    # Independent answer: the order written into the noise product, 48, where
+    # the resolved configuration holds its default of 24 neighbours. The fit
+    # runs to its end in the evidence mode, with a sampler that draws its
+    # posterior from the prior, and the configuration it records, its marker,
+    # its summaries and the signature of its checkpoint all give 48.
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    _choose(project, 48)
+    calls = []
+    signature = real_fit._real_fit_problem_signature
+
+    def recorded(**kwargs):
+        calls.append(kwargs)
+        return signature(**kwargs)
+
+    monkeypatch.setattr(real_fit, "_real_fit_problem_signature", recorded)
+    monkeypatch.setattr(real_fit, "make_sampler", _PriorDraws)
+    config = _config()
+    del config["fit"]["fast"]
+    config["fit"]["mode"] = "evidence"
+    config["fit"]["sampler"] = {
+        "name": "nautilus",
+        "seed": 5,
+        "init": {"n_live": 100, "filepath": "auto"},
+        "execution": {"processes": 1, "progress": False},
+    }
+
+    assert "likelihood" not in config["fit"]
+    assert resolve_fit_section(config)["likelihood"]["factorization"] == {
+        "type": "nearest_neighbor",
+        "max_neighbors": 24,
+    }
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        products = real_fit.run_real_fit_from_preparation(config, project_root=project)
+
+    folder = project / "runs" / "galaxy" / "fits" / "single_sersic"
+    resolved = yaml.safe_load((folder / "config_resolved.yaml").read_text())
+    marker = json.loads((folder / "COMPLETE.json").read_text())
+    summary = json.loads((folder / "fit_summary.json").read_text())
+    text = (folder / "fit_summary.txt").read_text()
+
+    assert products.model_name == "single_sersic"
+    assert resolved["fit"]["likelihood"]["factorization"] == {
+        "type": "nearest_neighbor",
+        "max_neighbors": 48,
+    }
+    assert marker["preparation"]["factorization"]["max_neighbors"] == 48
+    assert summary["preparation"]["noise"]["vecchia_order_used"] == 48
+    assert summary["preparation"]["noise"]["vecchia_order_chosen"] == 48
+    assert summary["likelihood"]["vecchia_max_neighbors"] == 48
+    assert (
+        "nearest neighbours 48 (the noise stage chose 48: calibration factors of "
+        "the templates on the kernel from 1.0000 to 1.0090, passing on 100% of "
+        "the accepted replica kernels)"
+    ) in text
+    assert len(calls) == 1
+    assert calls[0]["likelihood_cfg"]["factorization"]["max_neighbors"] == 48
+    assert calls[0]["preparation"]["factorization"] == (
+        marker["preparation"]["factorization"]
+    )
+    forget_kept_headers()
+
+
 # --- Refusals before any output --------------------------------------------------
 
 
@@ -304,7 +485,14 @@ def test_sections_without_effect_are_refused_before_any_output(
     [
         ({"effective_gain": {"source": "declared", "gain": 2.0}}, "gain stage"),
         ({"type": "gaussian"}, "correlated"),
-        ({"factorization": {"type": "nearest_neighbor", "max_neighbors": 48}}, "24"),
+        (
+            {"factorization": {"type": "nearest_neighbor", "max_neighbors": 48}},
+            "the noise stage chose, 24: leave the key out",
+        ),
+        (
+            {"factorization": {"type": "nearest_neighbor", "max_neighbors": 24}},
+            "the noise stage chose, 24: leave the key out",
+        ),
     ],
 )
 def test_a_likelihood_option_this_path_does_not_read_is_refused(
@@ -411,6 +599,79 @@ def _small_problem():
     )
 
 
+def test_the_signature_holds_the_factorization_of_the_fit(
+    chain, tmp_path, monkeypatch
+):
+    # Independent answer: the factorizations that the likelihood module builds
+    # with 24 and with 48 neighbours on the fitting mask and the kernel of the
+    # products, and the count of the valid pixels of the mask; exact. Two
+    # outputs of the same inputs, with likelihood states at 24 and at 48,
+    # differ only in that fingerprint, and so do the signatures of the same
+    # problem with each of them.
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    monkeypatch.setattr(real_fit, "_baymorph_source_signature", lambda: "source")
+    monkeypatch.setattr(real_fit, "_checkpoint_runtime_versions", lambda: {})
+    inputs = adapter.load_fit_inputs(CONFIG, project_root=project)
+    _, state = adapter.fit_likelihood(inputs)
+    config = _config()
+    resolved = {**config, "fit": resolve_fit_section(config)}
+    outputs = {}
+
+    for order in (24, 48):
+        direct = build_vecchia_factorization(
+            inputs.fitting_mask,
+            inputs.correlation_kernel,
+            max_neighbors=order,
+            min_conditional_variance=DEFAULT_MIN_CONDITIONAL_VARIANCE,
+        )
+        outputs[order] = real_fit._PreparedOutputs.of(
+            resolved,
+            inputs,
+            namespace=project / "runs" / "galaxy",
+            likelihood_state=(
+                state
+                if order == 24
+                else dataclasses.replace(state, vecchia_factorization=direct)
+            ),
+        )
+        fingerprint = outputs[order].preparation["factorization"]
+
+        assert fingerprint == {
+            "max_neighbors": order,
+            "min_conditional_variance": DEFAULT_MIN_CONDITIONAL_VARIANCE,
+            "valid_pixels": int(np.count_nonzero(~inputs.fitting_mask)),
+            "correlation_logdet": direct.correlation_logdet,
+            "correlation_kernel_sha256": direct.correlation_kernel_sha256,
+            "valid_mask_sha256": direct.valid_mask_sha256,
+            "schema": direct.schema,
+            "version": direct.version,
+        }
+        assert outputs[order].summary["noise"]["factorization"] == fingerprint
+        assert outputs[order].summary["noise"]["vecchia_order_used"] == order
+
+    first, second = outputs[24].preparation, outputs[48].preparation
+    arguments = {
+        "model_name": "single_sersic",
+        "problem": _small_problem(),
+        "likelihood_cfg": {"type": "correlated_gaussian"},
+        "data_fit": np.zeros((5, 5)),
+        "noise_fit": np.ones((5, 5)),
+        "mask_fit": np.zeros((5, 5), dtype=bool),
+        "correlation_kernel_fit": None,
+    }
+
+    assert first["factorization"] != second["factorization"]
+    assert {key: first[key] for key in first if key != "factorization"} == {
+        key: second[key] for key in second if key != "factorization"
+    }
+    assert real_fit._real_fit_problem_signature(
+        **arguments, preparation=first
+    ) != real_fit._real_fit_problem_signature(**arguments, preparation=second)
+    forget_kept_headers()
+
+
 def test_the_fit_section_resolves_as_the_reader_of_the_runner_resolves_it():
     configurations = [
         load_config(path)
@@ -500,6 +761,10 @@ def test_an_evidence_fit_runs_on_the_products_and_signs_its_checkpoint(
     assert len(calls) == 1
     assert calls[0]["preparation"]["identities"] == marker["preparation"]["identities"]
     assert calls[0]["preparation"]["manifests"] == marker["preparation"]["manifests"]
+    assert calls[0]["preparation"]["factorization"] == (
+        marker["preparation"]["factorization"]
+    )
+    assert marker["preparation"]["factorization"]["max_neighbors"] == 24
     assert signature_file["signature"].startswith("sha256:")
     assert len(signature_file["signature"]) == len("sha256:") + 64
     assert signature_file["target"]["problem_signature"] == signature(**calls[0])

@@ -34,7 +34,8 @@ answers they build:
 - a region of the sky too thin for the field-separated estimator, which is
   recorded as rejected, and the stop when the kernel needed was rejected;
 - the checks of the model of the simulated skies against counts made by
-  hand, and the warnings of the order.
+  hand, and the warning of the replica kernels of the order that were not
+  accepted.
 
 The noise stage runs after the opening, the target, the cutout, the excluded
 pixels, the sky and the fitting mask, on a synthetic image written to a FITS
@@ -65,7 +66,6 @@ import baymorph.preparation.noise as noise_stage
 import baymorph.preparation.opening as opening
 from baymorph.core.correlated_noise import calibrate_correlated_gaussian_noise
 from baymorph.likelihood.vecchia_gaussian import build_vecchia_factorization
-from baymorph.pipeline.vecchia_factorization import PRODUCTION_VECCHIA_NEIGHBORS
 from baymorph.preparation.cutout import MASK_GROWTH_PIXELS, resolve_cutout
 from baymorph.preparation.masks import excluded_pixels, fitting_mask
 from baymorph.preparation.noise import (
@@ -78,7 +78,6 @@ from baymorph.preparation.noise import (
     NULL_RANGE,
     NULL_SIZE,
     ORDER_ACCEPTED_SHARE,
-    ORDER_SHARE,
     PLATEAU_LAGS,
     PLATEAU_PERCENTILE,
     RANK_ALTERNATIVES,
@@ -1503,17 +1502,27 @@ def test_the_stage_gives_a_product_that_round_trips(stages, noise, tmp_path) -> 
         bias["bias"] / bias["simulated_kernel_sum"], rel=1e-12
     )
 
-    # The order against the 24 neighbours of the fit path: the noise of the
-    # scene is white, so the first order passes and nothing is warned.
-    fit_path = record["order"]["fit_path"]
-
-    assert record["settings"]["rule"]["fit_path_neighbors"] == 24
+    # The noise of the scene is white, so the first order passes and the
+    # stage warns of nothing about the order. The fit of the products builds
+    # the order chosen, so the block of the order holds exactly the keys of
+    # the choice of the stage, nothing about another order of the fit, and
+    # no key of the rule gives a number of neighbours.
     assert record["order"]["replica_kernels_estimator"] == noise.estimator
-    assert fit_path["neighbors"] == PRODUCTION_VECCHIA_NEIGHBORS == 24
-    assert noise.vecchia_order == fit_path["chosen"] == 24
-    assert fit_path["chosen_above"] is False
-    assert fit_path["statement"] is None
-    assert fit_path["largest_factor"] == noise.vecchia_factor
+    assert noise.vecchia_order == record["order"]["chosen"] == 24
+    assert not [warning for warning in noise.warnings if "Vecchia" in warning]
+    assert set(record["order"]) == {
+        "orders",
+        "chosen",
+        "tolerance",
+        "share",
+        "accepted_share",
+        "factorization",
+        "domain",
+        "templates",
+        "replica_kernels",
+        "replica_kernels_estimator",
+    }
+    assert not [key for key in record["settings"]["rule"] if "neighbo" in key]
 
     # Every order tried records the smallest and the largest factor of the
     # templates on the kernel, and the order chosen lies within the bounds on
@@ -1643,73 +1652,12 @@ def test_a_failed_stability_check_makes_the_stage_use_the_field_separated_kernel
     )
 
 
-def test_an_order_above_the_fit_path_is_warned_about_with_its_factor_there() -> None:
-    # The fit path of this version builds the factorization with 24
-    # neighbours. An order chosen above it is stated and warned about with
-    # what was found at 24: a largest factor above the tolerance, or one
-    # within it with too small a share of the accepted replica kernels.
-    assert PRODUCTION_VECCHIA_NEIGHBORS == 24
-
-    def order_record(chosen: int, at_24: dict) -> dict:
-        return {
-            "orders": {"24": at_24, str(chosen): {"largest": 1.01}},
-            "chosen": chosen,
-            "tolerance": VECCHIA_TOLERANCE,
-            "share": ORDER_SHARE,
-        }
-
-    above = noise_stage._fit_path(
-        order_record(48, {"largest": 1.213, "replica_share": None})
-    )
-
-    assert above["neighbors"] == 24
-    assert above["chosen"] == 48
-    assert above["chosen_above"] is True
-    assert above["largest_factor"] == 1.213
-    assert above["statement"].startswith(
-        "The Vecchia order chosen is 48, but the fit path of this version builds "
-        "the factorization with 24 neighbours: at 24 neighbours the largest "
-        "calibration factor of the templates on the kernel is 1.213, above the "
-        "tolerance of 1.05"
-    )
-
-    shared = noise_stage._fit_path(
-        order_record(64, {"largest": 1.02, "replica_share": 0.85})
-    )
-
-    assert "factor on the kernel, 1.020, is within the tolerance" in (
-        shared["statement"]
-    )
-    assert "only 85% of the accepted replica kernels pass" in shared["statement"]
-    assert shared["replica_share"] == 0.85
-
-    # At 24 the kernel can fail on its lower side alone: the statement gives
-    # the range of its factors, not a largest factor above the tolerance.
-    low = noise_stage._fit_path(
-        order_record(48, {"smallest": 0.931, "largest": 1.02, "replica_share": None})
-    )
-
-    assert low["statement"].endswith(
-        "at 24 neighbours the calibration factors of the templates on the kernel "
-        "lie in [0.931, 1.020], outside [1/1.05, 1.05]."
-    )
-    assert "above the tolerance" not in low["statement"]
-
-    at_24 = noise_stage._fit_path(
-        {
-            "orders": {"24": {"largest": 1.003, "replica_share": 1.0}},
-            "chosen": 24,
-            "tolerance": VECCHIA_TOLERANCE,
-            "share": ORDER_SHARE,
-        }
-    )
-
-    assert at_24["chosen_above"] is False
-    assert at_24["statement"] is None
-
-    # The warnings of the order: replica kernels not accepted above 10 per
-    # cent of them (3 of 20 here, while 2 of 20 is not above it), then the
-    # order above the fit path.
+def test_replica_kernels_not_accepted_beyond_a_tenth_are_warned_about() -> None:
+    # Counts by hand, exact strings: at the order chosen, 48, 3 of the 20
+    # replica kernels are not accepted, 2 rejected by the estimator and 1
+    # refused by the factorization, above the 10 per cent beyond which the
+    # stage warns, and 2 of 20 are not above it. The order chosen above 24
+    # adds no warning: the fit builds the order chosen.
     common = {
         "kernel_sum": 1.0,
         "kernel_sum_sd": 0.01,
@@ -1720,7 +1668,6 @@ def test_an_order_above_the_fit_path_is_warned_about_with_its_factor_there() -> 
         "state": "pass",
         "field_separated": None,
         "order": 48,
-        "fit_path": above,
     }
     warned = noise_stage._noise_warnings(
         **common,
@@ -1737,8 +1684,7 @@ def test_an_order_above_the_fit_path_is_warned_about_with_its_factor_there() -> 
         "At the Vecchia order chosen, 48, the estimator rejected 2 and the "
         "factorization refused 1 of the 20 replica kernels, above the 10% beyond "
         "which the stage warns: the share of the order is taken over the 17 "
-        "accepted kernels.",
-        above["statement"],
+        "accepted kernels."
     ]
 
     quiet = noise_stage._noise_warnings(
@@ -1751,7 +1697,7 @@ def test_an_order_above_the_fit_path_is_warned_about_with_its_factor_there() -> 
         },
     )
 
-    assert quiet == [above["statement"]]
+    assert quiet == []
 
 
 def test_the_checks_of_the_model_place_the_data_among_the_skies() -> None:

@@ -72,7 +72,6 @@ from baymorph.likelihood.vecchia_gaussian import (
     VecchiaFactorization,
     build_vecchia_factorization,
 )
-from baymorph.pipeline.vecchia_factorization import PRODUCTION_VECCHIA_NEIGHBORS
 from baymorph.preparation.cutout import MASK_GROWTH_PIXELS, Cutout, noise_region
 from baymorph.preparation.identity import stage_identity
 from baymorph.preparation.masks import ExcludedPixels, FittingMask
@@ -169,11 +168,8 @@ region whose few pairs would only add scatter."""
 
 VECCHIA_ORDERS = (24, 48, 64, 96)
 """Orders of the Vecchia factorization that the stage tries, in this order;
-the first that passes is chosen. The fit path of this version builds the
-factorization with
-:data:`~baymorph.pipeline.vecchia_factorization.PRODUCTION_VECCHIA_NEIGHBORS`
-neighbours, 24: when the order chosen is higher, the stage warns and its
-record says so."""
+the first that passes is chosen. The fit of the products of the stages builds
+the factorization with the order chosen."""
 
 VECCHIA_TOLERANCE = 1.05
 """Bound on the calibration factors of an order on the kernel, on both sides:
@@ -1873,7 +1869,6 @@ def rule() -> dict[str, Any]:
         "vecchia_tolerance": VECCHIA_TOLERANCE,
         "order_share": ORDER_SHARE,
         "order_accepted_share": ORDER_ACCEPTED_SHARE,
-        "fit_path_neighbors": PRODUCTION_VECCHIA_NEIGHBORS,
         "order_domain_side": ORDER_DOMAIN_SIDE,
         "template_gaussian_sigmas": list(TEMPLATE_GAUSSIAN_SIGMAS),
         "template_sersic_profiles": [list(pair) for pair in TEMPLATE_SERSIC_PROFILES],
@@ -1944,9 +1939,7 @@ def rule() -> dict[str, Any]:
             "first skies of the null of the stability check, those that the "
             "estimator returned and the factorization accepted, which must be at "
             "least order_accepted_share of them; the smallest factors of those "
-            "kernels are recorded only; the fit path of this version builds the "
-            "factorization with fit_path_neighbors neighbours, and an order "
-            "chosen above it is warned about"
+            "kernels are recorded only"
         ),
     }
 
@@ -2029,10 +2022,8 @@ def measure_noise(
        ``[1 / VECCHIA_TOLERANCE, VECCHIA_TOLERANCE]`` and whose largest factor
        is at most :data:`VECCHIA_TOLERANCE` on at least :data:`ORDER_SHARE` of
        the accepted replica kernels, which take the upper bound alone. The fit
-       path of this version builds the factorization with
-       :data:`~baymorph.pipeline.vecchia_factorization.PRODUCTION_VECCHIA_NEIGHBORS`
-       neighbours: an order chosen above it is warned about, with the largest
-       factor found there.
+       of the products of the stages builds the factorization with the order
+       chosen.
 
     The record holds both calibrations, the stability check and the plateau
     test with their nulls, the simulated skies, the uncertainty of the kernel
@@ -2222,7 +2213,6 @@ def measure_noise(
     seconds.update({f"order_{key}": value for key, value in order_seconds.items()})
     seconds["order_total"] = time.perf_counter() - start
     chosen = order_record["orders"][str(order)]
-    fit_path = _fit_path(order_record)
 
     warnings = _noise_warnings(
         kernel_sum=kernel_sum,
@@ -2235,7 +2225,6 @@ def measure_noise(
         field_separated=field_separated,
         order=order,
         chosen=chosen,
-        fit_path=fit_path,
     )
     settings = {
         "replicas": count,
@@ -2349,7 +2338,6 @@ def measure_noise(
             "templates": list(templates),
             "replica_kernels": kept,
             "replica_kernels_estimator": estimator,
-            "fit_path": fit_path,
         },
         "statement": {
             "fixed_inputs": FIXED_INPUTS,
@@ -2844,59 +2832,6 @@ def _placed(value: float, null: Sequence[float]) -> dict[str, Any]:
     }
 
 
-def _fit_path(order_record: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the order chosen against the order of the fit path, with the
-    words of the warning when it is higher."""
-    chosen = int(order_record["chosen"])
-    neighbors = PRODUCTION_VECCHIA_NEIGHBORS
-    entry = order_record["orders"].get(str(neighbors))
-    largest = None if entry is None else entry["largest"]
-    share = None if entry is None else entry["replica_share"]
-    statement = None
-
-    if chosen > neighbors:
-        tolerance = float(order_record["tolerance"])
-        smallest = None if entry is None else entry.get("smallest")
-
-        if entry is None:
-            found = f"the order {neighbors} was not tried"
-        elif share is None and smallest is not None and smallest < 1.0 / tolerance:
-            found = (
-                f"at {neighbors} neighbours the calibration factors of the "
-                f"templates on the kernel lie in [{smallest:.3f}, {largest:.3f}], "
-                f"outside [1/{tolerance:g}, {tolerance:g}]"
-            )
-        elif share is None:
-            found = (
-                f"at {neighbors} neighbours the largest calibration factor of the "
-                f"templates on the kernel is {largest:.3f}, above the tolerance of "
-                f"{tolerance:g}, so a fit with {neighbors} neighbours reports "
-                "widths narrower than the true ones by up to that factor"
-            )
-        else:
-            found = (
-                f"at {neighbors} neighbours the largest calibration factor on the "
-                f"kernel, {largest:.3f}, is within the tolerance of {tolerance:g}, "
-                f"but only {share:.0%} of the accepted replica kernels pass, fewer "
-                f"than the {float(order_record['share']):.0%} needed"
-            )
-
-        statement = (
-            f"The Vecchia order chosen is {chosen}, but the fit path of this "
-            f"version builds the factorization with {neighbors} neighbours: "
-            f"{found}."
-        )
-
-    return {
-        "neighbors": neighbors,
-        "chosen": chosen,
-        "chosen_above": chosen > neighbors,
-        "largest_factor": largest,
-        "replica_share": share,
-        "statement": statement,
-    }
-
-
 def _noise_warnings(
     *,
     kernel_sum: float,
@@ -2909,7 +2844,6 @@ def _noise_warnings(
     field_separated: CorrelatedGaussianNoiseCalibration | None,
     order: int,
     chosen: Mapping[str, Any],
-    fit_path: Mapping[str, Any],
 ) -> list[str]:
     """Return the warnings of the stage, in a fixed order."""
     warnings = []
@@ -2965,9 +2899,6 @@ def _noise_warnings(
             "stage warns: the share of the order is taken over the "
             f"{chosen['replicas_accepted']} accepted kernels."
         )
-
-    if fit_path["statement"] is not None:
-        warnings.append(fit_path["statement"])
 
     return warnings
 

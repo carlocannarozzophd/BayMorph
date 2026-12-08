@@ -11,13 +11,16 @@ are written into the copy as products whose records differ. The tests check:
   and a configuration that does not describe the products, are refused before
   the fit;
 - that saving the products writes nothing when one of them is refused;
-- the likelihood that the fit builds: the order of its factorization, the
-  gain of the gain stage, the strict ``fit.likelihood`` section, and the
-  calibration that the widths of a large-scale sky field take.
+- the likelihood that the fit builds: the order of its factorization, the one
+  that the noise stage chose, refused before any output when its record fails
+  the rule of the stage or the configuration states an order, the gain of the
+  gain stage, the strict ``fit.likelihood`` section, and the calibration that
+  the widths of a large-scale sky field take.
 """
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import shutil
 from pathlib import Path
@@ -29,8 +32,11 @@ import pytest
 from baymorph.analysis.sky_field import _require_field_separated
 from baymorph.core.correlated_noise import CorrelatedGaussianNoiseCalibration
 from baymorph.likelihood import make_likelihood
-from baymorph.pipeline.vecchia_factorization import PRODUCTION_VECCHIA_NEIGHBORS
+from baymorph.likelihood.vecchia_gaussian import build_vecchia_factorization
+from baymorph.pipeline import real_fit
+from baymorph.pipeline.vecchia_factorization import DEFAULT_MIN_CONDITIONAL_VARIANCE
 from baymorph.preparation import fit_inputs as adapter
+from baymorph.preparation.noise import VECCHIA_TOLERANCE, order_templates
 from baymorph.preparation.opening import forget_kept_headers
 from baymorph.preparation.schema import describe_keys
 from baymorph.preparation.store import ProductError, ProductStore, StageProduct
@@ -39,9 +45,14 @@ from preparation_chain import (  # noqa: E402
     CENTRE,
     CONFIG,
     CURATED_BOX,
+    FIT,
     build_chain,
     write_curated_mask,
 )
+
+TEMPLATES = tuple(order_templates((3, 3), 1.0, 1.0))
+"""The names of the templates of the factors of an order, as the stage names
+them; they do not depend on the shape or the centre."""
 
 
 @pytest.fixture(scope="module")
@@ -95,6 +106,39 @@ def _thawed(value):
         return [_thawed(item) for item in value]
 
     return value
+
+
+def _choosing(order: int, *, share: float = 1.0):
+    """Return a change of the noise record that chooses ``order``.
+
+    The entry of ``order`` among the orders tried is the stage's own entry at
+    24 with the factors ``1 + 0.001 k`` on the kernel for the k-th template of
+    the stage, within the tolerance on both sides, their smallest and their
+    largest, and ``share`` of the accepted replica kernels passing.
+    """
+    factors = {name: 1.0 + 0.001 * index for index, name in enumerate(TEMPLATES)}
+
+    def change(record, arrays):
+        orders = record["order"]["orders"]
+        orders[str(order)] = {
+            **copy.deepcopy(orders["24"]),
+            "factors": dict(factors),
+            "smallest": min(factors.values()),
+            "largest": max(factors.values()),
+            "passes": True,
+            "replica_share": share,
+        }
+        record["order"]["chosen"] = order
+
+    return change
+
+
+def _fit_config() -> dict:
+    """Return the configuration of the chain with the fit section of a fast fit."""
+    config = copy.deepcopy(CONFIG)
+    config["fit"] = copy.deepcopy(FIT)
+
+    return config
 
 
 # --- What the fit receives ------------------------------------------------------
@@ -319,24 +363,179 @@ def test_results_of_the_wrong_kind_or_of_another_chain_are_not_saved(chain, tmp_
 # --- The likelihood --------------------------------------------------------------
 
 
-def test_the_fit_builds_its_order_whatever_the_stage_chose(project):
-    # Independent answer: the order of the fit path that the noise stage
-    # records in its rule.
-    def change(record, arrays):
-        record["order"]["chosen"] = 48
-
-    _rewrite(project, "noise", change)
+def test_the_fit_builds_the_order_that_the_noise_stage_chose(project):
+    # Independent answer: the factorization that the likelihood module builds
+    # with 48 neighbours on the fitting mask and the kernel of the products,
+    # compared fingerprint by fingerprint and array by array; tolerance zero.
+    # The noise product is edited to choose 48, with an entry whose factors,
+    # for the templates of the stage, lie within the tolerance on both sides
+    # and whose accepted replica kernels all pass.
+    _rewrite(project, "noise", _choosing(48))
     inputs = adapter.load_fit_inputs(CONFIG, project_root=project)
-    noise = _store(project).load("noise").record
     section, state = adapter.fit_likelihood(inputs)
+    built = state.vecchia_factorization
+    direct = build_vecchia_factorization(
+        inputs.fitting_mask,
+        inputs.correlation_kernel,
+        max_neighbors=48,
+        min_conditional_variance=DEFAULT_MIN_CONDITIONAL_VARIANCE,
+    )
 
     assert inputs.vecchia_order_chosen == 48
-    assert adapter.fit_vecchia_order(inputs) == PRODUCTION_VECCHIA_NEIGHBORS == 24
-    assert noise["settings"]["rule"]["fit_path_neighbors"] == 24
-    assert section["factorization"] == {"type": "nearest_neighbor", "max_neighbors": 24}
-    assert state.metadata["vecchia_max_neighbors"] == 24
+    assert adapter.fit_vecchia_order(inputs) == 48
+    assert section["factorization"] == {"type": "nearest_neighbor", "max_neighbors": 48}
+    assert state.metadata["vecchia_max_neighbors"] == 48
     assert state.metadata["vecchia_order_chosen"] == 48
-    assert state.vecchia_factorization.max_neighbors == 24
+    assert built.max_neighbors == direct.max_neighbors == 48
+    assert built.correlation_logdet == direct.correlation_logdet
+    assert built.correlation_kernel_sha256 == direct.correlation_kernel_sha256
+    assert built.valid_mask_sha256 == direct.valid_mask_sha256
+    assert built.n_valid_pixels == direct.n_valid_pixels
+
+    for name in (
+        "neighbor_indptr",
+        "neighbor_indices",
+        "weights",
+        "conditional_variances",
+    ):
+        assert np.array_equal(getattr(built, name), getattr(direct, name))
+
+
+def test_the_factors_at_the_order_chosen_and_at_24_are_recorded(project):
+    # Independent answer: the smallest and the largest of the factors written
+    # into the record, the shares as written; exact. As on an image where 24
+    # fails on the kernel and 48 passes, the entry at 24 has a factor above
+    # the tolerance and no replica kernel tried, and the stage chose 48.
+    choose_48 = _choosing(48, share=0.95)
+
+    def fails_at_24(record, arrays):
+        choose_48(record, arrays)
+        factors = dict(record["order"]["orders"]["24"]["factors"], constant=1.2)
+        record["order"]["orders"]["24"] = {
+            "factors": factors,
+            "smallest": min(factors.values()),
+            "largest": max(factors.values()),
+            "passes": False,
+            "replica_share": None,
+        }
+
+    _rewrite(project, "noise", fails_at_24)
+    stored = _store(project).load("noise").record["order"]
+    inputs = adapter.load_fit_inputs(CONFIG, project_root=project)
+    _, state = adapter.fit_likelihood(inputs)
+    expected = {
+        order: {
+            "smallest": min(entry["factors"].values()),
+            "largest": max(entry["factors"].values()),
+            "replica_share": entry["replica_share"],
+        }
+        for order, entry in stored["orders"].items()
+    }
+
+    assert expected["24"]["largest"] == 1.2
+    assert expected["24"]["replica_share"] is None
+    assert expected["48"] == {"smallest": 1.0, "largest": 1.009, "replica_share": 0.95}
+    assert inputs.provenance["noise"]["vecchia_orders_tried"] == expected
+    assert state.metadata["vecchia_order_factors"] == expected["48"]
+
+    # The record that the order is checked against is the stored one, and it
+    # cannot be changed after it was read.
+    assert _thawed(inputs.vecchia_order_record) == _thawed(stored)
+
+    with pytest.raises(TypeError):
+        inputs.vecchia_order_record["orders"]["48"]["factors"]["constant"] = 2.0
+
+
+def _outside_the_list(record, arrays):
+    _choosing(32)(record, arrays)
+
+
+def _without_its_entry(record, arrays):
+    record["order"]["chosen"] = 48
+
+
+def _a_factor_below_the_lower_bound(record, arrays):
+    # Only the factor changes: the smallest, the largest and the verdict that
+    # the entry states still say that the kernel passes.
+    record["order"]["orders"]["24"]["factors"]["constant"] = 0.95
+
+
+def _a_share_below_the_rule(record, arrays):
+    record["order"]["orders"]["24"]["replica_share"] = 0.85
+
+
+@pytest.mark.parametrize(
+    ("change", "words"),
+    [
+        (
+            _outside_the_list,
+            "chose the Vecchia order 32, which is not one of the orders that the "
+            "noise stage tries, [24, 48, 64, 96].",
+        ),
+        (
+            _without_its_entry,
+            "chose the Vecchia order 48, and its record holds no entry for that "
+            "order among the orders it tried",
+        ),
+        (
+            _a_factor_below_the_lower_bound,
+            "At the Vecchia order 24 that the noise product chose, every "
+            "calibration factor of the templates on the kernel must lie within "
+            "[1/1.05, 1.05]; outside it: constant 0.95.",
+        ),
+        (
+            _a_share_below_the_rule,
+            "At the Vecchia order 24 that the noise product chose, the share of "
+            "the accepted replica kernels on which the order passes must be at "
+            "least 0.9, and the record gives 0.85.",
+        ),
+    ],
+)
+def test_an_order_that_fails_the_rule_of_the_stage_is_refused_before_any_output(
+    project, change, words
+):
+    # The checks read the factors and the share of the entry against the
+    # constants of the stage: 1/1.05 = 0.952..., above the factor 0.95, and
+    # 0.9, above the share 0.85. A fit of the products stops before it
+    # writes anything.
+    _rewrite(project, "noise", change)
+
+    with pytest.raises(ValueError) as refusal:
+        real_fit.run_real_fit_from_preparation(_fit_config(), project_root=project)
+
+    assert 0.95 < 1.0 / VECCHIA_TOLERANCE
+    assert words in str(refusal.value)
+    assert str(refusal.value).endswith(
+        "Run the noise stage again (measure_noise) and save its product with "
+        "save_preparation."
+    )
+    assert not (project / "runs" / "galaxy" / "fits").exists()
+
+
+def test_a_noise_product_of_version_1_is_refused_naming_the_versions(project):
+    # Version 2 of the noise stage judges the order on both sides of the
+    # kernel; a product of version 1 is read by no fit.
+    store = _store(project)
+    product = store.load("noise")
+    store.save(
+        StageProduct(
+            stage="noise",
+            version=1,
+            identity=product.identity,
+            record=_thawed(product.record),
+            arrays=dict(product.arrays),
+        ),
+        overwrite=True,
+    )
+
+    assert adapter.STAGE_VERSIONS["noise"] == 2
+
+    with pytest.raises(
+        ValueError,
+        match="noise product was made by version 1 of its stage, and this fit "
+        "reads version 2",
+    ):
+        adapter.load_fit_inputs(CONFIG, project_root=project)
 
 
 def test_the_gain_reaches_the_likelihood_as_the_gain_stage_decided(project):
@@ -402,7 +601,26 @@ def test_the_gain_reaches_the_likelihood_as_the_gain_stage_decided(project):
         ({"include_normalization": False}, "complete normalization"),
         (
             {"factorization": {"type": "nearest_neighbor", "max_neighbors": 48}},
-            "24 neighbours",
+            "max_neighbors is 48, but a fit of the products of the preparation "
+            "builds the order that the noise stage chose, 24: leave the key out",
+        ),
+        (
+            {"factorization": {"type": "nearest_neighbor", "max_neighbors": 24}},
+            "max_neighbors is 24, but a fit of the products of the preparation "
+            "builds the order that the noise stage chose, 24: leave the key out",
+        ),
+        (
+            {"factorization": {"max_neighbors": 24}},
+            "the noise stage chose, 24: leave the key out",
+        ),
+        (
+            {
+                "factorization": {
+                    "type": "nearest_neighbor",
+                    "min_conditional_variance": 1.0e-12,
+                }
+            },
+            "holds only type: nearest_neighbor",
         ),
         ({"factorization": {"type": "exact"}}, "nearest_neighbor"),
         ({"noise": 1.0}, "does not read"),
@@ -411,6 +629,9 @@ def test_the_gain_reaches_the_likelihood_as_the_gain_stage_decided(project):
 def test_the_likelihood_section_holds_only_what_the_fit_reads(
     project, likelihood, words
 ):
+    # The chain chose 24 neighbours: an order in the configuration is refused
+    # even when it is that one, and a factorization without its type takes
+    # the nearest-neighbour type, as the configuration resolves it.
     inputs = adapter.load_fit_inputs(CONFIG, project_root=project)
 
     with pytest.raises(ValueError, match=words):

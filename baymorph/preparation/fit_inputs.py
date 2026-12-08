@@ -19,7 +19,8 @@ configuration, and gives the fit what it takes, in the form it takes it.
   :class:`FitInputs`.
 - :func:`fit_likelihood` turns :class:`FitInputs` and the ``fit.likelihood``
   section into the fixed inputs of the likelihood, with the nearest-neighbour
-  factorization of the order that :func:`fit_vecchia_order` gives.
+  factorization of the order that the noise stage chose, which
+  :func:`fit_vecchia_order` checks against the rule of the stage.
 
 The fit receives the pixels of the cutout less the level of the sky at the
 target position, the fitting mask, a noise map constant at the sky scale, the
@@ -39,6 +40,7 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from numbers import Real
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -53,10 +55,7 @@ from baymorph.likelihood.vecchia_gaussian import (
     build_vecchia_factorization,
 )
 from baymorph.pipeline.likelihood_state import RealFitLikelihoodState
-from baymorph.pipeline.vecchia_factorization import (
-    DEFAULT_MIN_CONDITIONAL_VARIANCE,
-    PRODUCTION_VECCHIA_NEIGHBORS,
-)
+from baymorph.pipeline.vecchia_factorization import DEFAULT_MIN_CONDITIONAL_VARIANCE
 from baymorph.preparation.cutout import CUTOUT_STAGE, Cutout
 from baymorph.preparation.gain import (
     COMPUTED_ROUTES,
@@ -75,7 +74,13 @@ from baymorph.preparation.masks import (
     curated_from_settings,
     rebuild_fitting_mask,
 )
-from baymorph.preparation.noise import NOISE_STAGE, Noise
+from baymorph.preparation.noise import (
+    NOISE_STAGE,
+    ORDER_SHARE,
+    VECCHIA_ORDERS,
+    VECCHIA_TOLERANCE,
+    Noise,
+)
 from baymorph.preparation.opening import (
     OPENING_STAGE,
     OpenedObservation,
@@ -724,7 +729,13 @@ class FitInputs:
     kernel_calibration : Mapping
         The calibration record of the estimator of the kernel of the fit.
     vecchia_order_chosen : int
-        The order of the factorization that the noise stage chose.
+        The order of the factorization that the noise stage chose, which the
+        fit builds once :func:`fit_vecchia_order` has checked it.
+    vecchia_order_record : Mapping
+        The block ``order`` of the record of the noise product, read-only:
+        every order that the stage tried, with the calibration factors of the
+        templates on the kernel and the share of the accepted replica kernels
+        on which it passes, and the order chosen.
     gain : Mapping
         The ``value``, ``state``, ``route``, ``sigma`` and ``identity`` of the
         gain stage.
@@ -757,6 +768,7 @@ class FitInputs:
     field_calibration: Mapping[str, Any] | None = field(repr=False)
     kernel_calibration: Mapping[str, Any] = field(repr=False)
     vecchia_order_chosen: int
+    vecchia_order_record: Mapping[str, Any] = field(repr=False)
     gain: Mapping[str, Any]
     identities: Mapping[str, str]
     manifests: Mapping[str, str]
@@ -786,6 +798,20 @@ def _read_only(array: NDArray[Any]) -> NDArray[Any]:
     copy.setflags(write=False)
 
     return copy
+
+
+def _read_only_record(value: Any) -> Any:
+    """Return a read-only copy of a record: its mappings read-only, its lists
+    tuples."""
+    if isinstance(value, Mapping):
+        return MappingProxyType(
+            {key: _read_only_record(item) for key, item in value.items()}
+        )
+
+    if isinstance(value, (list, tuple)):
+        return tuple(_read_only_record(item) for item in value)
+
+    return value
 
 
 def _manifest_digest(store: ProductStore, stage: str) -> str:
@@ -924,6 +950,46 @@ def _kernel_sum_sd(record: Mapping[str, Any], estimator: str) -> float | None:
     entry = uncertainty.get("estimators", {}).get(estimator)
 
     return None if not isinstance(entry, Mapping) else entry.get("sd")
+
+
+def _finite_number(value: Any) -> bool:
+    """Return whether ``value`` is a finite real number, and not a boolean."""
+    return (
+        isinstance(value, Real)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _template_factors(entry: Any) -> dict[str, float] | None:
+    """Return the calibration factors of the templates of one order that the
+    noise stage tried, or None when its record does not hold them as a
+    mapping, not empty, of finite numbers."""
+    factors = entry.get("factors") if isinstance(entry, Mapping) else None
+
+    if not isinstance(factors, Mapping) or not factors:
+        return None
+
+    if not all(_finite_number(value) for value in factors.values()):
+        return None
+
+    return {str(name): float(value) for name, value in factors.items()}
+
+
+def _order_summary(entry: Any) -> dict[str, Any]:
+    """Return the smallest and the largest calibration factor of one order on
+    the kernel, from its factors, None when its record does not hold them,
+    and the share of the accepted replica kernels on which it passes, as its
+    record holds it, None when the replica kernels were not tried."""
+    factors = _template_factors(entry)
+
+    return {
+        "smallest": None if factors is None else min(factors.values()),
+        "largest": None if factors is None else max(factors.values()),
+        "replica_share": (
+            entry.get("replica_share") if isinstance(entry, Mapping) else None
+        ),
+    }
 
 
 def _psf_binding(
@@ -1182,6 +1248,8 @@ def load_fit_inputs(
         else None
     )
     order = _record_value(noise_product.record, ("order", "chosen"), NOISE_STAGE)
+    order_record = _record_value(noise_product.record, ("order",), NOISE_STAGE)
+    tried = order_record.get("orders")
     gain_record = products[GAIN_STAGE].record
     gain = {
         "value": gain_record.get("value"),
@@ -1269,6 +1337,11 @@ def load_fit_inputs(
             "kernel_sum": kernel_record.get("kernel_sum"),
             "kernel_sum_sd": _kernel_sum_sd(noise_product.record, estimator),
             "vecchia_order_chosen": int(order),
+            "vecchia_orders_tried": (
+                {str(key): _order_summary(entry) for key, entry in tried.items()}
+                if isinstance(tried, Mapping)
+                else {}
+            ),
         },
         "gain": dict(gain),
         "psf": {
@@ -1323,6 +1396,7 @@ def load_fit_inputs(
         ),
         kernel_calibration=MappingProxyType(dict(used)),
         vecchia_order_chosen=int(order),
+        vecchia_order_record=_read_only_record(order_record),
         gain=MappingProxyType(gain),
         identities=MappingProxyType(identities),
         manifests=MappingProxyType(manifests),
@@ -1338,15 +1412,113 @@ def load_fit_inputs(
 def fit_vecchia_order(inputs: FitInputs) -> int:
     """Return the order of the nearest-neighbour factorization of the fit.
 
-    The fit builds the factorization with
-    :data:`~baymorph.pipeline.vecchia_factorization.PRODUCTION_VECCHIA_NEIGHBORS`
-    neighbours, whatever order the noise stage chose; the record of the fit
-    gives both, and a warning says when the stage chose more.
+    It is the order that the noise stage chose, once the record of the order,
+    :attr:`FitInputs.vecchia_order_record`, passes the rule of the stage
+    again. The checks use the constants of :mod:`baymorph.preparation.noise`,
+    never the values that the record holds, such as its tolerance or its
+    share: the order is one of
+    :data:`~baymorph.preparation.noise.VECCHIA_ORDERS` and the order that the
+    record chose; the record holds its entry among the orders tried; every
+    calibration factor of the templates on the kernel at that order lies
+    within ``[1 / VECCHIA_TOLERANCE, VECCHIA_TOLERANCE]``, both bounds
+    included, read from the factors of the entry and not from the smallest,
+    the largest or the verdict that it states; and the share of the accepted
+    replica kernels on which the order passes, a finite number, is at least
+    :data:`~baymorph.preparation.noise.ORDER_SHARE`.
+
+    Parameters
+    ----------
+    inputs : FitInputs
+        The inputs of the fit, from :func:`load_fit_inputs`.
+
+    Returns
+    -------
+    int
+        The order.
+
+    Raises
+    ------
+    TypeError
+        If ``inputs`` is not :class:`FitInputs`.
+    ValueError
+        If the record of the order fails a check: the message gives the order
+        and the numbers that fail.
     """
     if not isinstance(inputs, FitInputs):
         raise TypeError("inputs must be FitInputs, from load_fit_inputs.")
 
-    return PRODUCTION_VECCHIA_NEIGHBORS
+    order = inputs.vecchia_order_chosen
+    record = inputs.vecchia_order_record
+    remedy = (
+        "Run the noise stage again (measure_noise) and save its product with "
+        "save_preparation."
+    )
+
+    if order not in VECCHIA_ORDERS:
+        raise ValueError(
+            f"The noise product chose the Vecchia order {order!r}, which is not "
+            "one of the orders that the noise stage tries, "
+            f"{list(VECCHIA_ORDERS)}. {remedy}"
+        )
+
+    try:
+        recorded = int(record["chosen"])
+    except (KeyError, TypeError, ValueError):
+        recorded = None
+
+    if recorded != order:
+        raise ValueError(
+            f"The inputs of the fit name the Vecchia order {order}, and the record "
+            f"of the noise product names {record.get('chosen')!r} as the order it "
+            f"chose. {remedy}"
+        )
+
+    tried = record.get("orders")
+    entry = tried.get(str(order)) if isinstance(tried, Mapping) else None
+
+    if not isinstance(entry, Mapping):
+        raise ValueError(
+            f"The noise product chose the Vecchia order {order}, and its record "
+            "holds no entry for that order among the orders it tried, so the "
+            f"factors of the order cannot be checked. {remedy}"
+        )
+
+    factors = _template_factors(entry)
+
+    if factors is None:
+        raise ValueError(
+            f"The entry of the Vecchia order {order} in the record of the noise "
+            "product does not hold the calibration factors of the templates as "
+            f"finite numbers: {entry.get('factors')!r}. {remedy}"
+        )
+
+    lower = 1.0 / VECCHIA_TOLERANCE
+    outside = [
+        f"{name} {value!r}"
+        for name, value in factors.items()
+        if not lower <= value <= VECCHIA_TOLERANCE
+    ]
+
+    if outside:
+        raise ValueError(
+            f"At the Vecchia order {order} that the noise product chose, every "
+            "calibration factor of the templates on the kernel must lie within "
+            f"[1/{VECCHIA_TOLERANCE:g}, {VECCHIA_TOLERANCE:g}]; outside it: "
+            f"{', '.join(outside)}. A factor above the upper bound means that the "
+            "fit would report widths narrower than the true ones, and one below "
+            f"the lower bound wider. {remedy}"
+        )
+
+    share = entry.get("replica_share")
+
+    if not _finite_number(share) or not share >= ORDER_SHARE:
+        raise ValueError(
+            f"At the Vecchia order {order} that the noise product chose, the share "
+            "of the accepted replica kernels on which the order passes must be at "
+            f"least {ORDER_SHARE:g}, and the record gives {share!r}. {remedy}"
+        )
+
+    return int(order)
 
 
 def field_calibration(inputs: FitInputs) -> CorrelatedGaussianNoiseCalibration:
@@ -1374,7 +1546,13 @@ def field_calibration(inputs: FitInputs) -> CorrelatedGaussianNoiseCalibration:
 
 
 def _checked_likelihood(likelihood: Any) -> dict[str, Any]:
-    """Return the ``fit.likelihood`` section that a fit of these products takes."""
+    """Return the ``fit.likelihood`` section that a fit of these products takes.
+
+    A key left out takes its default, as the configuration resolves it: the
+    normalized correlated Gaussian with the nearest-neighbour factorization.
+    The order of the factorization is passed on to :func:`fit_likelihood`,
+    which refuses it.
+    """
     if likelihood is None:
         likelihood = {}
 
@@ -1415,26 +1593,25 @@ def _checked_likelihood(likelihood: Any) -> dict[str, Any]:
             "the complete normalization of its likelihood."
         )
 
-    factorization = options.get("factorization") or {
-        "type": "nearest_neighbor",
-        "max_neighbors": PRODUCTION_VECCHIA_NEIGHBORS,
-    }
+    factorization = options.get("factorization") or {"type": "nearest_neighbor"}
 
     if not isinstance(factorization, Mapping):
         raise TypeError("fit.likelihood.factorization must be a mapping.")
 
     unknown = sorted(set(factorization) - {"type", "max_neighbors"})
 
-    if unknown or factorization.get("type") != "nearest_neighbor":
+    if unknown or factorization.get("type", "nearest_neighbor") != "nearest_neighbor":
         raise ValueError(
-            "fit.likelihood.factorization must be {type: nearest_neighbor} with "
-            f"at most max_neighbors; got {dict(factorization)}."
+            "fit.likelihood.factorization holds only type: nearest_neighbor, or "
+            "is left out: the order of the factorization is the one that the "
+            "noise stage chose, and its other options are fixed; got "
+            f"{dict(factorization)}."
         )
 
     return {
         "type": "correlated_gaussian",
         "include_normalization": True,
-        "factorization": dict(factorization),
+        "factorization": {"type": "nearest_neighbor", **dict(factorization)},
     }
 
 
@@ -1444,43 +1621,56 @@ def fit_likelihood(
     """Return the likelihood section and the fixed inputs of the likelihood.
 
     The likelihood is the correlated Gaussian of the noise model, normalized,
-    through its nearest-neighbour factorization of the order of
-    :func:`fit_vecchia_order`, built here from the kernel and the fitting
-    mask. The effective gain of the gain stage is handed to the likelihood
-    as a declared gain, or as absent; the record of the gain stage is kept
-    beside it as its origin.
+    through its nearest-neighbour factorization of the order that the noise
+    stage chose, once :func:`fit_vecchia_order` has checked it, built here
+    from the kernel and the fitting mask. The order is never configured: the
+    configuration states no ``max_neighbors``, and the section returned
+    carries the order, which the likelihood checks against the
+    factorization. The effective gain of the gain stage is handed to the
+    likelihood as a declared gain, or as absent; the record of the gain stage
+    is kept beside it as its origin.
 
     Parameters
     ----------
     inputs : FitInputs
         The inputs of the fit.
     likelihood : Mapping or None
-        The ``fit.likelihood`` section: ``type``, ``include_normalization``
-        and ``factorization`` only.
+        The ``fit.likelihood`` section as the configuration states it, with
+        the keys ``type``, ``include_normalization`` and ``factorization``
+        only; the factorization holds its ``type`` alone.
 
     Returns
     -------
     tuple
-        The likelihood section that the likelihood factory takes, with its
-        ``effective_gain`` entry, and the :class:`RealFitLikelihoodState`.
+        The likelihood section that the likelihood factory takes, with the
+        order of its factorization, ``max_neighbors``, and its
+        ``effective_gain`` entry; and the :class:`RealFitLikelihoodState`,
+        whose metadata give the order used, ``vecchia_max_neighbors``, the
+        order chosen, ``vecchia_order_chosen``, and at that order the smallest
+        and the largest calibration factor of the templates on the kernel and
+        the share of the accepted replica kernels on which it passes,
+        ``vecchia_order_factors``.
 
     Raises
     ------
     ValueError
         If the section asks for anything but the normalized correlated
-        Gaussian at the order of the fit, or declares the gain.
+        Gaussian with the nearest-neighbour factorization, states the order of
+        the factorization or declares the gain, or the record of the order
+        fails a check of :func:`fit_vecchia_order`.
     """
     if not isinstance(inputs, FitInputs):
         raise TypeError("inputs must be FitInputs, from load_fit_inputs.")
 
     section = _checked_likelihood(likelihood)
     order = fit_vecchia_order(inputs)
-    declared = section["factorization"].get("max_neighbors", order)
 
-    if declared != order:
+    if "max_neighbors" in section["factorization"]:
         raise ValueError(
-            f"fit.likelihood.factorization.max_neighbors is {declared!r}; the fit "
-            f"builds the factorization with {order} neighbours."
+            "fit.likelihood.factorization.max_neighbors is "
+            f"{section['factorization']['max_neighbors']!r}, but a fit of the "
+            "products of the preparation builds the order that the noise stage "
+            f"chose, {order}: leave the key out."
         )
 
     section["factorization"]["max_neighbors"] = order
@@ -1507,6 +1697,7 @@ def fit_likelihood(
         min_conditional_variance=DEFAULT_MIN_CONDITIONAL_VARIANCE,
     )
     chosen = inputs.vecchia_order_chosen
+    entry = inputs.vecchia_order_record["orders"][str(order)]
     metadata = {
         "type": "correlated_gaussian",
         "factorization": "nearest_neighbor_conditional_gaussian",
@@ -1530,6 +1721,7 @@ def fit_likelihood(
         "max_lag": int(inputs.correlation_kernel.shape[0] // 2),
         "vecchia_max_neighbors": int(factorization.max_neighbors),
         "vecchia_order_chosen": int(chosen),
+        "vecchia_order_factors": _order_summary(entry),
         "vecchia_factorization_valid_mask_sha256": factorization.valid_mask_sha256,
         "vecchia_factorization_kernel_sha256": factorization.correlation_kernel_sha256,
         "vecchia_valid_pixels": int(factorization.n_valid_pixels),
