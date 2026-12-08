@@ -42,8 +42,14 @@ classifiers = [
 dependencies = [
     "numpy",
     "scipy",
-    "astropy",
-    "photutils>=3.0",
+    # Astropy 8.0.3, like 7.2.4, reads as NaN the pixels of an integer image
+    # that equal a BLANK of 0 or the BLANK of unsigned integers stored with an
+    # offset BZERO; 8.0.2 and the releases before 7.2.4 read them as values.
+    "astropy>=8.0.3",
+    # Photutils 4.0 will remove the progress_bar argument of deblend_sources,
+    # which BayMorph passes, and may change its default contrast method from
+    # "basin" to "saddle", which would change the deblending.
+    "photutils>=3.0,<4",
     # Photutils 3.0, the newest Photutils for Python 3.11, deblends sources
     # with scikit-image.
     "scikit-image>=0.23",

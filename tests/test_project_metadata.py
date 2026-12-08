@@ -43,3 +43,11 @@ def test_deblending_dependency_is_declared() -> None:
     dependencies = project_metadata()["project"]["dependencies"]
 
     assert any(entry.startswith("scikit-image") for entry in dependencies)
+
+
+def test_the_bounds_of_astropy_and_photutils_are_declared() -> None:
+    """Astropy 8.0.3 applies every BLANK; Photutils 4.0 will drop an argument."""
+    dependencies = project_metadata()["project"]["dependencies"]
+
+    assert "astropy>=8.0.3" in dependencies
+    assert "photutils>=3.0,<4" in dependencies

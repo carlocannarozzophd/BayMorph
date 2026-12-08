@@ -15,7 +15,7 @@ import baymorph.pipeline.opening as opening
 import baymorph.pipeline.psf_construction as psf_construction
 from baymorph import ObservationAdvisor
 from baymorph.core.detection import detect_sources_segmentation
-from baymorph.core.image import ImageData
+from baymorph.core.image import ImageData, WorkingRegion
 from baymorph.core.mask import NO_DATA_MIN_ZERO_PIXELS, no_data_mask
 from baymorph.pipeline import (
     load_image_preparation_products,
@@ -36,6 +36,7 @@ from baymorph.pipeline.psf_candidates import (
     save_psf_candidates,
     save_psf_candidates_provenance,
 )
+from baymorph.preparation.opening import open_image
 
 
 def _galaxies(shape=(160, 200), *, seed=3):
@@ -157,6 +158,61 @@ def test_a_tile_compressed_float_image_is_floating_point(tmp_path):
 def test_an_image_in_memory_is_floating_point_by_its_array():
     assert ImageData(np.ones((4, 4))).floating_point
     assert not ImageData(np.ones((4, 4), dtype=np.int32)).floating_point
+
+
+# --- the BLANK pixels of an integer image -----------------------------------
+
+
+@pytest.mark.parametrize(
+    "blank, cards",
+    [(0, {}), (-32768, {}), (-32768, {"BZERO": 32768, "BSCALE": 1})],
+    ids=["int16_blank_0", "int16_blank_lowest", "uint16_blank"],
+)
+def test_a_blank_of_zero_or_of_unsigned_integers_holds_no_data(tmp_path, blank, cards):
+    # Astropy 8.0.1 read the pixels equal to a BLANK of 0, and those equal to
+    # the BLANK of unsigned integers stored with BZERO = 32768, as zeros kept
+    # as data; from 8.0.3 they are NaN, as those equal to a non-zero BLANK of
+    # signed integers already were.
+    truth = np.random.default_rng(5).poisson(30.0, (120, 260)) + 5.0
+    stored = (truth - cards.get("BZERO", 0)).astype(np.int16)
+    stored[40:47, 200:207] = blank
+    blanks = np.zeros(truth.shape, dtype=bool)
+    blanks[40:47, 200:207] = True
+    path = tmp_path / "blank.fits"
+    fits.PrimaryHDU(stored).writeto(path)
+
+    with fits.open(path, mode="update", do_not_scale_image_data=True) as hdul:
+        hdul[0].header.update({**cards, "BLANK": blank})
+
+    # Each reader, of the whole image and of the window x 190-220, y 30-60
+    # about the blanks. The opening reads that window widened by
+    # NO_DATA_MIN_ZERO_PIXELS, x 90-260 and every row; neither spans the width
+    # of the image, so Astropy reads both row by row through a section.
+    bounds = {"xmin": 190, "xmax": 220, "ymin": 30, "ymax": 60}
+    window = WorkingRegion(**bounds, image_width=260, image_height=120)
+    about = {"region": {"size": 30.0}, "target_position": {"x": 205.0, "y": 45.0}}
+    whole = (slice(None), slice(None))
+    part = (slice(30, 60), slice(190, 220))
+    readings = []
+
+    for image, cut in [
+        (ImageData.from_fits(path), whole),
+        (ImageData.from_fits(path, region=window), part),
+    ]:
+        no_data = no_data_mask(image.data, floating_point=image.floating_point)
+        readings.append((image.data, no_data, image.floating_point, cut))
+
+    for settings, cut in [({}, whole), (about, part)]:
+        opened = open_image(path, project_root=tmp_path, pixel_scale=1.0, **settings)
+        readings.append((opened.pixels, opened.no_data, opened.floating_point, cut))
+
+        if cut is part:
+            assert opened.region.as_dict() == bounds
+
+    for pixels, no_data, floating_point, cut in readings:
+        assert not floating_point
+        assert np.array_equal(no_data, blanks[cut])
+        assert np.array_equal(pixels[~no_data], truth[cut][~no_data])
 
 
 # --- detection with excluded pixels -----------------------------------------

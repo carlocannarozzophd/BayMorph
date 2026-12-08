@@ -222,7 +222,9 @@ NaN or infinite pixels and, in an image stored in floating point, the areas
 of at least 100 connected pixels that are exactly zero. It leaves them out
 of the detection of the sources, of the statistics of the image and of the
 stars of the PSF, wherever they are: a star whose window touches them is not
-used.
+used. In an image stored in integers, the pixels whose stored value equals
+its `BLANK` keyword, the value that marks undefined pixels, are read as NaN,
+so they are pixels without data too.
 
 The cutout must hold none of them, unless an external mask excludes them
 (see [Masks](MASKS.md)): otherwise the preparation stops and says where they

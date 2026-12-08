@@ -390,6 +390,16 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* BayMorph now requires Astropy 8.0.3 or later. Astropy 8.0.0 to 8.0.2, and
+  the releases before 7.2.4, did not apply a `BLANK` of 0, nor the `BLANK` of
+  unsigned integers stored with an offset `BZERO`, so the pixels that an image
+  stored in integers marks as undefined in these ways were read as values,
+  zero in an unscaled image, and entered the analysis as data. Astropy 8.0.3
+  reads them as NaN: they are pixels without data, and a cutout that holds
+  them stops the preparation unless a mask excludes them, as for any pixel
+  without data. BayMorph also requires a Photutils earlier than 4.0, which
+  will remove the `progress_bar` argument of `deblend_sources` that BayMorph
+  passes.
 * The pocoMC backend now accepts a `log_uniform` prior, the prior that the
   observation advisor proposes for the flux and the effective radius. A fit
   with one stopped with a `TypeError` as soon as pocoMC was given the prior,
@@ -466,6 +476,10 @@ and the project follows Semantic Versioning in spirit.
 
 ### Upgrading from 0.7.1
 
+* Install BayMorph again in an environment made for an earlier version, for
+  example with `python -m pip install -e ".[dev]"` in a clone: pip then
+  upgrades Astropy to 8.0.3 or later, which a `git pull` alone leaves as it
+  was.
 * In code that reads the flags of a fast fit, read `interval_ends_imprecise`,
   `effective_sample_size_at_most_100` and `outside_extension_domain` in
   place of `effective_sample_size_below_400`. A fast fit that draws again
