@@ -38,6 +38,7 @@ from baymorph.preparation.store import ProductError, ProductStore, StageProduct
 from preparation_chain import (  # noqa: E402
     CENTRE,
     CONFIG,
+    CURATED_BOX,
     build_chain,
     write_curated_mask,
 )
@@ -353,6 +354,9 @@ def test_the_gain_reaches_the_likelihood_as_the_gain_stage_decided(project):
 
     assert section["effective_gain"] == {"source": "declared", "gain": 2.0}
     assert state.effective_gain.value == likelihood.effective_gain == 2.0
+    assert state.metadata["correlation_estimator"] == "masked_sky_autocovariance_v1"
+    assert state.metadata["correlation_estimator_label"] == "autocovariance"
+    assert state.metadata["correlation_model"] == "stationary_sky_autocovariance"
     assert state.metadata["effective_gain_origin"]["state"] == "declared"
     assert state.metadata["normalization_complete"] is True
 
@@ -505,6 +509,20 @@ def test_a_curated_mask_is_saved_and_read_back(curated_chain, tmp_path):
 
     assert inputs.identities["curated_mask"] == curated_chain.curated.identity
     assert np.array_equal(inputs.fitting_mask, curated_chain.stages.mask.pixels)
+
+    # The curated pixels, inside the cutout, reach the support of the fit.
+    bounds = curated_chain.stages.cutout.bounds
+    rows, columns = CURATED_BOX
+    inside = (
+        slice(rows.start - bounds["ymin"], rows.stop - bounds["ymin"]),
+        slice(columns.start - bounds["xmin"], columns.stop - bounds["xmin"]),
+    )
+    stored = adapter.preparation_store(config, project_root=project).load(
+        "fitting_mask"
+    )
+
+    assert inputs.fitting_mask[inside].all()
+    assert int(np.count_nonzero(stored.arrays["curated"])) == 128
 
     without = {name: dict(section) for name, section in config.items()}
     del without["data"]["mask_path"]

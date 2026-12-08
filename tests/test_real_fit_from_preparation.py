@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -62,8 +63,16 @@ def fitted(chain, tmp_path_factory):
     forget_kept_headers()
     project = tmp_path_factory.mktemp("fitted") / "project"
     shutil.copytree(chain.root, project)
-    products = real_fit.run_real_fit_from_preparation(_config(), project_root=project)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        products = real_fit.run_real_fit_from_preparation(
+            _config(), project_root=project
+        )
+
     forget_kept_headers()
+    RUN_WARNINGS[:] = [
+        str(item.message) for item in caught if item.category is RuntimeWarning
+    ]
 
     return project, products
 
@@ -78,6 +87,15 @@ def project(fitted, tmp_path) -> Path:
     yield copy_of
 
     forget_kept_headers()
+
+
+RUN_WARNINGS: list[str] = []
+"""The run-time warnings of the fit of the module, which ``fitted`` records."""
+
+
+def fitted_warnings() -> list[str]:
+    """Return the run-time warnings of the module's fit."""
+    return list(RUN_WARNINGS)
 
 
 def _fit_folder(project: Path) -> Path:
@@ -151,6 +169,18 @@ def test_a_fast_fit_runs_on_the_products_and_records_them(chain, fitted):
     assert str(project) not in json.dumps(summary["preparation"])
     assert not (project / "runs" / "galaxy" / "image_preparation").exists()
     assert summary["sky_field"]["status"] == "not_applicable"
+    assert summary["preparation"]["opening"]["reading"] is not None
+
+    # Every warning of the stages is shown when the fit starts, and listed.
+    gain_warnings = [
+        warning for warning in chain.stages.gain.warnings if "contradicts" in warning
+    ]
+
+    assert gain_warnings
+    assert all(warning in fitted_warnings() for warning in gain_warnings)
+    assert all(
+        f"Warning of the preparation: {warning}" in text for warning in gain_warnings
+    )
     assert marker["sky_field"] == "not_applicable"
     assert not (folder / real_fit.SKY_FIELD_FILE).exists()
 

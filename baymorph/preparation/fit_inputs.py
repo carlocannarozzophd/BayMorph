@@ -462,7 +462,9 @@ def _check_chain(products: Mapping[str, StageProduct]) -> None:
         if stored is None:
             raise ValueError(
                 "The fitting mask used a curated mask, and the store holds no "
-                "curated_mask product. Save the curated mask with the products."
+                "curated_mask product. Save the curated mask with the products: "
+                "save_preparation(..., curated=curated_from_settings(settings, "
+                "opened, project_root=...))."
             )
 
         _require_same(FITTING_MASK_STAGE, "curated mask", named, stored.identity)
@@ -582,9 +584,10 @@ def save_preparation(
     The products must come from one opening, one target, one cutout, one sky
     and one noise model, as their records say. The state of every product in
     the store is read before anything is written: a product of the same
-    identity is kept as it is; a product of another identity, or an
-    incomplete one, is replaced only with ``overwrite``, and otherwise the
-    call stops before writing any product.
+    identity whose bytes pass the checks of the store is kept as it is; a
+    product of another identity, an incomplete one or a corrupt one is
+    replaced only with ``overwrite``, and otherwise the call stops before
+    writing any product.
 
     Parameters
     ----------
@@ -631,11 +634,13 @@ def save_preparation(
     for stage, product in products.items():
         status = store.status(stage, product.identity)
 
+        corrupt = False
+
         if status is ProductStatus.COMPLETE:
             try:
                 store.load(stage, identity=product.identity)
             except ProductError:
-                status = ProductStatus.INCOMPLETE
+                status, corrupt = ProductStatus.INCOMPLETE, True
 
         if status is ProductStatus.COMPLETE:
             actions[stage] = "kept"
@@ -644,7 +649,7 @@ def save_preparation(
         elif overwrite:
             actions[stage] = "replaced"
         else:
-            refused.append(f"{stage} ({status.value})")
+            refused.append(f"{stage} ({'corrupt' if corrupt else status.value})")
 
     if refused:
         raise FileExistsError(

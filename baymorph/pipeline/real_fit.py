@@ -574,11 +574,12 @@ def _sky_field_widths(
     fit using the field-separated kernel, from ``sky_field``, the field of
     :func:`_estimate_field`, at the maximum-likelihood estimate that
     :func:`baymorph.analysis.sky_field.sky_field_uncertainty` finds from the
-    posterior. The conditions of the data that stop them, a field that the
-    sky cannot give (``field_failure``), a posterior without a positive
-    standard deviation or a covariance that the image does not constrain,
-    give the status ``"failed"`` with the reason; any other error stops the
-    fit.
+    posterior. What stops them gives the status ``"failed"`` with the
+    reason: a field that the sky cannot give (``field_failure``), and every
+    ``ValueError`` of the widths, such as a posterior without a positive
+    standard deviation or a covariance that the image does not constrain;
+    the loader of the fit refuses such a fit unless told otherwise. Any other
+    error stops the fit.
     """
     from baymorph.analysis.sky_field import sky_field_uncertainty
     from baymorph.preparation.fit_inputs import field_calibration
@@ -755,8 +756,6 @@ class _PreparedOutputs:
         field_failure: str | None = None,
     ) -> _PreparedOutputs:
         """Return the outputs of a fit of these inputs and this configuration."""
-        from baymorph.preparation.fit_inputs import PSF_BINDING_WARNING
-
         fast = str(resolved["fit"].get("mode", "evidence")) == "fast"
         summary = _plain(inputs.provenance)
         used = int(likelihood_state.vecchia_factorization.max_neighbors)
@@ -796,11 +795,7 @@ class _PreparedOutputs:
             inputs=inputs,
             sky_field=sky_field,
             field_failure=field_failure,
-            notices=tuple(
-                notice
-                for notice in notices
-                if notice not in inputs.warnings or notice == PSF_BINDING_WARNING
-            ),
+            notices=tuple(dict.fromkeys(notices)),
         )
 
     def make_tree(self) -> None:
@@ -952,6 +947,15 @@ def _load_completed_prepared_fit(
             f"products of the preparation, so it is not reused. {advice}"
         )
 
+    if marker.get("sky_field") == "failed":
+        warnings.warn(
+            f"The finished fit of {model_name!r} in {completion_path.parent} is "
+            "reused, and the widths of its large-scale sky field, mandatory for "
+            f"this image, were not computed ({SKY_FIELD_FILE} says why).",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
     try:
         return _read_fit_products(paths, model_name)
     except (OSError, ValueError, KeyError) as exc:
@@ -1013,11 +1017,15 @@ def load_prepared_fit_products(
             "run_real_fit_from_preparation."
         )
 
-    _refuse_unreliable(paths, model_name, allow_unreliable=allow_unreliable)
+    if marker.get("status") == FIT_STATUS_UNRELIABLE and not allow_unreliable:
+        raise ValueError(
+            f"The fast fit of {model_name!r} in {paths['dir']} is marked "
+            "unreliable: its posterior approximation failed its checks. Run the "
+            "evidence mode for this target, or pass allow_unreliable=True to read "
+            "it anyway."
+        )
 
-    if paths["complete"].exists() and not allow_without_field_widths:
-        marker = json.loads(paths["complete"].read_text())
-
+    if not allow_without_field_widths:
         if marker.get("sky_field") == "failed":
             raise ValueError(
                 f"The fit of {model_name!r} in {paths['dir']} lacks the widths of "

@@ -412,8 +412,12 @@ products = run_real_fit_from_preparation(config, project_root=".")
 `<outputs.root>/<object.name>/preparation/`, relative to the project folder,
 after checking that the products come from one opening, one target, one
 cutout, one sky and one noise model; a product of the same identity already
-there is kept, and one of another identity is replaced only with
-`overwrite=True`, otherwise nothing is written. `run_real_fit_from_preparation`
+there is kept once its bytes pass the checks of the store, and one of another
+identity, or a corrupt one, is replaced only with `overwrite=True`, otherwise
+nothing is written. An image with a curated mask, `data.mask_path`, saves it
+too: `save_preparation(..., curated=curated)`, with the `CuratedMask` that
+`curated_from_settings`, in `baymorph.preparation.masks`, reads and that the
+cutout and the fitting mask took. `run_real_fit_from_preparation`
 reads the products back with `load_fit_inputs`, in
 `baymorph.preparation.fit_inputs`, which checks every byte of them, opens the
 image again from the `data` section and resolves the target again, and stops
@@ -426,7 +430,7 @@ same products into `<outputs.root>/<object.name>/fits/`, with a section
 it read, the sky, the noise, the gain and the PSF. A sampler checkpoint and the
 completion marker carry those identities: a fit is never resumed or reused on
 other products. `load_prepared_fit_products(config, model, project_root=...)`
-reads a fit back.
+reads a fit back, only when its completion marker names the products it read.
 
 What the fit takes from the products: the pixels of the cutout less the level
 of the sky at the target position; the fitting mask; the sky scale; the
@@ -437,7 +441,9 @@ uncertainty, which the products record, is not propagated. So the gain is not
 declared in the configuration: `fit.likelihood.effective_gain` is refused, and
 the gain is declared to the gain stage. The fit builds the nearest-neighbour
 factorization of the likelihood with 24 neighbours, whatever order the noise
-stage chose, and records both. The sections `simulation` and `diagnostics`
+stage chose, records both, and warns when the stage chose more. Every warning
+that the stages recorded is shown once when the fit starts and listed in
+`fit_summary.txt`. The sections `simulation` and `diagnostics`
 are refused, since this path runs no simulation and draws no figure: draw the
 figures from the products with the plotting functions. A folder that holds
 products of the preparation that `baymorph run` makes is refused too, so that
@@ -449,9 +455,10 @@ with the field measured on the square of the sky stage, and writes them to
 `sky_field_widths.json` beside the products of the model, with a section
 `sky_field` in `fit_summary.json`; they are the intervals of the reported
 values (see [Noise Models](../models/NOISE.md#widths-with-a-large-scale-sky-field)).
-When the sky of the image cannot give the field, the fit is completed with the
-status `failed` and its reason, and `load_prepared_fit_products` reads such a
-fit only with `allow_without_field_widths=True`.
+When the sky of the image or the fit cannot give the widths, the fit is
+completed with the status `failed` and its reason, a `RuntimeWarning` says
+so, and `load_prepared_fit_products` reads such a fit only with
+`allow_without_field_widths=True`.
 
 The PSF from a file is checked against the pixel scale of the image and, when
 it records one, against the target position; a PSF made from the stars is

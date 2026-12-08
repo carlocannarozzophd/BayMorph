@@ -93,6 +93,9 @@ def test_mandatory_widths_are_computed_and_recorded(fitted):
     for flag in record["flags"]:
         assert "Flag of the widths" in text
     assert summary["preparation"]["noise"]["field_widths_mandatory"] is True
+    assert summary["likelihood"]["correlation_estimator"] == (
+        "field_separated_sky_autocovariance_v1"
+    )
     assert "Sky-field widths: mandatory" in text
 
     if record["status"] == "computed":
@@ -228,8 +231,33 @@ def test_a_calibration_that_the_widths_would_refuse_stops_before_sampling(
     monkeypatch.setattr(real_fit, "make_sampler", never)
     config = _config()
     config["outputs"] = {**config["outputs"], "overwrite": True}
+    folder = _folder(project)
+    before = {
+        name: (folder / name).read_bytes()
+        for name in ("COMPLETE.json", "fit_summary.json")
+    }
 
     with pytest.raises(ValueError, match="counted twice"):
         real_fit.run_real_fit_from_preparation(config, project_root=project)
 
+    assert {name: (folder / name).read_bytes() for name in before} == before
+
     forget_kept_headers()
+
+
+def test_each_flag_of_the_widths_has_its_line():
+    lines = real_fit._sky_field_text(
+        {
+            "status": "computed",
+            "widths": {"re": 0.5},
+            "widths_over_posterior": {"re": 1.25},
+            "flags": ["estimate_not_converged", "field_length_at_bound"],
+        }
+    )
+
+    assert (
+        "Flag of the widths: the search for the maximum-likelihood estimate did "
+        "not converge"
+    ) in lines
+    assert "Flag of the widths: the length of the field ended on a bound" in lines
+    assert lines[-1] == f"Limit: {real_fit.SKY_FIELD_LIMIT}"

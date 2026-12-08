@@ -29,9 +29,11 @@ and the project follows Semantic Versioning in spirit.
   a warning when it chose more; when the noise stage uses the
   `field_separated` kernel, the widths of a large-scale sky field are computed
   for every model and written to `sky_field_widths.json`, and a fit whose
-  widths the sky of its image cannot give is written with the status
-  `failed`, which `load_prepared_fit_products` reads only when told to. The
-  runner and the command line are unchanged.
+  widths cannot be computed is written with the status `failed`, with a
+  warning, which `load_prepared_fit_products` reads only when told to. The
+  warnings of the stages are shown when the fit starts. `CuratedMask` gains
+  `product()`, so that a curated mask is saved with the products. The runner
+  and the command line are unchanged.
 * The diagnostics of a fast fit record the precision of the ends of its
   credible intervals under `precision`: the ratio of the calibrated error of
   each end to the half-width of its interval, for every parameter, the

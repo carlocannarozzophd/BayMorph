@@ -121,9 +121,10 @@ def write_psf_file(folder: Path, psf_reference) -> Path:
     return path
 
 
-CURATED_BOX = (slice(330, 341), slice(320, 351))
+CURATED_BOX = (slice(226, 234), slice(168, 184))
 """The pixels that the curated mask of :func:`build_chain` excludes, rows and
-columns of the whole image, far from the galaxy."""
+columns of the whole image, 128 pixels inside the cutout of the chain, which
+spans 165 to 236 on both axes."""
 
 
 def write_curated_mask(root: Path, box=CURATED_BOX, name: str = "mask.fits") -> Path:
