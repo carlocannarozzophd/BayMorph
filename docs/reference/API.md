@@ -513,7 +513,8 @@ so, and `load_prepared_fit_products` reads such a fit only with
 `allow_without_field_widths=True`.
 
 The PSF from a file is checked against the pixel scale of the image and, when
-it records one, against the target position; a PSF made from the stars is
+it records one, against the target position; without one, the fit warns that
+the PSF is bound by its pixel scale alone. A PSF made from the stars is
 checked against the pixels of the opening and the segments of the cutout when
 it was made from them, and otherwise the script that made it answers for it,
 which the summary says with a warning.

@@ -17,7 +17,10 @@ are written into the copy as products whose records differ. The tests check:
   verdicts, or does not show it to be the first order that passes, or when
   the configuration states an order; the gain of the gain stage, the strict
   ``fit.likelihood`` section, and the calibration that the widths of a
-  large-scale sky field take.
+  large-scale sky field take, without which a product that makes them
+  mandatory is refused before any output;
+- the binding of the PSF to the image, with the warning of a PSF from a file
+  that is bound by its pixel scale alone.
 """
 
 from __future__ import annotations
@@ -771,7 +774,11 @@ def test_the_likelihood_section_holds_only_what_the_fit_reads(
 def test_the_field_calibration_is_that_of_the_field_separated_kernel(project):
     inputs = adapter.load_fit_inputs(CONFIG, project_root=project)
 
-    with pytest.raises(ValueError, match="hold only for the field-separated"):
+    with pytest.raises(
+        ValueError,
+        match="The fit uses the autocovariance kernel: the widths of the "
+        "large-scale sky field hold only for the field-separated kernel.",
+    ):
         adapter.field_calibration(inputs)
 
     def separated(record, arrays):
@@ -809,6 +816,64 @@ def test_the_field_calibration_is_that_of_the_field_separated_kernel(project):
     with pytest.raises(ValueError, match="counted twice"):
         _require_field_separated(likelihood, autocovariance)
 
+    # Inputs of the field-separated kernel without its calibration, which
+    # load_fit_inputs never returns: the message says that the calibration
+    # is missing, not that the kernel is another.
+    with pytest.raises(ValueError) as refusal:
+        adapter.field_calibration(dataclasses.replace(inputs, field_calibration=None))
+
+    assert str(refusal.value) == (
+        "The fit uses the field-separated kernel, and the noise product holds no "
+        "accepted calibration of it, which the widths of the large-scale sky "
+        "field take. Run the noise stage again (measure_noise) and save its "
+        "product with save_preparation."
+    )
+
+
+@pytest.mark.parametrize("as_the_stage_records_it", [False, True])
+def test_mandatory_widths_without_their_calibration_are_refused_before_any_output(
+    project, as_the_stage_records_it
+):
+    # The noise stage stops when the kernel that its rule needs was rejected,
+    # so a product that makes the widths of the large-scale sky field
+    # mandatory holds the accepted calibration of the field-separated kernel.
+    # One edited to lack it, rejected with its metadata kept or as the stage
+    # records a rejection, without metadata, is refused when it is read, and
+    # a fit of it stops before it writes anything.
+    def change(record, arrays):
+        record["kernel"]["estimator"] = "field_separated"
+        record["kernel"]["field_widths_mandatory"] = True
+        record["kernel"]["trigger"] = ["plateau"]
+        arrays["kernel"] = arrays["kernel_field_separated"]
+
+        if as_the_stage_records_it:
+            record["calibrations"]["field_separated"] = {
+                "status": "rejected",
+                "message": "The sky region was rejected.",
+            }
+        else:
+            record["calibrations"]["field_separated"]["status"] = "rejected"
+
+    _rewrite(project, "noise", change)
+
+    with pytest.raises(ValueError) as refusal:
+        adapter.load_fit_inputs(CONFIG, project_root=project)
+
+    assert str(refusal.value) == (
+        "The noise product makes the widths of the large-scale sky field "
+        "mandatory, and it holds no accepted calibration of the field-separated "
+        "kernel, which those widths take (its status: 'rejected'). The noise "
+        "stage never makes such a product, since it stops when the kernel that "
+        "its rule needs was rejected. Run the noise stage again (measure_noise) "
+        "and save its product with save_preparation."
+    )
+
+    with pytest.raises(ValueError) as fit_refusal:
+        real_fit.run_real_fit_from_preparation(_fit_config(), project_root=project)
+
+    assert str(fit_refusal.value) == str(refusal.value)
+    assert not (project / "runs" / "galaxy" / "fits").exists()
+
 
 def test_a_psf_from_a_file_of_another_image_is_refused(project):
     def change(record, arrays):
@@ -818,6 +883,28 @@ def test_a_psf_from_a_file_of_another_image_is_refused(project):
 
     with pytest.raises(ValueError, match="another image"):
         adapter.load_fit_inputs(CONFIG, project_root=project)
+
+
+def test_a_psf_from_a_file_without_a_target_position_is_read_with_a_warning(
+    project,
+):
+    # The PSF of the chain records the target position; without it, the PSF
+    # is bound by its pixel scale alone, which the inputs record and whose
+    # warning they carry, so that the fit shows it when it starts.
+    inputs = adapter.load_fit_inputs(CONFIG, project_root=project)
+
+    assert inputs.provenance["psf"]["bound"] == adapter.BOUND_BY_SCALE_AND_TARGET
+    assert adapter.PSF_SCALE_BINDING_WARNING not in inputs.warnings
+
+    def change(record, arrays):
+        record["position"]["target"] = None
+
+    _rewrite(project, "psf", change)
+    inputs = adapter.load_fit_inputs(CONFIG, project_root=project)
+
+    assert inputs.provenance["psf"]["bound"] == adapter.BOUND_BY_SCALE
+    assert inputs.warnings.count(adapter.PSF_SCALE_BINDING_WARNING) == 1
+    assert adapter.PSF_SCALE_BINDING_WARNING in inputs.provenance["warnings"]
 
 
 def test_a_check_of_another_psf_is_not_read(project):
@@ -971,7 +1058,7 @@ def test_the_binding_of_the_psf_follows_its_record():
     ) == (adapter.BOUND_BY_SCALE_AND_TARGET, [])
     assert adapter._psf_binding(from_file(0.2, None), opened, segments, target) == (
         adapter.BOUND_BY_SCALE,
-        [],
+        [adapter.PSF_SCALE_BINDING_WARNING],
     )
 
     with pytest.raises(ValueError, match="target position"):

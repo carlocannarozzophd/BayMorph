@@ -4,9 +4,10 @@ The chain of :mod:`preparation_chain` runs once; its noise product is then
 rewritten to use the field-separated kernel, as the noise stage does when its
 plateau test fires, which makes the widths mandatory. One fast fit of that
 project checks that the widths are computed and recorded; the cases in which
-they cannot be computed are checked through a second fit, on the functions
-that compute them and on the loader of the fit, and an error of the code is
-checked to stop the fit.
+they cannot be computed are checked through a second fit, through a field
+that the sky cannot give followed from the start of a fit to its reuse, on
+the functions that compute them and on the loader of the fit, and an error of
+the code is checked to stop the fit.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import copy
 import json
 import shutil
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -24,9 +26,46 @@ from baymorph.pipeline import real_fit
 from baymorph.preparation import fit_inputs as adapter
 from baymorph.preparation.opening import forget_kept_headers
 from baymorph.preparation.store import StageProduct
+from baymorph.results import EvidenceEstimate, InferenceResult
 from baymorph.results.samples import PosteriorSamples
 
 from preparation_chain import CONFIG, FIT, build_chain  # noqa: E402
+
+
+class _PriorDraws:
+    """A sampler whose posterior is drawn from the prior, so that a fit runs
+    to its end in a moment."""
+
+    def __init__(self, config, *, problem):
+        self.config = dict(config)
+        self.problem = problem
+
+    def fit(self, progress_label=None):
+        rng = np.random.default_rng(11)
+        names = list(self.problem.parameter_names)
+        cube = rng.uniform(0.3, 0.7, size=(80, len(names)))
+        posterior = PosteriorSamples(
+            samples=np.array([self.problem.prior_transform(row) for row in cube]),
+            weights=np.ones(80),
+            parameter_names=names,
+            log_likelihood=-np.sum((cube - 0.5) ** 2, axis=1),
+        )
+
+        return InferenceResult(
+            posterior=posterior,
+            evidence=EvidenceEstimate(
+                logz=-1234.5,
+                method="nautilus",
+                uncertainty=0.25,
+                uncertainty_kind="bootstrap",
+            ),
+            diagnostics={},
+            provenance={
+                "sampler": {
+                    key: value for key, value in self.config.items() if key != "init"
+                }
+            },
+        )
 
 
 def _config() -> dict:
@@ -137,6 +176,100 @@ def test_widths_that_the_sky_cannot_give_are_recorded_as_failed(fitted, monkeypa
         "NOT computed"
         in real_fit._sky_field_text(real_fit._sky_field_summary(record))[0]
     )
+
+
+def test_a_field_that_the_sky_cannot_give_completes_the_fit_as_failed(
+    fitted, tmp_path, monkeypatch
+):
+    # From the start of a fit to its reuse: the field is fitted before any
+    # output, and the sky of the image cannot give it, a condition of the
+    # data. The fit warns of it when it starts, runs, with a sampler that
+    # draws the posterior from the prior, and is completed with the status
+    # failed and its reason; the loader reads it only when told to, and a
+    # second run reuses it without fitting again, with a warning.
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(fitted[0], project)
+    shutil.rmtree(project / "runs" / "galaxy" / "fits")
+    reason = (
+        "The field cannot be fitted to the sky of the image: Fewer than three "
+        "lag lengths of the region"
+    )
+
+    def fails(*args, **kwargs):
+        raise ValueError("Fewer than three lag lengths of the region")
+
+    monkeypatch.setattr(sky_field_module, "estimate_sky_field", fails)
+    monkeypatch.setattr(real_fit, "make_sampler", _PriorDraws)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        products = real_fit.run_real_fit_from_preparation(
+            _config(), project_root=project
+        )
+
+    folder = _folder(project)
+    marker = json.loads((folder / "COMPLETE.json").read_text())
+    summary = json.loads((folder / "fit_summary.json").read_text())
+    record = json.loads((folder / real_fit.SKY_FIELD_FILE).read_text())
+    text = (folder / "fit_summary.txt").read_text()
+    messages = [str(item.message) for item in caught if item.category is RuntimeWarning]
+
+    assert record == {"status": "failed", "reason": reason}
+    assert marker["sky_field"] == summary["sky_field"]["status"] == "failed"
+    assert marker["status"] == real_fit.FIT_STATUS_COMPLETE
+    assert (
+        "Sky-field widths: mandatory and NOT computed; the intervals are those of "
+        f"the posterior only: {reason}"
+    ) in text
+    assert (
+        "The widths of the large-scale sky field are mandatory for this image and "
+        f"will not be computed: {reason}"
+    ) in messages
+    assert (
+        "The widths of the large-scale sky field of 'single_sersic' are mandatory "
+        f"and were not computed: {reason}"
+    ) in messages
+
+    with pytest.raises(ValueError, match="allow_without_field_widths"):
+        real_fit.load_prepared_fit_products(
+            _config(), "single_sersic", project_root=project, allow_unreliable=True
+        )
+
+    loaded = real_fit.load_prepared_fit_products(
+        _config(),
+        "single_sersic",
+        project_root=project,
+        allow_unreliable=True,
+        allow_without_field_widths=True,
+    )
+
+    def no_fit(**kwargs):
+        raise AssertionError("the finished fit was fitted again")
+
+    monkeypatch.setattr(real_fit, "_execute_single_model_fit", no_fit)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        reused = real_fit.run_real_fit_from_preparation(_config(), project_root=project)
+
+    messages = [str(item.message) for item in caught if item.category is RuntimeWarning]
+    end = (
+        " is reused, and the widths of its large-scale sky field, mandatory for "
+        f"this image, were not computed ({real_fit.SKY_FIELD_FILE} says why)."
+    )
+
+    assert any(
+        message.startswith("The finished fit of 'single_sersic' in ")
+        and message.endswith(end)
+        for message in messages
+    )
+
+    for read in (loaded, reused):
+        assert read.model_name == "single_sersic"
+        assert read.chi2 == products.chi2
+
+    forget_kept_headers()
 
 
 def test_a_fit_without_its_mandatory_widths_is_read_only_when_allowed(fitted, tmp_path):

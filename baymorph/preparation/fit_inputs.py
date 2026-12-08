@@ -263,6 +263,15 @@ PSF_BINDING_WARNING = (
 )
 """The warning of a PSF made from the stars that is bound by the script."""
 
+PSF_SCALE_BINDING_WARNING = (
+    "The PSF from a file records no target position, so it is bound to this "
+    "image by its pixel scale alone: a PSF made for another image of the same "
+    "pixel scale would pass as well. Make the PSF again with the target "
+    "position (target_position of psf_from_file), so that the fit checks it "
+    "against the target."
+)
+"""The warning of a PSF from a file that is bound by its pixel scale alone."""
+
 BOUND_BY_IDENTITY = "by identity"
 BOUND_BY_SCALE_AND_TARGET = "by its pixel scale and target position"
 BOUND_BY_SCALE = "by its pixel scale"
@@ -270,8 +279,9 @@ BOUND_BY_SCRIPT = "by the script"
 """How the PSF is bound to the image. A PSF made from the stars whose record
 names the digests of the pixels of this opening and of the segments of this
 cutout is bound by identity; a PSF from a file is bound by the pixel scale of
-the image and, when it records one, by the target position; otherwise the
-script that made the PSF answers for it."""
+the image and, when it records one, by the target position, and by its pixel
+scale alone, with :data:`PSF_SCALE_BINDING_WARNING`, when it records none;
+otherwise the script that made the PSF answers for it."""
 
 
 # --- The namespace ------------------------------------------------------------
@@ -1122,6 +1132,8 @@ def _psf_binding(
             )
 
         if position is None:
+            warnings.append(PSF_SCALE_BINDING_WARNING)
+
             return BOUND_BY_SCALE, warnings
 
         return BOUND_BY_SCALE_AND_TARGET, warnings
@@ -1148,7 +1160,10 @@ def load_fit_inputs(
     both must give the identities stored; the records must name the same
     upstream products; every key of the configuration must agree with the
     products (:data:`AGREEMENT`); the PSF from a file must be that of the
-    pixel scale of the image and, when it records one, of the target position.
+    pixel scale of the image and, when it records one, of the target position,
+    and one that records none is read with a warning; a noise product that
+    makes the widths of the large-scale sky field mandatory must hold the
+    accepted calibration of the field-separated kernel, which they take.
 
     Parameters
     ----------
@@ -1170,7 +1185,8 @@ def load_fit_inputs(
         If a product, the image or the project folder is missing.
     ValueError
         If the products are corrupt, of another version, do not belong
-        together, or disagree with the configuration.
+        together, disagree with the configuration, or make the widths of the
+        large-scale sky field mandatory without the calibration they take.
     """
     settings = _settings(config)
     root = _project_root(project_root)
@@ -1335,14 +1351,33 @@ def load_fit_inputs(
             "kernel. Prepare the image again."
         )
 
+    calibrations = noise_product.record.get("calibrations")
+    calibration = (
+        calibrations.get("field_separated")
+        if isinstance(calibrations, Mapping)
+        else None
+    )
+    status = calibration.get("status") if isinstance(calibration, Mapping) else None
+    metadata = calibration.get("metadata") if isinstance(calibration, Mapping) else None
+    field_calibration = (
+        dict(metadata)
+        if status == "accepted" and isinstance(metadata, Mapping)
+        else None
+    )
+
+    if mandatory and field_calibration is None:
+        raise ValueError(
+            "The noise product makes the widths of the large-scale sky field "
+            "mandatory, and it holds no accepted calibration of the "
+            "field-separated kernel, which those widths take (its status: "
+            f"{status!r}). The noise stage never makes such a product, since it "
+            "stops when the kernel that its rule needs was rejected. Run the "
+            "noise stage again (measure_noise) and save its product with "
+            "save_preparation."
+        )
+
     used = _record_value(
         noise_product.record, ("calibrations", estimator, "metadata"), NOISE_STAGE
-    )
-    calibration = noise_product.record.get("calibrations", {}).get("field_separated")
-    field_calibration = (
-        dict(calibration["metadata"])
-        if isinstance(calibration, Mapping) and calibration.get("status") == "accepted"
-        else None
     )
     order = _record_value(noise_product.record, ("order", "chosen"), NOISE_STAGE)
     order_record = _record_value(noise_product.record, ("order",), NOISE_STAGE)
@@ -1665,12 +1700,21 @@ def field_calibration(inputs: FitInputs) -> CorrelatedGaussianNoiseCalibration:
     Raises
     ------
     ValueError
-        If the kernel of the fit is not the field-separated one.
+        If the kernel of the fit is not the field-separated one, or the noise
+        product holds no accepted calibration of it.
     """
-    if inputs.estimator != "field_separated" or inputs.field_calibration is None:
+    if inputs.estimator != "field_separated":
         raise ValueError(
             f"The fit uses the {inputs.estimator} kernel: the widths of the "
             "large-scale sky field hold only for the field-separated kernel."
+        )
+
+    if inputs.field_calibration is None:
+        raise ValueError(
+            "The fit uses the field-separated kernel, and the noise product holds "
+            "no accepted calibration of it, which the widths of the large-scale "
+            "sky field take. Run the noise stage again (measure_noise) and save "
+            "its product with save_preparation."
         )
 
     return CorrelatedGaussianNoiseCalibration(

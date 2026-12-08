@@ -3,14 +3,15 @@
 One chain of the stages runs once for the module (:mod:`preparation_chain`);
 each test works on a copy of its project. The tests check that the fit runs
 on the products in the fast mode and records them, reuses a finished fit only
-on the same products, refuses what this path does not read before writing
-anything, builds the order of the factorization that the noise stage chose
-when the configuration states no likelihood, records the factorization check
-after each fit and warns of the factors outside its tolerance without
-stopping the fit, signs its checkpoint with the identities of the products
-and the fingerprint of the factorization, resolves its ``fit`` section as the
-reader of the runner does, and that the stages can be imported before the
-fit.
+on the same products, also through a configuration in a YAML file, resumes an
+interrupted evidence fit only on the same products, fits two models and
+compares them, refuses what this path does not read before writing anything,
+builds the order of the factorization that the noise stage chose when the
+configuration states no likelihood, records the factorization check after
+each fit and warns of the factors outside its tolerance without stopping the
+fit, signs its checkpoint with the identities of the products and the
+fingerprint of the factorization, resolves its ``fit`` section as the reader
+of the runner does, and that the stages can be imported before the fit.
 """
 
 from __future__ import annotations
@@ -32,7 +33,12 @@ import yaml
 import baymorph.analysis.factorization_widths as factorization_widths_module
 from baymorph.likelihood.vecchia_gaussian import build_vecchia_factorization
 from baymorph.pipeline import real_fit
-from baymorph.pipeline.config import load_config, resolve_config, resolve_fit_section
+from baymorph.pipeline.config import (
+    DEFAULT_CONFIG,
+    load_config,
+    resolve_config,
+    resolve_fit_section,
+)
 from baymorph.pipeline.vecchia_factorization import DEFAULT_MIN_CONDITIONAL_VARIANCE
 from baymorph.preparation import fit_inputs as adapter
 from baymorph.preparation.noise import VECCHIA_TOLERANCE, order_templates
@@ -227,6 +233,52 @@ class _UnreliableDraws(_PriorDraws):
         )
 
 
+class _CheckpointedDraws(_PriorDraws):
+    """The draws of :class:`_PriorDraws`, after writing a file where Nautilus
+    keeps its checkpoint, as a run of the evidence mode leaves one."""
+
+    def fit(self, progress_label=None):
+        Path(self.config["init"]["filepath"]).write_bytes(b"a checkpoint")
+
+        return super().fit(progress_label)
+
+
+class _ModelDraws(_PriorDraws):
+    """The draws of :class:`_PriorDraws`, with the evidence -1234.5 - d/2 for
+    a model of d parameters, so that two models have different evidences."""
+
+    def fit(self, progress_label=None):
+        result = super().fit(progress_label)
+
+        return InferenceResult(
+            posterior=result.posterior,
+            evidence=EvidenceEstimate(
+                logz=-1234.5 - 0.5 * len(self.problem.parameter_names),
+                method="nautilus",
+                uncertainty=0.25,
+                uncertainty_kind="bootstrap",
+            ),
+            diagnostics={},
+            provenance=result.provenance,
+        )
+
+
+def _evidence_config() -> dict:
+    """Return the configuration of the chain with an evidence fit whose signed
+    checkpoint lies in the folder of its model."""
+    config = _config()
+    del config["fit"]["fast"]
+    config["fit"]["mode"] = "evidence"
+    config["fit"]["sampler"] = {
+        "name": "nautilus",
+        "seed": 5,
+        "init": {"n_live": 100, "filepath": "auto"},
+        "execution": {"processes": 1, "progress": False},
+    }
+
+    return config
+
+
 # --- The fit ---------------------------------------------------------------------
 
 
@@ -415,6 +467,174 @@ def test_a_finished_fit_is_reused_only_on_the_same_products(project, monkeypatch
 
     with pytest.raises(FileExistsError, match="on other products"):
         real_fit.run_real_fit_from_preparation(_config(), project_root=project)
+
+
+def test_a_fit_is_reused_and_read_back_through_a_yaml_configuration(
+    fitted, project, tmp_path, monkeypatch
+):
+    # The configuration of the module's fit, written to a YAML file and given
+    # by its path: the finished fit is reused without fitting again, and the
+    # loader reads it back.
+    _, products = fitted
+    path = tmp_path / "fit_config.yaml"
+    path.write_text(yaml.safe_dump(_config(), sort_keys=False))
+
+    def no_fit(**kwargs):
+        raise AssertionError("the finished fit was fitted again")
+
+    monkeypatch.setattr(real_fit, "_execute_single_model_fit", no_fit)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        reused = real_fit.run_real_fit_from_preparation(path, project_root=project)
+
+    loaded = real_fit.load_prepared_fit_products(
+        path, "single_sersic", project_root=project, allow_unreliable=True
+    )
+
+    for read in (reused, loaded):
+        assert read.model_name == "single_sersic"
+        assert read.chi2 == products.chi2
+        assert np.array_equal(read.best_model_image, products.best_model_image)
+
+
+def test_an_interrupted_evidence_fit_resumes_only_on_the_same_products(
+    chain, tmp_path, monkeypatch
+):
+    # An evidence fit leaves its signed checkpoint, written here by a sampler
+    # that draws the posterior from the prior, and is interrupted before its
+    # completion marker. Run again on the same products, it is not refused
+    # and completes. After one product of the preparation is saved again with
+    # other bytes under its identity, its manifest differs, and so does the
+    # signature of the problem: the run is refused before any of the products
+    # of the fit changes, and no marker is written.
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    monkeypatch.setattr(real_fit, "make_sampler", _CheckpointedDraws)
+    config = _evidence_config()
+    folder = project / "runs" / "galaxy" / "fits" / "single_sersic"
+    signature = folder / "nautilus_checkpoint.hdf5.target.json"
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        real_fit.run_real_fit_from_preparation(config, project_root=project)
+        signed = signature.read_bytes()
+        (folder / "COMPLETE.json").unlink()
+        resumed = real_fit.run_real_fit_from_preparation(config, project_root=project)
+
+    marker = json.loads((folder / "COMPLETE.json").read_text())
+
+    assert (folder / "nautilus_checkpoint.hdf5").is_file()
+    assert signature.read_bytes() == signed
+    assert resumed.model_name == "single_sersic"
+    assert marker["status"] == real_fit.FIT_STATUS_COMPLETE
+
+    (folder / "COMPLETE.json").unlink()
+    store = adapter.preparation_store(CONFIG, project_root=project)
+    gain = store.load("gain")
+    record = json.loads(json.dumps(dict(gain.record), default=dict))
+    record["warnings"] = list(record.get("warnings", [])) + ["other bytes"]
+    store.save(
+        StageProduct(
+            stage="gain", version=gain.version, identity=gain.identity, record=record
+        ),
+        overwrite=True,
+    )
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+
+        with pytest.raises(RuntimeError) as refusal:
+            real_fit.run_real_fit_from_preparation(config, project_root=project)
+
+    assert "Nautilus checkpoint does not match the current scientific problem" in (
+        str(refusal.value)
+    )
+    assert "was refused before any of its products changed" in str(refusal.value)
+    assert not (folder / "COMPLETE.json").exists()
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+    forget_kept_headers()
+
+
+def test_two_models_are_compared_and_both_fits_are_then_reused(
+    chain, tmp_path, monkeypatch
+):
+    # Two models in the evidence mode, with a sampler that draws the posterior
+    # from the prior and gives a model of d parameters the evidence
+    # -1234.5 - d/2: both fits are marked with the products they read, the
+    # comparison is written from their evidences, and a second call reuses
+    # both fits without fitting again and writes the same comparison.
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    monkeypatch.setattr(real_fit, "make_sampler", _ModelDraws)
+    config = _evidence_config()
+    priors = copy.deepcopy(DEFAULT_CONFIG["fit"]["priors"]["double_sersic"])
+
+    for name in ("flux_bulge", "flux_disk"):
+        priors[name] = {"type": "log_uniform", "lower": 100.0, "upper": 1.0e5}
+
+    for name, reference in (("x0", "target_x"), ("y0", "target_y")):
+        priors[name] = {
+            "type": "uniform",
+            "lower": -3.0,
+            "upper": 3.0,
+            "relative_to": reference,
+        }
+
+    config["fit"]["priors"]["double_sersic"] = priors
+    config["fit"]["models"] = ["single_sersic", "double_sersic"]
+    config["fit"]["comparison"] = {"enabled": True, "metric": "bayes_factor"}
+    fits = project / "runs" / "galaxy" / "fits"
+    comparison = project / "runs" / "galaxy" / "model_comparison" / "bayes_factor.json"
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        products = real_fit.run_real_fit_from_preparation(config, project_root=project)
+
+    markers = {
+        name: json.loads((fits / name / "COMPLETE.json").read_text())
+        for name in ("single_sersic", "double_sersic")
+    }
+    logz = {
+        name: -1234.5 - 0.5 * len(products[name].posterior.posterior.parameter_names)
+        for name in markers
+    }
+    record = json.loads(comparison.read_text())
+    delta = logz["double_sersic"] - logz["single_sersic"]
+
+    assert sorted(products) == ["double_sersic", "single_sersic"]
+    assert logz["double_sersic"] != logz["single_sersic"]
+
+    for marker in markers.values():
+        assert marker["status"] == real_fit.FIT_STATUS_COMPLETE
+        assert marker["preparation"]["kind"] == "stages"
+        assert marker["preparation"] == markers["single_sersic"]["preparation"]
+
+    assert {name: marker["logz"] for name, marker in markers.items()} == logz
+    assert record["logz"] == logz
+    assert record["delta_logz"] == {"double_sersic_minus_single_sersic": delta}
+    assert record["log_bayes_factor"] == {"double_sersic_over_single_sersic": delta}
+    assert record["bayes_factor"]["double_sersic_over_single_sersic"] == (
+        pytest.approx(np.exp(delta), rel=1e-12)
+    )
+
+    written = comparison.read_bytes()
+
+    def no_fit(**kwargs):
+        raise AssertionError("a finished fit was fitted again")
+
+    monkeypatch.setattr(real_fit, "_execute_single_model_fit", no_fit)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        reused = real_fit.run_real_fit_from_preparation(config, project_root=project)
+
+    assert sorted(reused) == ["double_sersic", "single_sersic"]
+    assert comparison.read_bytes() == written
+    forget_kept_headers()
 
 
 def test_the_old_loader_never_reloads_a_fit_of_this_path(fitted):
