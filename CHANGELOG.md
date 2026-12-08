@@ -418,26 +418,26 @@ and the project follows Semantic Versioning in spirit.
   versions keep the old rendering. The noise-equivalent area of a Gaussian
   PSF in the observation advisor now includes the pixel too: 7.5 % larger
   at 2.5 px FWHM, 12 % at 2 px and 26 % at 1.5 px.
-* A sky without noise stored in double precision, as in a mock image, now
-  has a scale of 0 on every platform: in `estimate_background_constant`, in
-  the far sky of the cutout stage and in `sky_scale`, which then stops with
-  its own message, "The sky region holds no noise". Fitted with a plane, such
-  a sky scatters only by the rounding of its values and of the fit, which
-  some linear-algebra libraries make a few units in the last place: the
-  clipping took that rounding for noise, and on those libraries the
+* A sky without noise stored in double precision, as in a mock image, now has
+  a scale of 0 on every platform: in `estimate_background_constant` with
+  `detrend=True`, in the far sky of the cutout stage and in `sky_scale`, which
+  then stops with its own message, "The sky region holds no noise". Fitted
+  with a plane, such a sky scatters only by the rounding of its values and of
+  the fit, which some linear-algebra libraries make a few units in the last
+  place: the clipping took that rounding for noise, and on those libraries the
   truncation correction could not invert the clip and stopped with a message
   about the correction instead. The clipping now stops once the scatter does
-  not exceed a bound on that rounding, the machine epsilon times the number
-  of values times their largest absolute value (`rounding_tolerance`, in
+  not exceed a bound on that rounding, the machine epsilon times the number of
+  values times their largest absolute value (`rounding_tolerance`, in
   `baymorph.stats.robust`), the bound that the sky plane of the detection and
-  `sky_scale` already applied, and no correction is made. Values whose
-  scatter stays above the bound through the clipping give the same results
-  as before. A noise below it, under about 1e-11 of the largest absolute
-  value in a sky of 40 000 pixels, which only values in double precision can
-  hold, is now taken for rounding too, as `sky_scale` already took it. A sky
-  without noise that varies across its region, such as a tilted plane,
-  stored in single precision as in a mock written as 32-bit floats, still
-  scatters by the rounding of its values to 32 bits, far above the bound, and
+  `sky_scale` already applied, and no correction is made. Values whose scatter
+  stays above the bound through the clipping give the same results as before.
+  A noise below it, under about 1e-11 of the largest absolute value in a sky
+  of 40 000 pixels, which only values in double precision can hold, is now
+  taken for rounding too, as `sky_scale` already took it. A sky without noise
+  that varies across its region, such as a tilted plane, stored in single
+  precision as in a mock written as 32-bit floats, still scatters about its
+  plane by the rounding of its values to 32 bits, far above the bound, and
   keeps a small positive scale.
 * A star of a PSF made from the stars is no longer lost when its centre lies
   in a pixel next to that of its listed position. Each star is cut on a

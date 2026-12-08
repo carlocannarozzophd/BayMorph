@@ -350,7 +350,8 @@ def estimate_background_constant(
         noise is 0.0 when the scatter of the surviving values about the
         constant or the plane does not exceed the tolerance for the rounding
         of the fit (:func:`baymorph.stats.robust.rounding_tolerance`), as for
-        an image without noise stored in double precision.
+        a flat image without noise, or for a plane without noise stored in
+        double precision and fitted with ``detrend``.
 
     Raises
     ------
@@ -383,15 +384,17 @@ def estimate_background_constant(
     both cases. Detrending changes how the scale is measured, not what is
     subtracted.
 
-    Values without noise in double precision, such as the pixels of a plane,
-    still scatter about their fit by the rounding of the values and of the
-    fit, a few units in the last place, and by how much depends on the
-    platform. The clipping stops once only that rounding is left and never
-    clips it, since the truncation correction may fail to invert a clip of
-    rounding; the noise is then 0.0 on every platform, without a correction.
-    Values without noise that vary, such as those of a tilted plane, rounded to
-    single precision as in an image stored as 32-bit floats, scatter by that
-    rounding, far above the tolerance, and give a small positive noise.
+    Values without noise in double precision, such as the pixels of a plane
+    fitted with ``detrend``, still scatter about their fit by the rounding of
+    the values and of the fit, a few units in the last place, and by how much
+    depends on the platform. The clipping stops once only that rounding is
+    left and never clips it, since the truncation correction may fail to
+    invert a clip of rounding; the noise is then 0.0 on every platform,
+    without a correction. Values without noise that vary, such as those of a
+    tilted plane, rounded to single precision as in an image stored as 32-bit
+    floats, scatter about the plane of ``detrend`` by that rounding, far above
+    the tolerance, and give a small positive noise; without ``detrend`` their
+    variation counts as noise.
     """
     if noise_method not in _NOISE_METHODS:
         raise ValueError(f"Unknown noise estimation method: {noise_method!r}")
