@@ -133,7 +133,7 @@ STAGE_VERSIONS: Mapping[str, int] = MappingProxyType(
         EXCLUDED_STAGE: 1,
         SKY_STAGE: 1,
         FITTING_MASK_STAGE: 1,
-        NOISE_STAGE: 1,
+        NOISE_STAGE: 2,
         GAIN_STAGE: 1,
         PSF_STAGE: 1,
         PSF_CHECK_STAGE: 1,

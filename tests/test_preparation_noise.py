@@ -25,7 +25,10 @@ answers they build:
   whose orientation the computation tells apart, and the factors of a diffuse
   kernel against an independent computation of the same quantities; the
   factorization of the factors is the one that the likelihood builds; the
-  share of an order over its accepted replica kernels;
+  share of an order over its accepted replica kernels; the bounds on both
+  sides on the kernel, whose lower bound stops the diffuse kernel at the
+  last order, and the upper bound alone on the replica kernels, which a
+  band-limited replica tells apart from bounds on both sides;
 - the block bootstrap of white noise against its analytic spread, and the
   blocks it leaves out;
 - a region of the sky too thin for the field-separated estimator, which is
@@ -928,6 +931,65 @@ def test_the_diffuse_kernel_reproduces_the_factors_of_the_constant() -> None:
         assert factors["constant"] == pytest.approx(expected, abs=DIFFUSE_TOLERANCE)
 
 
+def test_the_lower_bound_on_the_kernel_stops_the_diffuse_kernel() -> None:
+    # The diffuse kernel of DIFFUSE_FACTORS on 128 x 128 valid pixels, with
+    # the constant template alone and the kernel as its own replica. Its
+    # factor falls from 1.548 at 24 to 0.930 at 96: above 1.05 at the first
+    # three orders, and at 96 below 1.05 but also below 1 / 1.05 = 0.952, so
+    # the fit would report widths 7.5 per cent too wide. A bound above alone
+    # chose 96; with the bounds on both sides no order passes, and at 96 the
+    # lower bound alone stops it. With a tolerance of 1.10 the factor at 96
+    # lies within [1 / 1.10, 1.10] while those of the lower orders stay above
+    # 1.10, so the same kernel chooses 96, and the record holds the smallest
+    # and the largest factor of every order tried. The factors of the record
+    # and of the message are those of order_factors, compared exactly; the
+    # factor at 96 lies 0.022 below 1 / 1.05 and 0.021 above 1 / 1.10,
+    # margins far above its rounding.
+    kernel = np.full((17, 17), 0.01)
+    kernel[8, 8] = 1.0
+    mask = np.zeros((128, 128), dtype=bool)
+    templates = {"constant": np.ones(mask.shape)}
+    factors, _ = order_factors(mask, kernel, templates, max_neighbors=96)
+    last = factors["constant"]
+
+    assert last == pytest.approx(DIFFUSE_FACTORS[96], abs=DIFFUSE_TOLERANCE)
+    assert f"{last:.4f}".startswith("0.930")
+    assert last <= VECCHIA_TOLERANCE
+    assert last < 1.0 / VECCHIA_TOLERANCE
+
+    with pytest.raises(ValueError, match="No Vecchia order passes") as stop:
+        choose_vecchia_order(mask, kernel, templates, [kernel])
+
+    message = str(stop.value)
+    wider = 1.10
+    order, record, _ = choose_vecchia_order(
+        mask, kernel, templates, [kernel], tolerance=wider
+    )
+
+    assert 1.0 / wider <= last
+    assert order == VECCHIA_ORDERS[-1] == 96
+    assert list(record["orders"]) == [str(value) for value in VECCHIA_ORDERS]
+
+    for name, entry in record["orders"].items():
+        values = list(entry["factors"].values())
+        side = "below 1/1.05" if name == "96" else "above 1.05"
+
+        assert entry["smallest"] == min(values)
+        assert entry["largest"] == max(values)
+        assert entry["passes"] is (name == "96")
+        assert (
+            f"order {name}: constant {entry['factors']['constant']:.4f}; the kernel "
+            f"has factors {side}; share of the accepted replica kernels not tried"
+        ) in message
+
+    chosen = record["orders"]["96"]
+
+    assert chosen["factors"]["constant"] == last
+    assert chosen["replica_smallest"] == chosen["replica_largest"] == [last]
+    assert chosen["replica_share"] == 1.0
+    assert "would report them wider" in message
+
+
 def _order_domain_of_the_tests():
     """Return the white kernel, a mask of 16 x 16 pixels with a block left
     out, and its templates."""
@@ -1012,6 +1074,68 @@ def test_the_share_of_an_order_counts_its_accepted_replica_kernels() -> None:
         assert f"order {tried}: constant 1.0000" in str(stop.value)
 
     assert str(stop.value).count("share of the accepted replica kernels 0.50") == 2
+
+
+def _band_limited_kernel(sigma: float) -> np.ndarray:
+    """Return the correlation kernel, 17 x 17, of a resampling by a 9 x 9
+    Gaussian of width ``sigma`` pixels: its autocorrelation, bitwise
+    symmetric, with an exactly unit centre."""
+    rows, columns = np.mgrid[-4:5, -4:5]
+    weights = np.exp(-0.5 * (columns * columns + rows * rows) / sigma**2)
+    kernel = convolve2d(weights, weights[::-1, ::-1])
+    kernel = 0.5 * (kernel + kernel[::-1, ::-1])
+    kernel = 0.5 * (kernel + kernel.T)
+
+    return kernel / kernel[8, 8]
+
+
+def test_a_replica_kernel_passes_on_the_upper_bound_alone() -> None:
+    # The white kernel of the fit is exact at every order, so it passes on
+    # both sides at every order. Its replica is the kernel of a resampling by
+    # a Gaussian of width 1 pixel, of sum 12.6, whose factors on the domain of
+    # these tests lie in [0.872, 1.116] at 24, [0.921, 1.0004] at 48 and
+    # [0.961, 1.037] at 64, as order_factors gives them. At 24 its largest
+    # factor exceeds 1.05: the share is 0, and 24 is not chosen. At 48 its
+    # smallest factor lies below 1 / 1.05 = 0.952 and its largest within
+    # 1.05: a replica kernel passes on the upper bound alone, so the share is
+    # 1 and 48 is chosen, with the smallest factor of the replica recorded.
+    # Judged on both sides the replica would pass first at 64, where its
+    # factors lie within [1 / 1.05, 1.05], and judged on no side at 24: the
+    # order 48 tells the rule apart from both. The margins from the bounds,
+    # at least 0.008, are far above the rounding of the factors.
+    white, mask, templates = _order_domain_of_the_tests()
+    replica = _band_limited_kernel(1.0)
+    order, record, _ = choose_vecchia_order(mask, white, templates, [replica])
+    first = record["orders"][str(VECCHIA_ORDERS[0])]
+    entry = record["orders"][str(order)]
+    factors, _ = order_factors(mask, replica, templates, max_neighbors=48)
+
+    assert replica[8, 8] == 1.0
+    assert np.array_equal(replica, replica[::-1, ::-1])
+    assert order == 48
+    assert first["passes"] is True
+    assert entry["passes"] is True
+    assert first["replica_share"] == 0.0
+    assert first["replica_largest"][0] > VECCHIA_TOLERANCE
+    assert entry["replica_share"] == 1.0
+    assert entry["replicas_passed"] == entry["replicas_accepted"] == 1
+    assert entry["replica_smallest"] == [min(factors.values())]
+    assert entry["replica_largest"] == [max(factors.values())]
+    assert entry["replica_smallest"][0] < 1.0 / VECCHIA_TOLERANCE
+    assert entry["replica_largest"][0] <= VECCHIA_TOLERANCE
+
+    for value in (first, entry):
+        assert value["smallest"] == pytest.approx(1.0, abs=1e-12)
+        assert value["largest"] == pytest.approx(1.0, abs=1e-12)
+
+    factors, _ = order_factors(mask, replica, templates, max_neighbors=64)
+
+    assert 1.0 / VECCHIA_TOLERANCE <= min(factors.values())
+    assert max(factors.values()) <= VECCHIA_TOLERANCE
+
+    # A tolerance below 1 would leave no factor within [1 / t, t].
+    with pytest.raises(ValueError, match="at least 1"):
+        choose_vecchia_order(mask, white, templates, [white], tolerance=0.99)
 
 
 # --- The block bootstrap --------------------------------------------------------
@@ -1391,6 +1515,30 @@ def test_the_stage_gives_a_product_that_round_trips(stages, noise, tmp_path) -> 
     assert fit_path["statement"] is None
     assert fit_path["largest_factor"] == noise.vecchia_factor
 
+    # Every order tried records the smallest and the largest factor of the
+    # templates on the kernel, and the order chosen lies within the bounds on
+    # both sides; its replica kernels record theirs, None for a kernel not
+    # accepted.
+    for entry in record["order"]["orders"].values():
+        values = list(entry["factors"].values())
+
+        assert entry["smallest"] == min(values)
+        assert entry["largest"] == max(values)
+
+    chosen = record["order"]["orders"][str(noise.vecchia_order)]
+
+    assert chosen["passes"] is True
+    assert 1.0 / VECCHIA_TOLERANCE <= chosen["smallest"]
+    assert chosen["largest"] == noise.vecchia_factor
+    assert len(chosen["replica_smallest"]) == ORDER_KERNELS
+    assert len(chosen["replica_largest"]) == ORDER_KERNELS
+
+    for smallest, largest in zip(
+        chosen["replica_smallest"], chosen["replica_largest"], strict=True
+    ):
+        assert (smallest is None) == (largest is None)
+        assert smallest is None or smallest <= largest
+
     product = noise.product()
     store = ProductStore(tmp_path / "products")
     store.save(product)
@@ -1399,8 +1547,11 @@ def test_the_stage_gives_a_product_that_round_trips(stages, noise, tmp_path) -> 
         f"kernel_{name}" for name in ESTIMATORS if noise.kernels[name] is not None
     ]
 
+    assert NOISE_VERSION == 2
     assert product.stage == NOISE_STAGE
     assert product.version == NOISE_VERSION
+    assert record["version"] == NOISE_VERSION
+    assert loaded.version == NOISE_VERSION
     assert loaded.identity == noise.identity
     assert dict(loaded.record) == dict(product.record)
     assert sorted(loaded.arrays) == sorted(present)
@@ -1531,6 +1682,18 @@ def test_an_order_above_the_fit_path_is_warned_about_with_its_factor_there() -> 
     )
     assert "only 85% of the accepted replica kernels pass" in shared["statement"]
     assert shared["replica_share"] == 0.85
+
+    # At 24 the kernel can fail on its lower side alone: the statement gives
+    # the range of its factors, not a largest factor above the tolerance.
+    low = noise_stage._fit_path(
+        order_record(48, {"smallest": 0.931, "largest": 1.02, "replica_share": None})
+    )
+
+    assert low["statement"].endswith(
+        "at 24 neighbours the calibration factors of the templates on the kernel "
+        "lie in [0.931, 1.020], outside [1/1.05, 1.05]."
+    )
+    assert "above the tolerance" not in low["statement"]
 
     at_24 = noise_stage._fit_path(
         {

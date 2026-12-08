@@ -84,7 +84,7 @@ from baymorph.preparation.store import StageProduct
 NOISE_STAGE = "noise"
 """Name of the stage in the product store."""
 
-NOISE_VERSION = 1
+NOISE_VERSION = 2
 """Version of the rules of the stage; raising it changes every identity."""
 
 KERNEL_REPLICAS = 199
@@ -176,11 +176,16 @@ neighbours, 24: when the order chosen is higher, the stage warns and its
 record says so."""
 
 VECCHIA_TOLERANCE = 1.05
-"""Largest calibration factor of an order: the ratio of the true standard
-deviation of the maximum-likelihood amplitude of a template to the width
-that the factorized likelihood reports. A choice: at 1.05 a reported 68.3 per
-cent interval covers 65.9 per cent and a 95 per cent interval 93.8 per cent
-(computed for a Gaussian)."""
+"""Bound on the calibration factors of an order on the kernel, on both sides:
+every factor must lie within ``[1 / VECCHIA_TOLERANCE, VECCHIA_TOLERANCE]``.
+A factor is the ratio of the true standard deviation of the
+maximum-likelihood amplitude of a template to the width that the factorized
+likelihood reports. A choice: at 1.05, where the true width is 5 per cent
+larger than the reported one, a reported 68.3 per cent interval covers 65.9
+per cent and a 95 per cent interval 93.8 per cent; at 1 / 1.05, where the
+reported width is 5 per cent larger than the true one, they cover 70.6 and
+96.0 per cent (computed for a Gaussian). The replica kernels of an order take
+the upper bound alone; :data:`ORDER_SHARE` says why."""
 
 ORDER_REPLICAS = 20
 """Default number of simulated kernels on which an order must also pass: the
@@ -188,7 +193,13 @@ kernels of the first replicas of the null with the field."""
 
 ORDER_SHARE = 0.9
 """Smallest share of the accepted simulated kernels on which an order must
-pass, its largest factor at most :data:`VECCHIA_TOLERANCE`: a choice."""
+pass, its largest factor at most :data:`VECCHIA_TOLERANCE`: a choice. The
+simulated kernels take the upper bound alone. They are estimates of the
+kernel on simulated skies of the same region, and their estimation noise can
+push a factor below the lower bound, ``1 / VECCHIA_TOLERANCE``. Such a factor
+only makes the reported widths too wide, the safe side, and it comes from the
+noise of the estimates, not from the image, so it does not count against the
+order."""
 
 ORDER_ACCEPTED_SHARE = 0.5
 """Smallest share of the simulated kernels of an order that must be accepted
@@ -1478,14 +1489,19 @@ def choose_vecchia_order(
     """Return the first Vecchia order that passes on a kernel and its replicas.
 
     For each order in turn, the factors of :func:`order_factors` on the
-    kernel; when the largest is at most ``tolerance``, the same on each
-    replica kernel. A replica kernel that its estimator rejected, given as
-    None, or that the factorization refuses is not an accepted kernel: it is
-    counted apart, and the share of the order is the share of the accepted
-    kernels whose largest factor is at most ``tolerance``. At least
-    :data:`ORDER_ACCEPTED_SHARE` of the replica kernels must be accepted
-    kernels for an order to be judged on them. The order is the first whose
-    share is at least ``share``.
+    kernel. The kernel passes when every factor lies within
+    ``[1 / tolerance, tolerance]``, both bounds included: a factor above the
+    upper bound means that the fit reports widths narrower than the true ones,
+    and one below the lower bound widths wider than them. Only when the kernel
+    passes are the same factors computed on each replica kernel, which passes
+    on the upper bound alone, its largest factor at most ``tolerance``: its
+    smallest factor is recorded and judges nothing, as :data:`ORDER_SHARE`
+    explains. A replica kernel that its estimator rejected, given as None, or
+    that the factorization refuses is not an accepted kernel: it is counted
+    apart, and the share of the order is the share of the accepted kernels
+    that pass. At least :data:`ORDER_ACCEPTED_SHARE` of the replica kernels
+    must be accepted kernels for an order to be judged on them. The order is
+    the first whose kernel passes and whose share is at least ``share``.
 
     Parameters
     ----------
@@ -1500,7 +1516,9 @@ def choose_vecchia_order(
     orders : sequence of int, default=VECCHIA_ORDERS
         The orders to try, in this order.
     tolerance : float, default=VECCHIA_TOLERANCE
-        The largest factor of an order that passes.
+        The bound of the factors, at least 1: on the kernel every factor must
+        lie within ``[1 / tolerance, tolerance]``, and on a replica kernel the
+        largest must be at most ``tolerance``.
     share : float, default=ORDER_SHARE
         The smallest share of the accepted replica kernels on which the order
         must pass, in (0, 1].
@@ -1511,13 +1529,16 @@ def choose_vecchia_order(
         The order chosen.
     record : dict
         JSON-serializable: by order, the factor of each template, the
-        largest, and, when the replica kernels were tried, their largest
-        factors (None for a kernel not accepted), the share over the accepted
-        kernels, the counts of the accepted, passing, rejected and refused
-        kernels, the positions in ``replica_kernels`` of the rejected and of
-        the refused ones and the first messages of the refusals; the order
-        chosen; the smallest share of accepted kernels; and the fingerprints
-        of the factorization of the order chosen on the kernel.
+        smallest, ``smallest``, and the largest, ``largest``, whether the
+        kernel passes, and, when the replica kernels were tried, their
+        smallest factors, ``replica_smallest``, and their largest,
+        ``replica_largest`` (None for a kernel not accepted), the share over
+        the accepted kernels, the counts of the accepted, passing, rejected
+        and refused kernels, the positions in ``replica_kernels`` of the
+        rejected and of the refused ones and the first messages of the
+        refusals; the order chosen; the smallest share of accepted kernels;
+        and the fingerprints of the factorization of the order chosen on the
+        kernel.
     seconds : dict
         The seconds of the factorization of the kernel and of the replica
         kernels at each order tried.
@@ -1529,7 +1550,8 @@ def choose_vecchia_order(
         :data:`ORDER_ACCEPTED_SHARE` of the replica kernels are accepted at
         an order whose kernel passes (the message names the rejected and the
         refused kernels), or no order passes: the message gives every factor
-        by order and template and the shares computed.
+        by order and template, the side on which the kernel fails, and the
+        shares computed.
     """
     replicas = list(replica_kernels)
 
@@ -1539,11 +1561,19 @@ def choose_vecchia_order(
     limit = _positive("The tolerance of the factors", tolerance)
     fraction = _positive("The share of the replica kernels", share)
 
+    if limit < 1.0:
+        raise ValueError(
+            "The tolerance of the factors bounds them on both sides, within "
+            f"[1 / tolerance, tolerance], so it must be at least 1; got "
+            f"{tolerance!r}."
+        )
+
     if fraction > 1.0:
         raise ValueError(
             f"The share of the replica kernels lies in (0, 1]; got {share!r}."
         )
 
+    lower = 1.0 / limit
     tried: dict[str, Any] = {}
     seconds: dict[str, float] = {}
     chosen = None
@@ -1555,25 +1585,30 @@ def choose_vecchia_order(
             mask, kernel, templates, max_neighbors=order
         )
         seconds[f"build_{order}"] = time.perf_counter() - start
+        smallest = min(factors.values())
         largest = max(factors.values())
+        passes = lower <= smallest and largest <= limit
         entry: dict[str, Any] = {
             "factors": factors,
+            "smallest": smallest,
             "largest": largest,
-            "passes": largest <= limit,
+            "passes": passes,
             "replica_share": None,
         }
 
-        if largest <= limit:
+        if passes:
             start = time.perf_counter()
             passed = 0
             rejected: list[int] = []
             refused: list[int] = []
             refusals: list[str] = []
+            replica_smallest: list[float | None] = []
             replica_largest: list[float | None] = []
 
             for position, replica in enumerate(replicas):
                 if replica is None:
                     rejected.append(position)
+                    replica_smallest.append(None)
                     replica_largest.append(None)
                     continue
 
@@ -1583,6 +1618,7 @@ def choose_vecchia_order(
                     )
                 except ValueError as error:
                     refused.append(position)
+                    replica_smallest.append(None)
                     replica_largest.append(None)
 
                     if len(refusals) < 3:
@@ -1590,7 +1626,10 @@ def choose_vecchia_order(
 
                     continue
 
+                # A replica kernel passes on the upper bound alone; its
+                # smallest factor is recorded only (ORDER_SHARE).
                 biggest = max(replica_factors.values())
+                replica_smallest.append(min(replica_factors.values()))
                 replica_largest.append(biggest)
                 passed += int(biggest <= limit)
 
@@ -1612,6 +1651,7 @@ def choose_vecchia_order(
             entry.update(
                 {
                     "replica_share": passed / accepted,
+                    "replica_smallest": replica_smallest,
                     "replica_largest": replica_largest,
                     "replicas": len(replicas),
                     "replicas_accepted": accepted,
@@ -1644,23 +1684,40 @@ def choose_vecchia_order(
             factors = ", ".join(
                 f"{name} {value:.4f}" for name, value in entry["factors"].items()
             )
+
+            if entry["passes"]:
+                kernel_text = "the kernel passes"
+            else:
+                sides = []
+
+                if not entry["largest"] <= limit:
+                    sides.append(f"above {limit:g}")
+
+                if not lower <= entry["smallest"]:
+                    sides.append(f"below 1/{limit:g}")
+
+                kernel_text = "the kernel has factors " + " and ".join(sides)
+
             share_text = (
                 "not tried"
                 if entry["replica_share"] is None
                 else f"{entry['replica_share']:.2f}"
             )
             lines.append(
-                f"order {order}: {factors}; share of the accepted replica kernels "
-                f"{share_text}"
+                f"order {order}: {factors}; {kernel_text}; share of the accepted "
+                f"replica kernels {share_text}"
             )
 
         raise ValueError(
-            f"No Vecchia order passes: an order passes when its largest "
-            f"calibration factor is at most {limit:g} on the kernel and on at "
-            f"least {fraction:.0%} of its accepted replica kernels. "
+            "No Vecchia order passes: an order passes when every calibration "
+            f"factor of the templates on the kernel lies within [1/{limit:g}, "
+            f"{limit:g}], and the largest factor of at least {fraction:.0%} of "
+            f"its accepted replica kernels is at most {limit:g}. "
             + "; ".join(lines)
-            + ". The kernel is too broad for the orders tried: the fit cannot "
-            "report honest widths with this factorization."
+            + f". A factor above {limit:g} means that the fit would report widths "
+            f"narrower than the true ones, and a factor below 1/{limit:g} that it "
+            "would report them wider: the fit cannot report honest widths with "
+            "the orders tried."
         )
 
     return (
@@ -1878,16 +1935,18 @@ def rule() -> dict[str, Any]:
             "those skies less the sum of the noise kernel that simulated them"
         ),
         "order": (
-            "the first of vecchia_orders whose largest calibration factor over "
-            "the templates is at most vecchia_tolerance on the kernel used, on "
-            "the window of order_domain_side pixels of the fitting mask about the "
-            "target pixel, and on at least order_share of the accepted kernels of "
-            "the same estimator on the first skies of the null of the stability "
-            "check, those that the estimator returned and the factorization "
-            "accepted, which must be at least order_accepted_share of them; the "
-            "fit path of this version builds the factorization with "
-            "fit_path_neighbors neighbours, and an order chosen above it is "
-            "warned about"
+            "the first of vecchia_orders whose calibration factors over the "
+            "templates all lie within [1 / vecchia_tolerance, vecchia_tolerance] "
+            "on the kernel used, on the window of order_domain_side pixels of the "
+            "fitting mask about the target pixel, and whose largest factor is at "
+            "most vecchia_tolerance, the upper bound alone, on at least "
+            "order_share of the accepted kernels of the same estimator on the "
+            "first skies of the null of the stability check, those that the "
+            "estimator returned and the factorization accepted, which must be at "
+            "least order_accepted_share of them; the smallest factors of those "
+            "kernels are recorded only; the fit path of this version builds the "
+            "factorization with fit_path_neighbors neighbours, and an order "
+            "chosen above it is warned about"
         ),
     }
 
@@ -1965,8 +2024,12 @@ def measure_noise(
        pixels before the target pixel along each axis, and the templates of
        :func:`order_templates` centred on the target position; the replica
        kernels are the kernels of the estimator used on the first
-       ``order_replicas`` skies with the field. The fit path of this version
-       builds the factorization with
+       ``order_replicas`` skies with the field. The order chosen is the first
+       whose factors on the kernel all lie within
+       ``[1 / VECCHIA_TOLERANCE, VECCHIA_TOLERANCE]`` and whose largest factor
+       is at most :data:`VECCHIA_TOLERANCE` on at least :data:`ORDER_SHARE` of
+       the accepted replica kernels, which take the upper bound alone. The fit
+       path of this version builds the factorization with
        :data:`~baymorph.pipeline.vecchia_factorization.PRODUCTION_VECCHIA_NEIGHBORS`
        neighbours: an order chosen above it is warned about, with the largest
        factor found there.
@@ -2793,9 +2856,16 @@ def _fit_path(order_record: Mapping[str, Any]) -> dict[str, Any]:
 
     if chosen > neighbors:
         tolerance = float(order_record["tolerance"])
+        smallest = None if entry is None else entry.get("smallest")
 
         if entry is None:
             found = f"the order {neighbors} was not tried"
+        elif share is None and smallest is not None and smallest < 1.0 / tolerance:
+            found = (
+                f"at {neighbors} neighbours the calibration factors of the "
+                f"templates on the kernel lie in [{smallest:.3f}, {largest:.3f}], "
+                f"outside [1/{tolerance:g}, {tolerance:g}]"
+            )
         elif share is None:
             found = (
                 f"at {neighbors} neighbours the largest calibration factor of the "
