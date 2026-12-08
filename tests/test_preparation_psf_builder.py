@@ -584,10 +584,11 @@ def test_stars_listed_in_a_pixel_next_to_their_own_are_kept_in_every_way(
     record, the profile of the stars, the cut that the checks share and the
     empirical PSF builder. Before the window of a star could reach beyond its
     cutout, each way left all 25 out. Only the start of the iteration of each
-    window centroid moves, so the phases move by at most 2.0e-5 px, twice the
-    tolerance of the iteration, and the cube equals that of the stars listed
-    at their catalogue positions within 1e-4 of its peak (it differs by
-    5.2e-6).
+    window centroid moves, and its cutout by one pixel, far beyond the Gaussian
+    window, so the phases move by up to 2.04e-5 px, of the order of the
+    tolerance of the iteration, 1e-5 px, and within 1e-4 px, and the cube
+    equals that of the stars listed at their catalogue positions within 1e-4
+    of its peak (it differs by 5.2e-6).
     """
     image, labels, excluded = _grid_field(
         grid_light, flux=1.0e5, ring_noise=1.0e-3, seed=5
@@ -640,9 +641,79 @@ def test_stars_listed_in_a_pixel_next_to_their_own_are_kept_in_every_way(
     assert all(entry["fate"] == "kept" for entry in entries)
     assert len(old.stars) == 25
     assert old.dropped == []
+    moved_phases = {
+        entry["label"]: entry["phase"] for entry in build.psf.record["stars"]
+    }
+    listed_phases = {
+        entry["label"]: entry["phase"] for entry in listed.psf.record["stars"]
+    }
+
+    assert (
+        max(
+            abs(a - b)
+            for label, phase in moved_phases.items()
+            for a, b in zip(phase, listed_phases[label])
+        )
+        <= 1.0e-4
+    )
     assert (
         np.abs(build.psf.cube - listed.psf.cube).max() <= 1.0e-4 * listed.psf.cube.max()
     )
+
+
+def test_a_star_that_cannot_be_cut_is_named_by_the_build_and_the_profile(
+    grid_light,
+) -> None:
+    """The 25 stars without noise, the first listed 5 px from the edge.
+
+    Its cutout of half-size 12 leaves the image, so the build from the stars
+    and the profile of the stars leave it out: the record of the build holds
+    its cut, ``cutout_off_image``, and the reason, a warning of the build
+    names it, and the profile warns of it and holds the other 24.
+    """
+    image, labels, excluded = _grid_field(
+        grid_light, flux=1.0e5, ring_noise=1.0e-3, seed=5
+    )
+    selection = _select(image, labels, excluded, scale=1.0)
+    stars = [dict(star) for star in selection.stars]
+    stars[0]["x"] = 5.0
+    edge = StarSelection(
+        stars=tuple(stars), record=selection.record, warnings=selection.warnings
+    )
+    settings = StarsBuildSettings(
+        support=SUPPORT,
+        gain=1.0e-5,
+        gain_source="declared above the error of the phase model",
+        noise_correlation=None,
+        floor_bootstrap=0,
+        **RING,
+    )
+
+    build = build_psf_from_stars(
+        image, edge, labels=labels, excluded=excluded, settings=settings
+    )
+
+    with pytest.warns(UserWarning, match=r"label \d+, cutout_off_image"):
+        profile = star_profile(
+            image,
+            edge.stars,
+            labels=labels,
+            excluded=excluded,
+            half=12,
+            settings=settings,
+        )
+
+    entry = build.psf.record["stars"][0]
+
+    assert entry["fate"] == "dropped"
+    assert entry["cut"] == "cutout_off_image"
+    assert "leaves the image" in entry["reason"]
+    assert any(
+        f"label {entry['label']}, cutout_off_image" in text
+        for text in build.psf.warnings
+    )
+    assert build.psf.record["regression"]["n_stars"] == 24
+    assert profile.n_stars == 24
 
 
 # --- The coverage of the phases -------------------------------------------------------

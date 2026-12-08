@@ -998,8 +998,8 @@ def _left_out_words(entries: Sequence[Mapping[str, Any]]) -> str | None:
     )
 
     return (
-        f"{len(dropped)} of the {len(entries)} stars could not be cut on the "
-        f"footprint and are left out ({named})"
+        "the stars left out because they could not be cut on the footprint, "
+        f"{len(dropped)} of {len(entries)}: {named}"
     )
 
 

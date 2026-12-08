@@ -19,6 +19,7 @@ on images with a known sky, and cut them with ``star_window``. They check:
 from __future__ import annotations
 
 import math
+import pickle
 
 import numpy as np
 import pytest
@@ -232,12 +233,26 @@ def test_each_star_that_cannot_be_cut_is_cut_by_name(psf_reference) -> None:
         _cut(image, 40.3, 40.0, 12, 12, excluded=None, labels=labels), StarWindowCut
     )
 
+    # A source inside the cutout is judged as for every star, whatever the
+    # phase: kept.
+    labels[30:33, 28] = 0
+    labels[30:33, 50] = 2
+
+    assert not isinstance(
+        _cut(image, 40.6, 40.0, 12, 12, excluded=None, labels=labels), StarWindowCut
+    )
+
     # A window less the sky with a negative sum: a sky set one unit too high
     # over the 625 pixels of the window, against a star of flux 300.
     image = _image(psf_reference, [(40.0, 40.0)], (81, 81), flux=300.0) - 1.0
     cut = _cut(image, 40.0, 40.0, 12, 12, excluded=None)
 
     assert cut.cut == "window_flux"
+
+    # A cut survives a copy, as across processes.
+    copied = pickle.loads(pickle.dumps(cut))
+
+    assert (copied.cut, copied.reason, str(copied)) == (cut.cut, cut.reason, cut.reason)
 
     with pytest.raises(ValueError, match="Unknown cut"):
         StarWindowCut("window", "a name that is not a cut")
@@ -249,8 +264,9 @@ def test_the_old_builder_records_the_stars_it_leaves_out(psf_reference) -> None:
     Eight exact stars with a little noise in their sky rings, each with a
     cutout of half-size 12; two of them sit so near the edge that the window
     of the one leaves the image and the cutout of the other does. The build
-    keeps six and records the two with their positions, cuts and reasons; a
-    seventh star left out stops the build, and the stop counts the cuts.
+    keeps six and records the two with their positions, cuts and reasons;
+    without its first star five stars are usable, so the build stops, and the
+    stop counts the cuts in the order of ``WINDOW_CUTS``.
     """
     rng = np.random.default_rng(712)
     centres = [(30.0 + 40.0 * (k % 3), 30.0 + 40.0 * (k // 3)) for k in range(6)]

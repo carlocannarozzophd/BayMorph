@@ -86,9 +86,12 @@ class StarWindowCut(Exception):
         if cut not in WINDOW_CUTS:
             raise ValueError(f"Unknown cut of a star window: {cut!r}.")
 
-        super().__init__(reason)
+        super().__init__(cut, reason)
         self.cut = cut
         self.reason = reason
+
+    def __str__(self) -> str:
+        return self.reason
 
 
 @dataclass(frozen=True)
@@ -321,7 +324,10 @@ def star_window(
         The star: ``x`` and ``y``, its listed position in 0-based pixels of
         ``image``, and ``half_size``, the half-size of its cutout.
     half : int
-        The half-size of the common footprint, at most ``half_size``.
+        The half-size of the common footprint. The window may reach one pixel
+        beyond the cutout, not more, so a star whose window would reach
+        further, as when ``half`` exceeds ``half_size + 1``, is cut
+        (``window_shift``).
     sky : tuple of float
         The sky level and noise of the star, as :func:`far_sky` returns them.
     excluded : ndarray of bool or None
@@ -329,9 +335,10 @@ def star_window(
         it has none. The callers check that the cutout holds none; a window
         that holds one is cut.
     labels : ndarray of int, optional
-        The segmentation of the detected sources. When given, a window that
-        reaches beyond the cutout must hold no pixel of a source other than
-        the one under the pixel nearest the listed position.
+        The segmentation of the detected sources. When given, the pixels of a
+        window beyond the cutout must hold no pixel of a source other than
+        the one under the pixel nearest the listed position; the cutout is
+        judged as for every star.
 
     Returns
     -------
@@ -426,15 +433,20 @@ def star_window(
         ]
     else:
         if labels is not None:
+            # Only the pixels beyond the cutout: the cutout itself is judged as
+            # for every star, so the cut does not depend on the phase.
             own = labels[y_pixel, x_pixel]
             region = np.asarray(labels[rows, columns])
-            others = int(np.count_nonzero((region > 0) & (region != own)))
+            beyond = (
+                np.abs(np.arange(top, top + side) - y_pixel)[:, None] > centre
+            ) | (np.abs(np.arange(left, left + side) - x_pixel)[None, :] > centre)
+            others = int(np.count_nonzero(beyond & (region > 0) & (region != own)))
 
             if others:
                 raise StarWindowCut(
                     "window_isolation",
-                    f"its window, one pixel beyond its cutout, holds {others} pixels "
-                    "of another detected source",
+                    f"beyond its cutout, its window holds {others} pixels of another "
+                    "detected source",
                 )
 
         window = np.asarray(image[rows, columns], dtype=float) - sky[0]
@@ -737,7 +749,9 @@ def build_empirical_psf(
             ""
             if not dropped
             else " Left out by the cut of their windows: "
-            + ", ".join(f"{counts[name]} by {name}" for name in sorted(counts))
+            + ", ".join(
+                f"{counts[name]} by {name}" for name in WINDOW_CUTS if name in counts
+            )
             + "."
         )
         raise ValueError(

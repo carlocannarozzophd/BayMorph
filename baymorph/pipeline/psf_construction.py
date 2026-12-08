@@ -1067,9 +1067,9 @@ def run_psf_construction_from_config(config: str | Path | dict[str, Any]) -> np.
         None
         if not dropped
         else (
-            f"{len(dropped)} of the {len(used_candidates)} stars that passed the "
-            "signal-to-noise screen could not be cut on the common footprint and "
-            "are left out of the empirical PSF: "
+            "The stars left out of the empirical PSF because they could not be cut "
+            f"on the common footprint, {len(dropped)} of the {len(used_candidates)} "
+            "that passed the signal-to-noise screen: "
             + "; ".join(
                 f"label {item['label']}, {item['cut']}: {item['reason']}"
                 for item in dropped
