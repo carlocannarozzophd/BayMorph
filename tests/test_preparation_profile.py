@@ -8,7 +8,8 @@ chip gap that reaches the border, which stops the profile; the profile of a
 known radial function, its scatter and the floor of the pixels of its
 sectors, the reference plane and its checks, among them the comparison of
 its halves without the angular sectors whose halves are lopsided and the
-floor of its own sectors, the non-increasing fit, the errors that weigh it
+floor of its own sectors, the scale of 0 of a far sky without noise, before
+and after a clip, the non-increasing fit, the errors that weigh it
 under the median weight and under the calibrated pixel error, and the radius
 it reads.
 """
@@ -658,8 +659,9 @@ def test_the_far_sky_keeps_its_floor_of_three_pixels_per_sector() -> None:
 def test_a_reference_sky_without_noise_has_no_scale_on_every_platform(level) -> None:
     # Every other pixel, as on a chessboard, one unit in the last place above
     # the level: the sky holds no noise, yet scatters about any plane fitted
-    # to it by half that unit, whatever the linear algebra of the platform
-    # does, so only the rounding of the fit tells it from noise.
+    # to it by a fraction of that unit, never exactly zero, whatever the
+    # linear algebra of the platform does, so only the rounding of the fit
+    # tells it from noise.
     shape = (151, 151)
     image = np.full(shape, level)
     image[np.indices(shape).sum(axis=0) % 2 == 1] = np.nextafter(level, np.inf)
@@ -683,6 +685,21 @@ def test_a_tilted_reference_sky_without_noise_has_no_scale() -> None:
 
     assert reference.scale == 0.0
     assert reference.pixels == image.size
+
+
+def test_a_reference_sky_without_noise_found_after_a_clip_has_no_scale() -> None:
+    # Five outliers make the first pass clip; the next pass finds only the
+    # rounding of the fit, after a clip far wider than that rounding.
+    shape = (151, 151)
+    image = np.full(shape, 3.0)
+    image[np.indices(shape).sum(axis=0) % 2 == 1] = np.nextafter(3.0, np.inf)
+    image[[5, 20, 33, 50, 60], [7, 41, 3, 50, 12]] += 1.0e3
+    ellipse = Ellipse(x0=75.0, y0=75.0, q=1.0, theta=0.0)
+
+    reference = reference_sky(image, np.zeros(shape, bool), ellipse, radius=0.0)
+
+    assert reference.scale == 0.0
+    assert reference.pixels == image.size - 5
 
 
 # --- The radius ------------------------------------------------------------------

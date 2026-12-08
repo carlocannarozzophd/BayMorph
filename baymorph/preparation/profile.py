@@ -49,7 +49,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.ndimage import distance_transform_edt, label
 
-from baymorph.stats.robust import rounding_scale, truncated_gaussian_sigma
+from baymorph.stats.robust import rounding_tolerance, truncated_gaussian_sigma
 
 COMPLETE_FRACTION = 0.98
 """Smallest fraction of the pixels of an annulus on an unbounded grid that
@@ -719,9 +719,9 @@ class ReferenceSky:
         :data:`FAR_SKY_SECTOR_PIXELS` pixels.
     scale : float
         The scale of the sky about the plane, corrected for the clipping; 0.0
-        when it does not exceed the rounding of the fit
-        (:func:`baymorph.stats.robust.rounding_scale`), as for a sky without
-        noise, whose rounding is never clipped.
+        when the standard deviation of the kept residuals does not exceed the
+        rounding of the fit (:func:`baymorph.stats.robust.rounding_tolerance`),
+        as for a sky without noise, whose rounding is never clipped.
     pixels : int
         The pixels of the fit, after the masks.
     inner_minus_outer : float
@@ -867,7 +867,7 @@ def reference_sky(
         residual = values - design @ coefficients
         scale = float(np.std(residual[keep]))
 
-        if scale <= rounding_scale(values[keep]):
+        if scale <= rounding_tolerance(values[keep]):
             # Only the rounding of the fit is left, which is not noise and is
             # never clipped.
             break
@@ -886,7 +886,7 @@ def reference_sky(
     # its scale is 0.
     scale = (
         0.0
-        if float(np.std(kept)) <= rounding_scale(values[keep])
+        if float(np.std(kept)) <= rounding_tolerance(values[keep])
         else float(truncated_gaussian_sigma(kept, threshold, center=0.0))
     )
     sectors = _sector(angle[rows, columns])[keep]

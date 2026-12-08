@@ -6,7 +6,10 @@ import numpy as np
 from astropy.stats import mad_std
 from photutils.background import Background2D, MedianBackground
 
-from baymorph.stats.robust import rounding_scale, truncated_gaussian_sigma
+from baymorph.stats.robust import rounding_tolerance, truncated_gaussian_sigma
+
+_NOISE_METHODS = ("std", "mad", "corrected_std")
+"""The scale estimators of :func:`estimate_background_constant`."""
 
 
 @dataclass(slots=True)
@@ -253,10 +256,10 @@ def _detrended_background(
             np.std(residuals)
         )
 
-        if scatter <= rounding_scale(values):
+        if scatter <= rounding_tolerance(values):
             # Only the rounding of the fit is left, which is not noise: a
-            # clip of it would hand the truncation correction a sample it
-            # cannot invert.
+            # clip of it would hand the truncation correction a sample it may
+            # fail to invert.
             break
 
         keep = np.abs(residuals) < sigma_clip * scatter
@@ -279,7 +282,10 @@ def _detrended_background(
 
     residuals = values - design @ coefficients
 
-    if noise_method == "corrected_std":
+    if float(np.std(residuals)) <= rounding_tolerance(values):
+        # The values hold no noise, and no correction is applied.
+        sigma = 0.0
+    elif noise_method == "corrected_std":
         # Residuals are centred on the plane by construction, so the clipping
         # interval that must be inverted is symmetric about zero.
         sigma = truncated_gaussian_sigma(
@@ -292,12 +298,6 @@ def _detrended_background(
             residuals,
             method=noise_method,
         )
-
-    if float(np.std(residuals)) <= rounding_scale(values):
-        # The values hold no noise. The passes stop before they clip their
-        # rounding, so any clip above was far wider than the rounding and the
-        # correction could not refuse it.
-        sigma = 0.0
 
     return BackgroundResult(
         background_level=float(
@@ -349,7 +349,7 @@ def estimate_background_constant(
         gradient and its significance are reported in ``parameters``. The
         noise is 0.0 when the scatter of the surviving values about the
         constant or the plane does not exceed the rounding of the fit
-        (:func:`baymorph.stats.robust.rounding_scale`), as for an image
+        (:func:`baymorph.stats.robust.rounding_tolerance`), as for an image
         without noise.
 
     Raises
@@ -357,9 +357,9 @@ def estimate_background_constant(
     TypeError
         If ``mask`` is not boolean.
     ValueError
-        If the input image contains no finite values, if ``mask`` does not
-        have the shape of ``data``, or if ``detrend`` is requested for input
-        that is not two-dimensional.
+        If ``noise_method`` is unknown, if the input image contains no finite
+        values, if ``mask`` does not have the shape of ``data``, or if
+        ``detrend`` is requested for input that is not two-dimensional.
 
     Notes
     -----
@@ -385,11 +385,14 @@ def estimate_background_constant(
 
     Values without noise, such as the pixels of a plane, still scatter about
     their fit by the rounding of the values and of the fit, a few units in
-    the last place at most, and by how much depends on the platform. The
-    clipping stops once only that rounding is left and never clips it, since
-    the truncation correction cannot invert a clip of rounding; the noise is
-    then 0.0 on every platform.
+    the last place, and by how much depends on the platform. The clipping
+    stops once only that rounding is left and never clips it, since the
+    truncation correction may fail to invert a clip of rounding; the noise is
+    then 0.0 on every platform, without a correction.
     """
+    if noise_method not in _NOISE_METHODS:
+        raise ValueError(f"Unknown noise estimation method: {noise_method!r}")
+
     image = np.asarray(data, dtype=float)
     mask = _excluded_pixels(
         mask,
@@ -425,7 +428,7 @@ def estimate_background_constant(
         median = np.median(values)
         std = np.std(values)
 
-        if std <= rounding_scale(values):
+        if std <= rounding_tolerance(values):
             # Only the rounding of the mean is left, which is not noise.
             break
 
@@ -438,7 +441,10 @@ def estimate_background_constant(
         center = float(median)
         values = values[keep]
 
-    if noise_method == "corrected_std":
+    if float(np.std(values)) <= rounding_tolerance(values):
+        # The values hold no noise, and no correction is applied.
+        sigma = 0.0
+    elif noise_method == "corrected_std":
         sigma = truncated_gaussian_sigma(
             values,
             threshold,
@@ -449,10 +455,6 @@ def estimate_background_constant(
             values,
             method=noise_method,
         )
-
-    if float(np.std(values)) <= rounding_scale(values):
-        # The values hold no noise, as in the detrended case.
-        sigma = 0.0
 
     return BackgroundResult(
         background_level=float(np.median(values)),

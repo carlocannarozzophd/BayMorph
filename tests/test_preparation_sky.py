@@ -6,7 +6,8 @@ These tests check each estimator against answers they build:
   Poisson at 3 and 10 counts, at a target position, against their truth and
   against the far sky of the cutout stage;
 - a tilted sky without noise and a sky whose pixels differ only by a unit in
-  the last place, whose scale stops on every platform;
+  the last place, on which the measurement of the scale stops on every
+  platform;
 - the negative outliers on skies tilted by 0 to 16 sky scales, and a deep
   strip, flagged whole;
 - the positive single-pixel outliers: isolated spikes taken out of the region
@@ -247,8 +248,9 @@ def test_a_sky_without_noise_stops() -> None:
 def test_a_sky_of_rounding_alone_stops_on_every_platform(level, shape) -> None:
     # Every other pixel, as on a chessboard, one unit in the last place above
     # the level: the sky holds no noise, yet scatters about any plane fitted
-    # to it by half that unit, whatever the linear algebra of the platform
-    # does. Its scale is 0, found before any clipping, and the stage stops.
+    # to it by a fraction of that unit, never exactly zero, whatever the
+    # linear algebra of the platform does. Its scale is 0, found before any
+    # clipping, and the measurement stops.
     image = np.full(shape, level)
     image[np.indices(shape).sum(axis=0) % 2 == 1] = np.nextafter(level, np.inf)
 
