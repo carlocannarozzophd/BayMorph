@@ -11,6 +11,23 @@ and the project follows Semantic Versioning in spirit.
 
 ### Added
 
+* The fit reads the products of the stages of the new preparation.
+  `save_preparation`, in `baymorph.preparation.fit_inputs`, writes the
+  products of the stages into `<outputs.root>/<object.name>/preparation/`
+  after checking that they belong together, and writes nothing when one of
+  them is refused; `load_fit_inputs` reads them back, every byte checked,
+  opens the image and resolves the target again from the configuration, and
+  stops when the products do not belong together or when the configuration
+  does not describe them. `run_real_fit_from_preparation`, in
+  `baymorph.pipeline.real_fit`, fits every model on them in either mode and
+  writes the products of `baymorph run`, with the identity of every product
+  read in `fit_summary.json`, in the completion marker and in the signature of
+  a sampler checkpoint; `load_prepared_fit_products` reads such a fit back.
+  The gain is the gain stage's, so `fit.likelihood.effective_gain` is refused
+  there; the factorization has 24 neighbours whatever order the noise stage
+  chose; when the noise stage uses the `field_separated` kernel, the widths of
+  a large-scale sky field are computed for every model and written to
+  `sky_field_widths.json`. The runner and the command line are unchanged.
 * The diagnostics of a fast fit record the precision of the ends of its
   credible intervals under `precision`: the ratio of the calibrated error of
   each end to the half-width of its interval, for every parameter, the

@@ -369,6 +369,96 @@ the floor of the stars. The package exports 39 names:
 | `psf_variants(source, *, check=None, seed=None, splits=50)`, `jackknife_sd(values, kind, n, d=None)` | The variants of a PSF, and the standard deviation that the PSF carries into a result measured with each of them. |
 | `ImagePSF`, `StarProfile`, `as_empirical_psf`, `psf_from_product`, `PSF_STAGE`, `PSF_VERSION`, `DEFAULT_SUPPORT` | The product; the azimuthal profile of the stars; the empirical PSF of a fit; the product rebuilt from the store and checked again; the name and the version of the stage; and the side of the kernel, 129 px by default. |
 
+## Fitting the products of the new preparation
+
+A script or a notebook that has run the stages of the new preparation, from
+the opening to the PSF as the scripts above do, saves their products and
+fits them. The script below fits the galaxy of a project whose image,
+`galaxy.fits`, was opened with a declared pixel scale of 0.2 arcsec and whose
+target position is (200.3, 199.8); `fit` is the `fit` section of a
+configuration, its models, its mode and its priors, as for any fit.
+
+```python
+from baymorph.pipeline.real_fit import run_real_fit_from_preparation
+from baymorph.preparation.fit_inputs import preparation_store, save_preparation
+
+config = {
+    "object": {"name": "galaxy"},
+    "data": {
+        "image_path": "galaxy.fits",
+        "pixel_scale": 0.2,
+        "target_position": {"x": 200.3, "y": 199.8},
+    },
+    "outputs": {"root": "runs"},
+    "fit": fit,
+}
+store = preparation_store(config, project_root=".")
+save_preparation(
+    store,
+    opened=opened,
+    target=target,
+    cutout=cutout,
+    excluded=excluded,
+    sky=sky,
+    mask=mask,
+    noise=noise,
+    gain=gain,
+    psf=psf,
+)
+products = run_real_fit_from_preparation(config, project_root=".")
+```
+
+`save_preparation` writes the product of every stage into
+`<outputs.root>/<object.name>/preparation/`, relative to the project folder,
+after checking that the products come from one opening, one target, one
+cutout, one sky and one noise model; a product of the same identity already
+there is kept, and one of another identity is replaced only with
+`overwrite=True`, otherwise nothing is written. `run_real_fit_from_preparation`
+reads the products back with `load_fit_inputs`, in
+`baymorph.preparation.fit_inputs`, which checks every byte of them, opens the
+image again from the `data` section and resolves the target again, and stops
+when they are not those of the products, when the products do not belong
+together, or when a key of the configuration disagrees with the settings with
+which a stage ran: the configuration must describe the products. The fit
+then runs as `baymorph run` does, in the mode of `fit.mode`, and writes the
+same products into `<outputs.root>/<object.name>/fits/`, with a section
+`preparation` in `fit_summary.json` that gives the identity of every product
+it read, the sky, the noise, the gain and the PSF. A sampler checkpoint and the
+completion marker carry those identities: a fit is never resumed or reused on
+other products. `load_prepared_fit_products(config, model, project_root=...)`
+reads a fit back.
+
+What the fit takes from the products: the pixels of the cutout less the level
+of the sky at the target position; the fitting mask; the sky scale; the
+correlation kernel that the noise stage chose; the effective gain that the
+gain stage decided, or none when it found the source variance negligible; the
+PSF of the PSF stage. These inputs are fixed: they are never fitted, and their
+uncertainty, which the products record, is not propagated. So the gain is not
+declared in the configuration: `fit.likelihood.effective_gain` is refused, and
+the gain is declared to the gain stage. The fit builds the nearest-neighbour
+factorization of the likelihood with 24 neighbours, whatever order the noise
+stage chose, and records both. The sections `simulation` and `diagnostics`
+are refused, since this path runs no simulation and draws no figure: draw the
+figures from the products with the plotting functions. A folder that holds
+products of the preparation that `baymorph run` makes is refused too, so that
+the two never mix.
+
+When the noise stage uses the `field_separated` kernel, the widths of the
+large-scale sky field are mandatory: the fit computes them for every model,
+with the field measured on the square of the sky stage, and writes them to
+`sky_field_widths.json` beside the products of the model, with a section
+`sky_field` in `fit_summary.json`; they are the intervals of the reported
+values (see [Noise Models](../models/NOISE.md#widths-with-a-large-scale-sky-field)).
+When the sky of the image cannot give the field, the fit is completed with the
+status `failed` and its reason, and `load_prepared_fit_products` reads such a
+fit only with `allow_without_field_widths=True`.
+
+The PSF from a file is checked against the pixel scale of the image and, when
+it records one, against the target position; a PSF made from the stars is
+checked against the pixels of the opening and the segments of the cutout when
+it was made from them, and otherwise the script that made it answers for it,
+which the summary says with a warning.
+
 ## Stability
 
 BayMorph is a work in progress (pre-1.0): the names on this page are its

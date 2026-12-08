@@ -202,6 +202,12 @@ of $V$; without the field it is the width that the likelihood gives alone.
   on a bound, and the widths are given with either flag.
   `maximum_likelihood_estimate` and `sky_field_widths` are its two steps.
 
+A fit of the products of the new preparation computes these widths itself
+when the noise stage uses the `field_separated` kernel, with the field
+measured on the square of the sky stage, and writes them beside the products
+of each model (see
+[Fitting the products of the new preparation](../reference/API.md#fitting-the-products-of-the-new-preparation)).
+
 **Limits.**
 
 - The widths hold only for a fit whose sky correlation was estimated by

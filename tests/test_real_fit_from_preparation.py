@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,12 @@ from preparation_chain import CONFIG, FIT, build_chain  # noqa: E402
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 """The folder of the repository."""
+
+DOCS = REPOSITORY / "docs" / "reference" / "API.md"
+"""The page of the documentation that holds the script of this fit."""
+
+SECTION = "## Fitting the products of the new preparation"
+"""The heading of the section of that page on this fit."""
 
 
 def _config(**sections) -> dict:
@@ -414,4 +421,27 @@ def test_an_evidence_fit_runs_on_the_products_and_signs_its_checkpoint(chain, tm
     assert marker["evidence_method"] is not None
     assert marker["preparation"]["kind"] == "stages"
     assert str(signature).count("sha256:") >= 1
+    forget_kept_headers()
+
+
+def test_the_documented_script_runs(chain, tmp_path, monkeypatch):
+    # The script runs as written in a copy of the project of the chain, with
+    # the results of the stages and a fit section defined first.
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    monkeypatch.chdir(project)
+    text = DOCS.read_text(encoding="utf-8")
+    body = text.split(SECTION, 1)[1].split("\n## ", 1)[0]
+    blocks = re.findall(r"```python\n(.*?)```", body, flags=re.DOTALL)
+    namespace = {**vars(chain.stages), "fit": copy.deepcopy(FIT)}
+
+    assert len(blocks) == 1
+    exec(compile(blocks[0], str(DOCS), "exec"), namespace)
+
+    products = namespace["products"]
+    folder = project / "runs" / "galaxy" / "fits" / "single_sersic" / "fast"
+
+    assert products.model_name == "single_sersic"
+    assert (folder / "COMPLETE.json").is_file()
     forget_kept_headers()
