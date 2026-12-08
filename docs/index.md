@@ -115,25 +115,28 @@ chain backwards.*
 
 BayMorph is meant to be an all-in-one Bayesian model of galaxy images, which
 goes from reading the image to the comparison of models, with every step in
-between, and which others can use. These are the next steps and why they
-serve that aim.
+between, and which others can use. These are the latest steps and the next
+ones, and why they serve that aim.
 
-### Done, for the next release
+### Done
 
-- **Two inference modes on the same problem.** `evidence` samples the
-  posterior and computes the evidence. `fast` gives an approximate posterior
-  in minutes, without evidence, and flags it when it fails its checks
-  ([Fitting](guide/FITTING.md#the-inference-mode)). *Why:* a posterior
-  should be quick to get, while the choice between models still rests on
-  the evidence.
+- **Two inference modes on the same problem**, released in version 0.7.0.
+  `evidence` samples the posterior and computes the evidence. `fast` gives
+  an approximate posterior in minutes, without evidence, and flags it when
+  it fails its checks ([Fitting](guide/FITTING.md#the-inference-mode)).
+  *Why:* a posterior should be quick to get, while the choice between models
+  still rests on the evidence.
 
 ### In development
 
 - **A new preparation of the image**, from the FITS file to the image that
   the fit reads: the cutout, the masks of the other sources, the sky and the
-  inputs of the noise model, and the PSF from the stars. *Why:* ideally, any
-  image should reach the final result. The observation advisor is there to
-  make that work, so that the fit itself can stay strict.
+  inputs of the noise model, and the PSF from the stars or from a model of
+  the PSF in a file. Its stages are in the package and run from a script
+  ([API](reference/API.md#the-stages-of-the-new-preparation)); the runner
+  and the command line do not use them yet. *Why:* ideally, any image should
+  reach the final result. The observation advisor is there to make that
+  work, so that the fit itself can stay strict.
 - **A trained proposal for the fast mode** (simulation-based inference), a
   prototype being tested outside the package. A network trained on
   simulated galaxies looks at the image and proposes where the posterior
