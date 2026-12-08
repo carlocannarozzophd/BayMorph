@@ -1978,6 +1978,55 @@ def resolve_config(config: dict[str, Any]) -> dict[str, Any]:
     return resolved
 
 
+FIT_SECTION_CARRIER = {
+    "object": {"name": "fit"},
+    "data": {"image_path": "image.fits"},
+    "outputs": {"root": "runs"},
+}
+"""The sections that :func:`resolve_fit_section` gives :func:`resolve_config`
+in place of those of the configuration, which its rules for ``fit`` never
+read."""
+
+
+def resolve_fit_section(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the ``fit`` section of a configuration, resolved and checked.
+
+    The section is resolved and checked by the rules of
+    :func:`resolve_config`, which read no other section to resolve it: the
+    configuration's own ``object``, ``data``, ``outputs``, ``preparation`` and
+    ``psf`` sections are left out, so that a reader with other rules for
+    them, such as that of the new preparation, can read them. The result
+    equals ``resolve_config(config)["fit"]`` for every configuration that
+    :func:`resolve_config` accepts.
+
+    Parameters
+    ----------
+    config : Mapping
+        A configuration as loaded from YAML.
+
+    Returns
+    -------
+    dict
+        The resolved ``fit`` section.
+
+    Raises
+    ------
+    TypeError
+        If ``config`` or its ``fit`` section is not a mapping.
+    ValueError
+        As :func:`resolve_config`, for the ``fit`` section.
+    """
+    if not isinstance(config, Mapping):
+        raise TypeError("A configuration is a mapping of sections.")
+
+    carrier = deepcopy(FIT_SECTION_CARRIER)
+
+    if "fit" in config:
+        carrier["fit"] = deepcopy(config["fit"])
+
+    return resolve_config(carrier)["fit"]
+
+
 def _normalized_target_position(target: Any) -> Any:
     """Return ``data.target_position`` in a form that every reader takes.
 

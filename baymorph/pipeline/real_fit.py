@@ -8,6 +8,7 @@ import math
 import warnings
 from collections.abc import Callable, Mapping
 from copy import deepcopy
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -47,8 +48,10 @@ from baymorph.pipeline.checkpoint_signing import (
 )
 from baymorph.pipeline.config import (
     DEFAULT_CONFIG,
+    load_config,
     load_resolved_config,
     resolve_config,
+    resolve_fit_section,
     validate_fit_priors,
 )
 from baymorph.pipeline.image_preparation import load_image_preparation_products
@@ -60,9 +63,13 @@ from baymorph.pipeline.likelihood_state import (
 from baymorph.pipeline.observation_metadata import observation_metadata_dict
 from baymorph.pipeline.opening import open_configured_observation
 from baymorph.pipeline.outputs import (
+    DIAGNOSTIC_FIGURE_KEYS,
+    diagnostic_format,
     make_output_tree,
+    model_fit_paths,
     pipeline_paths,
     remove_diagnostic_figures,
+    remove_figures,
     save_fit_resolved_config,
 )
 from baymorph.pipeline.prior_config import (
@@ -126,11 +133,42 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
     # directories or inference configuration snapshots are written.
     make_output_tree(resolved)
 
+    return _fit_models(
+        resolved,
+        image_products=image_products,
+        psf=psf,
+        references=prior_references,
+        likelihood_cfg=likelihood_cfg,
+        likelihood_state=likelihood_state,
+        outputs=_ConfiguredOutputs(observation=observation),
+    )
+
+
+def _fit_models(
+    resolved: dict[str, Any],
+    *,
+    image_products: Any,
+    psf: Any,
+    references: dict[str, float],
+    likelihood_cfg: Any,
+    likelihood_state: RealFitLikelihoodState,
+    outputs: Any,
+):
+    """Fit every model of a resolved configuration on inputs already loaded.
+
+    Both entries share this body: :func:`run_real_fit_from_config`, on the
+    products of the preparation that the runner makes, and
+    :func:`run_real_fit_from_preparation`, on the products of the stages of
+    the new preparation. ``outputs`` says where each model's products are,
+    how a finished fit is reused, and how the products, the completion
+    marker and the comparison of the models are written:
+    :class:`_ConfiguredOutputs` or :class:`_PreparedOutputs`.
+    """
     all_products = {}
 
     for model_name in resolved["fit"]["models"]:
-        model_config = _single_model_fit_config(resolved, model_name)
-        model_paths = pipeline_paths(model_config)["fits"][model_name]
+        model_config = outputs.model_config(resolved, model_name)
+        model_paths = outputs.paths(model_config, model_name)
         completion_path = model_paths["complete"]
 
         if completion_path.exists() and not bool(
@@ -139,7 +177,7 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
             # A finished model is reloaded, not fitted again, so a run of
             # several models that was interrupted continues with the models
             # it has not fitted yet.
-            all_products[model_name] = _load_completed_model_fit(
+            all_products[model_name] = outputs.reuse(
                 model_config,
                 model_name=model_name,
                 completion_path=completion_path,
@@ -160,7 +198,7 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
             background_cfg=model_config["fit"].get(
                 "background", DEFAULT_CONFIG["fit"]["background"]
             ),
-            references=prior_references,
+            references=references,
             likelihood_cfg=likelihood_cfg,
             likelihood_state=likelihood_state,
             sampler_cfg=model_config["fit"]["sampler"],
@@ -168,29 +206,29 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
             mode=model_config["fit"].get("mode", "evidence"),
             fast_cfg=model_config["fit"].get("fast"),
             before_sampling=partial(
-                _start_model_fit_output,
+                outputs.start,
                 model_config,
                 model_name=model_name,
                 completion_path=completion_path,
             ),
+            **outputs.execution_keywords(model_name),
         )
 
-        save_real_fit_products(
+        outputs.save(
             model_config,
             model_name,
             products,
-            observation=observation,
             boundary_priors=_resolved_boundary_priors(
                 model_name=model_name,
                 prior_cfg=model_config["fit"]["priors"],
                 background_cfg=model_config["fit"].get(
                     "background", DEFAULT_CONFIG["fit"]["background"]
                 ),
-                references=prior_references,
+                references=references,
             ),
         )
 
-        _write_fit_completion_marker(
+        outputs.mark(
             completion_path,
             model_name=model_name,
             config=model_config,
@@ -215,9 +253,719 @@ def run_real_fit_from_config(config: str | Path | dict[str, Any]):
 
         comparison = _compute_bayesian_model_comparison(all_products)
 
-        save_bayesian_model_comparison(resolved, comparison)
+        outputs.save_comparison(resolved, comparison)
 
     return all_products
+
+
+@dataclass(frozen=True)
+class _ConfiguredOutputs:
+    """Where the fit of the preparation that the runner makes writes.
+
+    Every method calls the function that this fit has always called, by its
+    name in this module, so that a test which replaces one of them replaces
+    it here too.
+    """
+
+    observation: Observation | None = None
+
+    def model_config(self, resolved: dict[str, Any], model_name: str) -> dict:
+        return _single_model_fit_config(resolved, model_name)
+
+    def paths(self, model_config: dict[str, Any], model_name: str) -> dict:
+        return pipeline_paths(model_config)["fits"][model_name]
+
+    def reuse(self, model_config, *, model_name, completion_path):
+        return _load_completed_model_fit(
+            model_config, model_name=model_name, completion_path=completion_path
+        )
+
+    def start(self, model_config, *, model_name, completion_path) -> None:
+        _start_model_fit_output(
+            model_config, model_name=model_name, completion_path=completion_path
+        )
+
+    def execution_keywords(self, model_name: str) -> dict[str, Any]:
+        return {}
+
+    def save(self, model_config, model_name, products, *, boundary_priors) -> None:
+        save_real_fit_products(
+            model_config,
+            model_name,
+            products,
+            observation=self.observation,
+            boundary_priors=boundary_priors,
+        )
+
+    def mark(self, completion_path, *, model_name, config, products) -> None:
+        _write_fit_completion_marker(
+            completion_path, model_name=model_name, config=config, products=products
+        )
+
+    def save_comparison(self, resolved, comparison) -> None:
+        save_bayesian_model_comparison(resolved, comparison)
+
+
+PREPARATION_SECTIONS_REFUSED = ("simulation", "diagnostics")
+"""Sections that a fit of the products of the new preparation refuses: no
+simulation runs and no figure is drawn on that path, so their keys would have
+no effect."""
+
+
+def run_real_fit_from_preparation(
+    config: str | Path | Mapping[str, Any], *, project_root: str | Path
+):
+    """Run the fit of one observation on the products of the new preparation.
+
+    A script or a notebook runs the stages of the new preparation and saves
+    their products with
+    :func:`baymorph.preparation.fit_inputs.save_preparation`. This reads them
+    back with :func:`baymorph.preparation.fit_inputs.load_fit_inputs`, which
+    checks every byte of them, that they belong together and that the
+    configuration describes them, and fits every model of ``fit.models`` in
+    the mode of ``fit.mode``, as :func:`run_real_fit_from_config` does on the
+    products of the preparation that the runner makes. Every check is made
+    before any output is written.
+
+    The fit writes into ``<outputs.root>/<object.name>/fits/``, relative to
+    the project folder, the products that :func:`run_real_fit_from_config`
+    writes, with a section ``preparation`` in its summary that records the
+    identity of every product it read; the signature of a sampler checkpoint
+    and the completion marker cover those identities, so a fit is never
+    resumed or reused on other products. The diagnostic figures are not drawn
+    on this path: draw them from the products.
+
+    Parameters
+    ----------
+    config : str, pathlib.Path or Mapping
+        The configuration, a YAML file or its mapping. Its sections
+        ``object``, ``data``, ``outputs``, ``preparation`` and ``psf`` are read
+        by the reader of the new preparation, its ``fit`` section by the rules
+        of the fit; ``simulation`` and ``diagnostics`` are refused.
+    project_root : str or pathlib.Path
+        The folder of the project, to which ``data.image_path`` and
+        ``outputs.root`` are relative.
+
+    Returns
+    -------
+    RealFitProducts or dict
+        The products of the fit of the model, or of each model by name.
+
+    Raises
+    ------
+    FileNotFoundError
+        If a product, the image or the project folder is missing.
+    ValueError
+        If a section is refused, the products do not belong together or to
+        the configuration, the likelihood section asks for what this path
+        does not read, or the centre of the target lies outside its priors.
+    """
+    # The stages of the new preparation import this package, so the adapter
+    # is imported here, when the fit runs.
+    from baymorph.preparation.fit_inputs import (
+        fit_likelihood,
+        load_fit_inputs,
+        preparation_namespace,
+    )
+    from baymorph.preparation.schema import read_preparation_settings
+
+    raw = load_config(config) if isinstance(config, (str, Path)) else deepcopy(config)
+
+    if not isinstance(raw, Mapping):
+        raise TypeError("A configuration is a mapping of sections.")
+
+    refused = [name for name in PREPARATION_SECTIONS_REFUSED if name in raw]
+
+    if refused:
+        raise ValueError(
+            f"A fit of the products of the new preparation does not read the "
+            f"section(s) {refused}: it runs no simulation and draws no figure. "
+            "Leave them out, and draw the figures from the products of the fit."
+        )
+
+    settings = read_preparation_settings(raw)
+    resolved = {**settings.as_dict(), "fit": resolve_fit_section(raw)}
+
+    validate_fit_priors(resolved)
+    _refuse_fixed_priors(resolved)
+
+    inputs = load_fit_inputs(settings, project_root=project_root)
+    likelihood_cfg, likelihood_state = fit_likelihood(
+        inputs, resolved["fit"].get("likelihood")
+    )
+    require_complete_likelihood_normalization(likelihood_state)
+    _require_inputs_centre_within_priors(resolved, inputs)
+
+    namespace = preparation_namespace(settings, project_root=project_root)
+    _refuse_old_products(namespace)
+    outputs = _PreparedOutputs.of(
+        resolved, inputs, namespace=namespace, likelihood_state=likelihood_state
+    )
+    outputs.make_tree()
+
+    return _fit_models(
+        resolved,
+        image_products=_PreparedImage(
+            prepared_data=inputs.data, fitting_mask=inputs.fitting_mask
+        ),
+        psf=inputs.psf,
+        references=dict(inputs.references),
+        likelihood_cfg=likelihood_cfg,
+        likelihood_state=likelihood_state,
+        outputs=outputs,
+    )
+
+
+@dataclass(frozen=True)
+class _PreparedImage:
+    """The arrays of the prepared image that the fit of a model reads."""
+
+    prepared_data: np.ndarray
+    fitting_mask: np.ndarray
+
+
+def _plain(value: Any) -> Any:
+    """Return ``value`` with every mapping a dict and every sequence a list."""
+    if isinstance(value, Mapping):
+        return {str(key): _plain(item) for key, item in value.items()}
+
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+
+    return value
+
+
+def _require_inputs_centre_within_priors(
+    resolved: Mapping[str, Any], inputs: Any
+) -> None:
+    """Check the measured centre of the target against every model's priors."""
+    references = dict(inputs.references)
+    seed_on_target = position_on_segment(
+        inputs.target_segment, references["target_x"], references["target_y"]
+    )
+    origin = (
+        float(inputs.cutout_bounds["xmin"]),
+        float(inputs.cutout_bounds["ymin"]),
+    )
+
+    for model_name in resolved["fit"]["models"]:
+        require_centre_within_priors(
+            centre=(float(inputs.centre[0]), float(inputs.centre[1])),
+            priors=resolved["fit"]["priors"].get(model_name, {}),
+            references=references,
+            origin=origin,
+            pixel_scale=inputs.pixel_scale,
+            seed_on_target=seed_on_target,
+            model_name=model_name,
+        )
+
+
+def _refuse_old_products(namespace: Path) -> None:
+    """Stop when the folder of the object holds products of the old preparation."""
+    folder = namespace / "image_preparation"
+
+    if folder.is_dir() and any(path.is_file() for path in folder.rglob("*")):
+        raise ValueError(
+            f"The folder {namespace} holds products of the preparation that the "
+            "runner makes, under image_preparation/. The products of the new "
+            "preparation and their fits go into a folder of their own: use a new "
+            "object.name."
+        )
+
+
+def _preparation_text_lines(provenance: Mapping[str, Any]) -> tuple[str, ...]:
+    """Return the lines of the text summary on the products the fit read."""
+    noise = provenance["noise"]
+    gain = provenance["gain"]
+    psf = provenance["psf"]
+    store = provenance["store"]
+    lines = [
+        f"Preparation: the products of the new stages, in {store['path']}",
+        (
+            f"Sky: level {provenance['sky']['level']:.8g} subtracted, scale "
+            f"{provenance['sky']['scale']:.8g}"
+        ),
+        (
+            f"Sky correlation: the {noise['estimator']} kernel, sum "
+            f"{float(noise['kernel_sum']):.6g}; nearest neighbours "
+            f"{noise['vecchia_order_used']} (the noise stage chose "
+            f"{noise['vecchia_order_chosen']})"
+        ),
+        (
+            "Effective gain: the source variance is absent"
+            if gain["state"] == "absent"
+            else f"Effective gain: {float(gain['value']):.8g} ({gain['state']}, "
+            f"{gain['route']})"
+        ),
+        (
+            f"PSF: from {'a file' if psf['route'] == 'file' else 'the stars'}, "
+            f"half-maximum width {float(psf['width']):.6g} px, bound {psf['bound']}"
+        ),
+    ]
+    convention = psf.get("flux_convention") or {}
+    factor = convention.get("factor")
+
+    if factor is not None:
+        lines.append(
+            f"Flux: the fitted flux is the flux within the support of the PSF; "
+            f"divided by {float(factor):.6g} it is the flux in the reference "
+            "aperture of the PSF"
+        )
+
+    lines.append(
+        "These inputs are fixed: never fitted, their uncertainty not propagated"
+    )
+
+    return tuple(lines)
+
+
+SKY_FIELD_FILE = "sky_field_widths.json"
+"""The record of the widths of the large-scale sky field of a fit, in the
+folder of its model."""
+
+SKY_FIELD_LIMIT = (
+    "The widths of a large-scale sky field are validated only for one "
+    "simulated galaxy: in a test on real and simulated skies those of the "
+    "radius were too narrow, and on real skies those of the flux too."
+)
+"""The limit of the widths, as the documentation states it."""
+
+
+def _sky_field_widths(inputs: Any, problem: Any, posterior: Any) -> dict[str, Any]:
+    """Return the record of the widths of the large-scale sky field of one fit.
+
+    The widths are computed when the noise product makes them mandatory, the
+    fit using the field-separated kernel: the field is fitted to the final
+    sky region of the sky stage on its square, with the sky scale of the
+    sky stage, and its widths are those of
+    :func:`baymorph.analysis.sky_field.sky_field_uncertainty` at the
+    maximum-likelihood estimate found from the posterior. A field that the sky
+    of the image cannot fit, a condition of the data that
+    :func:`~baymorph.analysis.sky_field.estimate_sky_field` names, gives the
+    status ``"failed"`` with the reason; any other error stops the fit.
+    """
+    from baymorph.analysis.sky_field import estimate_sky_field, sky_field_uncertainty
+    from baymorph.preparation.fit_inputs import field_calibration
+
+    if not inputs.field_widths_mandatory:
+        return {
+            "status": "not_applicable",
+            "reason": (
+                f"The fit uses the {inputs.estimator} kernel, which keeps the "
+                "variance of a large-scale field in the noise of the likelihood: "
+                "the widths of the field would count it twice."
+            ),
+        }
+
+    try:
+        sky_field = estimate_sky_field(
+            inputs.sky_square, inputs.sky_region, sky_scale=inputs.sky_scale
+        )
+    except ValueError as error:
+        return {
+            "status": "failed",
+            "reason": f"The field cannot be fitted to the sky of the image: {error}",
+        }
+
+    uncertainty = sky_field_uncertainty(
+        problem,
+        posterior,
+        sky_field,
+        noise_calibration=field_calibration(inputs),
+    )
+
+    return uncertainty.as_dict()
+
+
+def _sky_field_summary(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the section ``sky_field`` of the summary of a fit."""
+    summary: dict[str, Any] = {"status": record["status"]}
+
+    if "reason" in record:
+        summary["reason"] = record["reason"]
+
+    if record.get("field") is not None:
+        summary["field"] = {
+            key: record["field"][key]
+            for key in ("amplitude", "length", "offset", "reach")
+            if key in record["field"]
+        }
+
+    if record.get("prior_bound_contacts"):
+        summary["prior_bound_contacts"] = record["prior_bound_contacts"]
+
+    widths = record.get("widths")
+
+    if widths is not None:
+        summary["widths"] = widths["widths"]
+        summary["widths_without_field"] = widths["likelihood_widths"]
+        summary["widths_over_posterior"] = widths["over_posterior"]
+
+    if record["status"] != "not_applicable":
+        summary["file"] = SKY_FIELD_FILE
+        summary["limit"] = SKY_FIELD_LIMIT
+
+    return summary
+
+
+def _sky_field_text(summary: Mapping[str, Any]) -> tuple[str, ...]:
+    """Return the lines of the text summary on the widths of the sky field."""
+    status = summary["status"]
+
+    if status == "not_applicable":
+        return (
+            "Sky-field widths: not applicable; the autocovariance kernel keeps "
+            "the field in the noise",
+        )
+
+    if status == "computed":
+        lines = [
+            f"Sky-field widths: mandatory, computed in {SKY_FIELD_FILE}; they are "
+            "the intervals of the reported values, the posterior widths beside "
+            "them"
+        ]
+        lines.extend(
+            f"  {name}: {float(width):.6g} (posterior x "
+            f"{float(summary['widths_over_posterior'][name]):.4g})"
+            for name, width in summary["widths"].items()
+        )
+    elif status == "at_prior_bound":
+        lines = [
+            "Sky-field widths: mandatory; the maximum-likelihood estimate lies on a "
+            f"bound of its prior, so it has no sandwich (see {SKY_FIELD_FILE})"
+        ]
+    else:
+        lines = [
+            "Sky-field widths: mandatory and NOT computed; the intervals are those "
+            f"of the posterior only: {summary.get('reason')}"
+        ]
+
+    lines.append(f"Limit: {SKY_FIELD_LIMIT}")
+
+    return tuple(lines)
+
+
+@dataclass
+class _PreparedOutputs:
+    """Where the fit of the products of the new preparation writes.
+
+    The paths are those of the output tree, under the folder of the object
+    resolved against the project folder; the identities and the manifest
+    digests of the products, ``preparation``, enter the signature of a
+    sampler checkpoint and the completion marker; ``summary`` is the section
+    ``preparation`` of the summary.
+    """
+
+    namespace: Path
+    model_paths: dict[str, dict[str, Path]]
+    comparison_path: Path
+    preparation: dict[str, Any]
+    summary: dict[str, Any]
+    text_lines: tuple[str, ...]
+    inputs: Any = None
+    problems: dict[str, Any] = field(default_factory=dict)
+    sky_fields: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def of(
+        cls,
+        resolved: Mapping[str, Any],
+        inputs: Any,
+        *,
+        namespace: Path,
+        likelihood_state: RealFitLikelihoodState,
+    ) -> _PreparedOutputs:
+        """Return the outputs of a fit of these inputs and this configuration."""
+        fast = str(resolved["fit"].get("mode", "evidence")) == "fast"
+        summary = _plain(inputs.provenance)
+        summary["noise"]["vecchia_order_used"] = int(
+            likelihood_state.vecchia_factorization.max_neighbors
+        )
+
+        return cls(
+            namespace=namespace,
+            model_paths=model_fit_paths(
+                namespace,
+                resolved["fit"]["models"],
+                fast=fast,
+                plot_format=diagnostic_format(dict(resolved)),
+            ),
+            comparison_path=namespace / "model_comparison" / "bayes_factor.json",
+            preparation={
+                "kind": summary["kind"],
+                "identities": dict(inputs.identities),
+                "manifests": dict(inputs.manifests),
+            },
+            summary=summary,
+            text_lines=_preparation_text_lines(summary),
+            inputs=inputs,
+        )
+
+    def make_tree(self) -> None:
+        """Create the folders of the fits and of the comparison of the models."""
+        for paths in self.model_paths.values():
+            paths["dir"].mkdir(parents=True, exist_ok=True)
+
+        self.comparison_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def model_config(self, resolved: dict[str, Any], model_name: str) -> dict:
+        return _single_model_fit_config(
+            resolved, model_name, fit_directory=self.model_paths[model_name]["dir"]
+        )
+
+    def paths(self, model_config: dict[str, Any], model_name: str) -> dict:
+        return self.model_paths[model_name]
+
+    def reuse(self, model_config, *, model_name, completion_path):
+        return _load_completed_prepared_fit(
+            model_config,
+            model_name=model_name,
+            completion_path=completion_path,
+            preparation=self.preparation,
+            paths=self.model_paths[model_name],
+        )
+
+    def start(self, model_config, *, model_name, completion_path) -> None:
+        if completion_path.exists():
+            completion_path.unlink()
+
+        paths = self.model_paths[model_name]
+        remove_figures(paths[key] for key in DIAGNOSTIC_FIGURE_KEYS)
+        (paths["dir"] / SKY_FIELD_FILE).unlink(missing_ok=True)
+        record = {**_plain(model_config), "preparation": _plain(self.preparation)}
+
+        with paths["config_resolved"].open("w") as stream:
+            yaml.safe_dump(record, stream, sort_keys=False)
+
+    def execution_keywords(self, model_name: str) -> dict[str, Any]:
+        return {
+            "preparation": self.preparation,
+            "on_problem": partial(self.problems.__setitem__, model_name),
+        }
+
+    def save(self, model_config, model_name, products, *, boundary_priors) -> None:
+        paths = self.model_paths[model_name]
+        record = _sky_field_widths(
+            self.inputs,
+            self.problems.get(model_name),
+            None if products.posterior is None else products.posterior.posterior,
+        )
+
+        if record["status"] != "not_applicable":
+            _write_json_atomic(
+                paths["dir"] / SKY_FIELD_FILE, json_compatible_metadata(record)
+            )
+
+        sky_field = _sky_field_summary(record)
+        self.sky_fields[model_name] = sky_field["status"]
+        save_real_fit_products(
+            model_config,
+            model_name,
+            products,
+            observation=None,
+            boundary_priors=boundary_priors,
+            paths=paths,
+            summary_extra={"preparation": self.summary, "sky_field": sky_field},
+            text_lines=self.text_lines + _sky_field_text(sky_field),
+        )
+
+    def mark(self, completion_path, *, model_name, config, products) -> None:
+        _write_fit_completion_marker(
+            completion_path,
+            model_name=model_name,
+            config=config,
+            products=products,
+            preparation=self.preparation,
+            sky_field=self.sky_fields.get(model_name),
+        )
+
+    def save_comparison(self, resolved, comparison) -> None:
+        with self.comparison_path.open("w") as stream:
+            json.dump(comparison, stream, indent=2)
+
+
+def _load_completed_prepared_fit(
+    config: dict[str, Any],
+    *,
+    model_name: str,
+    completion_path: Path,
+    preparation: Mapping[str, Any],
+    paths: Mapping[str, Path],
+) -> RealFitProducts:
+    """Reload the finished fit of one model made on the same products.
+
+    As :func:`_load_completed_model_fit`, with the digest of the completion
+    marker covering the identities and the manifest digests of the products
+    of the new preparation that the fit read.
+    """
+    advice = "Use a new output namespace, or set outputs.overwrite=true explicitly."
+    exists = (
+        f"A complete fit already exists for model {model_name!r}: {completion_path}."
+    )
+
+    try:
+        marker = json.loads(completion_path.read_text())
+    except (OSError, ValueError) as exc:
+        raise FileExistsError(
+            f"{exists} Its completion marker cannot be read ({exc}), so it is "
+            f"not reused. {advice}"
+        ) from exc
+
+    if not isinstance(marker, dict):
+        raise FileExistsError(
+            f"{exists} Its completion marker cannot be read (it is not a JSON "
+            f"object), so it is not reused. {advice}"
+        )
+
+    if marker.get("baymorph_source") != _baymorph_source_signature() or (
+        marker.get("runtime_versions") != _checkpoint_runtime_versions()
+    ):
+        raise FileExistsError(
+            f"{exists} It was made with another BayMorph source or other "
+            f"library versions, or records none, so it is not reused. {advice}"
+        )
+
+    if marker.get("config_sha256") != _completion_digest(
+        config, model_name, preparation
+    ):
+        raise FileExistsError(
+            f"{exists} It was made with another configuration or on other "
+            f"products of the preparation, so it is not reused. {advice}"
+        )
+
+    try:
+        return _read_fit_products(paths, model_name)
+    except (OSError, ValueError, KeyError) as exc:
+        raise ValueError(
+            f"The complete fit of model {model_name!r} in "
+            f"{completion_path.parent} was made with this configuration and "
+            f"these products, but its products cannot be reloaded: {exc}. {advice}"
+        ) from exc
+
+
+def load_prepared_fit_products(
+    config: str | Path | Mapping[str, Any],
+    model_name: str,
+    *,
+    project_root: str | Path,
+    allow_unreliable: bool = False,
+    allow_without_field_widths: bool = False,
+) -> RealFitProducts:
+    """Load the saved fit of one model made on the products of the new preparation.
+
+    The sibling of :func:`load_real_fit_products` for the fits of
+    :func:`run_real_fit_from_preparation`: it reads the products of the fit
+    from the output tree of the configuration, resolved against the project
+    folder, and never reads the products of the preparation. A fast fit whose
+    completion marker records the status ``"unreliable"`` is refused unless
+    ``allow_unreliable`` is true, and a fit whose mandatory widths of the
+    large-scale sky field could not be computed unless
+    ``allow_without_field_widths`` is true.
+    """
+    from baymorph.preparation.fit_inputs import preparation_namespace
+    from baymorph.preparation.schema import read_preparation_settings
+
+    raw = load_config(config) if isinstance(config, (str, Path)) else deepcopy(config)
+    settings = read_preparation_settings(raw)
+    fit = resolve_fit_section(raw)
+
+    if model_name not in fit["models"]:
+        raise ValueError(f"Model {model_name!r} is not present in fit.models.")
+
+    paths = model_fit_paths(
+        preparation_namespace(settings, project_root=project_root),
+        [model_name],
+        fast=str(fit.get("mode", "evidence")) == "fast",
+        plot_format=diagnostic_format({}),
+    )[model_name]
+    _refuse_unreliable(paths, model_name, allow_unreliable=allow_unreliable)
+
+    if paths["complete"].exists() and not allow_without_field_widths:
+        marker = json.loads(paths["complete"].read_text())
+
+        if marker.get("sky_field") == "failed":
+            raise ValueError(
+                f"The fit of {model_name!r} in {paths['dir']} lacks the widths of "
+                "the large-scale sky field that its image makes mandatory: they "
+                f"could not be computed ({SKY_FIELD_FILE} says why), so its "
+                "intervals are the posterior's only. Pass "
+                "allow_without_field_widths=True to read it anyway."
+            )
+
+    return _read_fit_products(paths, model_name)
+
+
+def _refuse_unreliable(
+    paths: Mapping[str, Path], model_name: str, *, allow_unreliable: bool
+) -> None:
+    """Stop on a fast fit whose completion marker records it unreliable."""
+    if paths["complete"].exists() and not allow_unreliable:
+        marker = json.loads(paths["complete"].read_text())
+
+        if marker.get("status") == FIT_STATUS_UNRELIABLE:
+            raise ValueError(
+                f"The fast fit of {model_name!r} in {paths['dir']} is marked "
+                "unreliable: its posterior approximation failed its checks. "
+                "Run the evidence mode for this target, or pass "
+                "allow_unreliable=True to read it anyway."
+            )
+
+
+def _read_fit_products(
+    paths: Mapping[str, Path],
+    model_name: str,
+    *,
+    fallback_noise: Callable[[], Any] | None = None,
+) -> RealFitProducts:
+    """Read the products of the fit of one model from its folder.
+
+    ``fallback_noise`` gives the noise map when the folder holds none, as a
+    fit of an earlier version may; without it such a folder is refused.
+    """
+    best_model_image = np.load(paths["dir"] / "best_model_image.npy")
+    residual = np.load(paths["dir"] / "residual.npy")
+    norm_residual = np.load(paths["dir"] / "norm_residual.npy")
+
+    with open(paths["dir"] / "best_parameters.json", "r") as f:
+        best_parameters = json.load(f)
+
+    with open(paths["dir"] / "fit_summary.json", "r") as f:
+        summary = json.load(f)
+
+    posterior = None
+
+    if paths["posterior"].exists():
+        posterior = InferenceResult.load(paths["posterior"])
+
+    noise_path = paths["dir"] / "noise.npy"
+
+    if noise_path.exists():
+        noise = np.asarray(np.load(noise_path), dtype=float)
+    elif fallback_noise is not None:
+        noise = np.asarray(fallback_noise(), dtype=float)
+    else:
+        raise ValueError(
+            f"The fit of {model_name!r} in {paths['dir']} holds no noise map."
+        )
+
+    if noise.shape != best_model_image.shape:
+        raise ValueError(
+            "Loaded inference noise shape does not match the saved best-model image."
+        )
+
+    return RealFitProducts(
+        model_name=model_name,
+        posterior=posterior,
+        best_parameters={key: float(value) for key, value in best_parameters.items()},
+        best_model_image=best_model_image,
+        residual=residual,
+        norm_residual=norm_residual,
+        chi2=float(summary["chi2"]),
+        ndof=int(summary["ndof"]),
+        reduced_chi2=float(summary["reduced_chi2"]),
+        noise=noise,
+        likelihood_metadata=(summary.get("likelihood")),
+    )
 
 
 def _load_completed_model_fit(
@@ -349,8 +1097,14 @@ _CHECKPOINT_REFUSAL_ADVICE = (
 )
 
 
-def _single_model_fit_config(config: dict[str, Any], model_name: str) -> dict[str, Any]:
-    """Return one model-specific execution configuration."""
+def _single_model_fit_config(
+    config: dict[str, Any], model_name: str, *, fit_directory: Path | None = None
+) -> dict[str, Any]:
+    """Return one model-specific execution configuration.
+
+    ``fit_directory`` is the folder of the products of the model; by default
+    it is read from the output tree of the configuration.
+    """
     runtime = deepcopy(config)
     runtime["fit"]["models"] = [model_name]
     runtime["fit"]["comparison"] = {"enabled": False, "metric": "bayes_factor"}
@@ -359,7 +1113,8 @@ def _single_model_fit_config(config: dict[str, Any], model_name: str) -> dict[st
     sampler_name = str(sampler.get("name", "")).strip().lower()
     init_config = dict(sampler.get("init", {}))
     sampler["init"] = init_config
-    fit_directory = pipeline_paths(config)["fits"][model_name]["dir"]
+    if fit_directory is None:
+        fit_directory = pipeline_paths(config)["fits"][model_name]["dir"]
 
     if (
         sampler_name == "nautilus"
@@ -439,17 +1194,29 @@ def _resolved_boundary_priors(
 
 
 def _write_fit_completion_marker(
-    path: Path, *, model_name: str, config: dict[str, Any], products: RealFitProducts
+    path: Path,
+    *,
+    model_name: str,
+    config: dict[str, Any],
+    products: RealFitProducts,
+    preparation: Mapping[str, Any] | None = None,
+    sky_field: str | None = None,
 ) -> None:
-    """Mark a fully persisted model fit complete."""
+    """Mark a fully persisted model fit complete.
+
+    ``preparation`` holds the identities and the manifest digests of the
+    products of the new preparation that the fit read: the digest of the
+    marker then covers them with the configuration, and the marker records
+    them. ``sky_field`` is the status of the widths of the large-scale sky
+    field of the fit, recorded when given. Without them the marker is the one
+    the fit has always written.
+    """
     posterior = products.posterior
     evidence = None if posterior is None else posterior.evidence
     payload = {
         "schema_version": 2,
         "model": model_name,
-        "config_sha256": _canonical_json_sha256(
-            _checkpoint_signature_value(_completion_digest_config(config, model_name))
-        ),
+        "config_sha256": _completion_digest(config, model_name, preparation),
         # The source and library pins of a sampler checkpoint: a finished fit
         # is reloaded only by the same BayMorph code and libraries.
         "baymorph_source": _baymorph_source_signature(),
@@ -461,7 +1228,39 @@ def _write_fit_completion_marker(
         "status": fit_status(products),
     }
 
+    if preparation is not None:
+        payload["preparation"] = json_compatible_metadata(dict(preparation))
+
+    if sky_field is not None:
+        payload["sky_field"] = str(sky_field)
+
     _write_json_atomic(path, payload)
+
+
+def _completion_digest(
+    config: dict[str, Any],
+    model_name: str,
+    preparation: Mapping[str, Any] | None = None,
+) -> str:
+    """Return the digest that a completion marker records.
+
+    It digests the part of the configuration of
+    :func:`_completion_digest_config` and, when the fit read the products of
+    the new preparation, their identities and manifest digests with it.
+    """
+    configuration = _checkpoint_signature_value(
+        _completion_digest_config(config, model_name)
+    )
+
+    if preparation is None:
+        return _canonical_json_sha256(configuration)
+
+    return _canonical_json_sha256(
+        {
+            "configuration": configuration,
+            "preparation": _checkpoint_signature_value(dict(preparation)),
+        }
+    )
 
 
 FIT_STATUS_COMPLETE = "complete"
@@ -491,8 +1290,14 @@ def _real_fit_problem_signature(
     noise_fit,
     mask_fit,
     correlation_kernel_fit,
+    preparation=None,
 ) -> str:
-    """Return a strict signature of one real-fit posterior target."""
+    """Return a strict signature of one real-fit posterior target.
+
+    ``preparation``, the identities and the manifest digests of the products
+    of the new preparation that the fit read, enters the signature when it
+    is given; without it the signature is the one the fit has always made.
+    """
     parameter_state = []
 
     for parameter in problem.parameters.all_parameters:
@@ -538,6 +1343,9 @@ def _real_fit_problem_signature(
         "runtime_versions": _checkpoint_runtime_versions(),
     }
 
+    if preparation is not None:
+        payload["preparation"] = _checkpoint_signature_value(dict(preparation))
+
     return "sha256:" + _canonical_json_sha256(payload)
 
 
@@ -558,8 +1366,11 @@ def _prepare_sampler_checkpoint(
     mask_fit,
     correlation_kernel_fit,
     checkpoint_directory,
+    preparation=None,
 ):
     """Resolve and authenticate the native checkpoint of one real fit."""
+    extra = {} if preparation is None else {"preparation": preparation}
+
     return prepare_signed_sampler_checkpoint(
         sampler_cfg,
         schemas=_CHECKPOINT_SCHEMAS,
@@ -573,6 +1384,7 @@ def _prepare_sampler_checkpoint(
             noise_fit=noise_fit,
             mask_fit=mask_fit,
             correlation_kernel_fit=correlation_kernel_fit,
+            **extra,
         ),
     )
 
@@ -592,6 +1404,8 @@ def _execute_single_model_fit(
     mode="evidence",
     fast_cfg=None,
     before_sampling: Callable[[], None] | None = None,
+    preparation: Mapping[str, Any] | None = None,
+    on_problem: Callable[[ImageInferenceProblem], None] | None = None,
 ):
     """Execute one complete Bayesian fit for one morphology model.
 
@@ -600,6 +1414,9 @@ def _execute_single_model_fit(
     fast backend with ``fast_cfg`` and writes no evidence. ``before_sampling``
     is called once the parameters, the problem, the signed checkpoint and the
     backend are all validated, and before the sampler starts.
+    ``preparation``, the identities of the products of the new preparation,
+    enters the signature of the checkpoint; ``on_problem`` receives the
+    inference problem once it is built.
     """
     parameter_names, parameters = _build_parameter_set(
         model_name,
@@ -623,6 +1440,9 @@ def _execute_single_model_fit(
         effective_gain=likelihood_state.effective_gain,
     )
 
+    if on_problem is not None:
+        on_problem(problem)
+
     if str(mode).strip().lower() == "fast":
         # The fast backend keeps no checkpoint: it is rerun from the start.
         runtime_sampler_cfg = {
@@ -641,6 +1461,7 @@ def _execute_single_model_fit(
                 mask_fit=image_products.fitting_mask,
                 correlation_kernel_fit=(likelihood_state.correlation_kernel),
                 checkpoint_directory=checkpoint_directory,
+                **({} if preparation is None else {"preparation": preparation}),
             )
         except (FileExistsError, RuntimeError) as exc:
             resume = (
@@ -709,9 +1530,19 @@ def save_real_fit_products(
     *,
     observation: Observation | None = None,
     boundary_priors: dict[str, dict[str, Any]] | None = None,
+    paths: Mapping[str, Path] | None = None,
+    summary_extra: Mapping[str, Any] | None = None,
+    text_lines: tuple[str, ...] = (),
 ) -> None:
-    """Save real-galaxy fit products to disk."""
-    paths = pipeline_paths(config)["fits"][model_name]
+    """Save real-galaxy fit products to disk.
+
+    ``paths`` are the paths of the products of the model, by default those of
+    the output tree of the configuration; ``summary_extra`` adds sections to
+    the summary in JSON and ``text_lines`` lines to the text summary, which
+    are otherwise the ones the fit has always written.
+    """
+    if paths is None:
+        paths = pipeline_paths(config)["fits"][model_name]
 
     paths["dir"].mkdir(parents=True, exist_ok=True)
 
@@ -812,6 +1643,9 @@ def save_real_fit_products(
         ),
     }
 
+    if summary_extra is not None:
+        summary.update(json_compatible_metadata(dict(summary_extra)))
+
     with open(paths["fit_summary"], "w") as f:
         json.dump(summary, f, indent=2)
 
@@ -820,6 +1654,7 @@ def save_real_fit_products(
         model_title=_diagnostic_title(config, model_name),
         products=products,
         likelihood_metadata=products.likelihood_metadata,
+        extra_lines=text_lines,
     )
 
 
@@ -878,8 +1713,13 @@ def save_fit_summary_text(
     model_title: str,
     products: RealFitProducts,
     likelihood_metadata: dict[str, Any] | None = None,
+    extra_lines: tuple[str, ...] = (),
 ) -> None:
-    """Save a human-readable text summary of a fit."""
+    """Save a human-readable text summary of a fit.
+
+    ``extra_lines`` follow the lines of the likelihood, before the fit
+    statistics.
+    """
     logz = None if products.posterior is None else products.posterior.logz
 
     logzerr = (
@@ -934,6 +1774,7 @@ def save_fit_summary_text(
                 "normalization constant is omitted"
             )
 
+    lines.extend(extra_lines)
     lines.extend(
         [
             "",
@@ -991,59 +1832,11 @@ def load_real_fit_products(
         resolved = resolve_config(config)
 
     paths = pipeline_paths(resolved)["fits"][model_name]
-
-    if paths["complete"].exists() and not allow_unreliable:
-        marker = json.loads(paths["complete"].read_text())
-
-        if marker.get("status") == FIT_STATUS_UNRELIABLE:
-            raise ValueError(
-                f"The fast fit of {model_name!r} in {paths['dir']} is marked "
-                "unreliable: its posterior approximation failed its checks. "
-                "Run the evidence mode for this target, or pass "
-                "allow_unreliable=True to read it anyway."
-            )
-
-    best_model_image = np.load(paths["dir"] / "best_model_image.npy")
-    residual = np.load(paths["dir"] / "residual.npy")
-    norm_residual = np.load(paths["dir"] / "norm_residual.npy")
-
-    with open(paths["dir"] / "best_parameters.json", "r") as f:
-        best_parameters = json.load(f)
-
-    with open(paths["dir"] / "fit_summary.json", "r") as f:
-        summary = json.load(f)
-
+    _refuse_unreliable(paths, model_name, allow_unreliable=allow_unreliable)
     image_products = load_image_preparation_products(resolved)
 
-    posterior = None
-
-    if paths["posterior"].exists():
-        posterior = InferenceResult.load(paths["posterior"])
-
-    noise_path = paths["dir"] / "noise.npy"
-
-    if noise_path.exists():
-        noise = np.asarray(np.load(noise_path), dtype=float)
-    else:
-        noise = np.asarray(image_products.noise, dtype=float)
-
-    if noise.shape != best_model_image.shape:
-        raise ValueError(
-            "Loaded inference noise shape does not match " "the saved best-model image."
-        )
-
-    return RealFitProducts(
-        model_name=model_name,
-        posterior=posterior,
-        best_parameters={key: float(value) for key, value in best_parameters.items()},
-        best_model_image=best_model_image,
-        residual=residual,
-        norm_residual=norm_residual,
-        chi2=float(summary["chi2"]),
-        ndof=int(summary["ndof"]),
-        reduced_chi2=float(summary["reduced_chi2"]),
-        noise=noise,
-        likelihood_metadata=(summary.get("likelihood")),
+    return _read_fit_products(
+        paths, model_name, fallback_noise=lambda: image_products.noise
     )
 
 

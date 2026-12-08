@@ -1,0 +1,417 @@
+"""The fit of one observation on the stored products of the new preparation.
+
+One chain of the stages runs once for the module (:mod:`preparation_chain`);
+each test works on a copy of its project. The tests check that the fit runs
+on the products in the fast mode and records them, reuses a finished fit only
+on the same products, refuses what this path does not read before writing
+anything, signs its checkpoint with the identities of the products, resolves
+its ``fit`` section as the reader of the runner does, and that the stages can
+be imported before the fit.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+from baymorph.pipeline import real_fit
+from baymorph.pipeline.config import load_config, resolve_config, resolve_fit_section
+from baymorph.preparation import fit_inputs as adapter
+from baymorph.preparation.opening import forget_kept_headers
+from baymorph.preparation.store import StageProduct
+
+from preparation_chain import CONFIG, FIT, build_chain  # noqa: E402
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+"""The folder of the repository."""
+
+
+def _config(**sections) -> dict:
+    """Return the configuration of the chain with a fit section and changes."""
+    config = copy.deepcopy(CONFIG)
+    config["fit"] = copy.deepcopy(FIT)
+    config.update(copy.deepcopy(sections))
+
+    return config
+
+
+@pytest.fixture(scope="module")
+def chain(tmp_path_factory, psf_reference):
+    """Run the stages once on the synthetic image and save their products."""
+    return build_chain(tmp_path_factory.mktemp("chain"), psf_reference)
+
+
+@pytest.fixture(scope="module")
+def fitted(chain, tmp_path_factory):
+    """Fit the products of the chain once, in a copy of its project."""
+    forget_kept_headers()
+    project = tmp_path_factory.mktemp("fitted") / "project"
+    shutil.copytree(chain.root, project)
+    products = real_fit.run_real_fit_from_preparation(_config(), project_root=project)
+    forget_kept_headers()
+
+    return project, products
+
+
+@pytest.fixture
+def project(fitted, tmp_path) -> Path:
+    """Return a copy of the fitted project, for one test."""
+    forget_kept_headers()
+    copy_of = tmp_path / "project"
+    shutil.copytree(fitted[0], copy_of)
+
+    yield copy_of
+
+    forget_kept_headers()
+
+
+def _fit_folder(project: Path) -> Path:
+    return project / "runs" / "galaxy" / "fits" / "single_sersic" / "fast"
+
+
+# --- The fit ---------------------------------------------------------------------
+
+
+def test_a_fast_fit_runs_on_the_products_and_records_them(chain, fitted):
+    project, products = fitted
+    folder = _fit_folder(project)
+    summary = json.loads((folder / "fit_summary.json").read_text())
+    marker = json.loads((folder / "COMPLETE.json").read_text())
+    resolved = yaml.safe_load((folder / "config_resolved.yaml").read_text())
+    text = (folder / "fit_summary.txt").read_text()
+    identities = {
+        stage: product.identity for stage, product in chain.stages.__dict__.items()
+    }
+
+    assert products.model_name == "single_sersic"
+    assert np.isfinite(products.reduced_chi2)
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "COMPLETE.json",
+        "best_model_image.npy",
+        "best_parameters.json",
+        "config_resolved.yaml",
+        "fit_summary.json",
+        "fit_summary.txt",
+        "noise.npy",
+        "norm_residual.npy",
+        "posterior.npz",
+        "residual.npy",
+    ]
+    recorded = summary["preparation"]["products"]
+
+    assert summary["preparation"]["kind"] == "stages"
+    assert summary["preparation"]["store"] == {
+        "path": "runs/galaxy/preparation",
+        "inside_project": True,
+    }
+    assert {stage: recorded[stage]["identity"] for stage in recorded} == {
+        "opening": identities["opened"],
+        "target": identities["target"],
+        "cutout": identities["cutout"],
+        "excluded_pixels": identities["excluded"],
+        "sky": identities["sky"],
+        "fitting_mask": identities["mask"],
+        "noise": identities["noise"],
+        "gain": identities["gain"],
+        "psf": identities["psf"],
+    }
+    assert summary["preparation"]["noise"]["vecchia_order_used"] == 24
+    assert summary["likelihood"]["effective_gain"]["value"] == 2.0
+    assert summary["likelihood"]["effective_gain_origin"]["state"] == "declared"
+    assert marker["preparation"]["identities"] == {
+        stage: recorded[stage]["identity"] for stage in recorded
+    }
+    assert marker["preparation"]["manifests"] == {
+        stage: recorded[stage]["manifest_sha256"] for stage in recorded
+    }
+    assert resolved["preparation"]["identities"] == marker["preparation"]["identities"]
+    assert resolved["fit"]["mode"] == "fast"
+    assert resolved["data"]["image_path"] == "galaxy.fits"
+    assert "Preparation: the products of the new stages" in text
+    assert "nearest neighbours 24 (the noise stage chose 24)" in text
+    assert str(project) not in json.dumps(summary["preparation"])
+    assert not (project / "runs" / "galaxy" / "image_preparation").exists()
+    assert summary["sky_field"]["status"] == "not_applicable"
+    assert marker["sky_field"] == "not_applicable"
+    assert not (folder / real_fit.SKY_FIELD_FILE).exists()
+
+
+def test_the_saved_fit_reads_back_without_the_products_of_the_preparation(
+    fitted,
+):
+    project, products = fitted
+    loaded = real_fit.load_prepared_fit_products(
+        _config(), "single_sersic", project_root=project, allow_unreliable=True
+    )
+
+    assert np.array_equal(loaded.best_model_image, products.best_model_image)
+    assert np.array_equal(loaded.noise, products.noise)
+    assert loaded.best_parameters == pytest.approx(products.best_parameters)
+
+
+def test_a_finished_fit_is_reused_only_on_the_same_products(project, monkeypatch):
+    def no_fit(**kwargs):
+        raise AssertionError("the finished fit was fitted again")
+
+    monkeypatch.setattr(real_fit, "_execute_single_model_fit", no_fit)
+    reused = real_fit.run_real_fit_from_preparation(_config(), project_root=project)
+
+    assert reused.model_name == "single_sersic"
+
+    store = adapter.preparation_store(CONFIG, project_root=project)
+    gain = store.load("gain")
+    store.save(
+        StageProduct(
+            stage="gain",
+            version=gain.version,
+            identity="5" * 64,
+            record=json.loads(json.dumps(dict(gain.record), default=dict)),
+        ),
+        overwrite=True,
+    )
+
+    with pytest.raises((FileExistsError, ValueError)):
+        real_fit.run_real_fit_from_preparation(_config(), project_root=project)
+
+
+def test_the_old_loader_never_reloads_a_fit_of_this_path(fitted):
+    project, _ = fitted
+    folder = _fit_folder(project)
+    old = resolve_config(
+        {
+            "object": {"name": "galaxy"},
+            "data": {"image_path": str(project / "galaxy.fits")},
+            "outputs": {"root": str(project / "runs")},
+            "fit": FIT,
+        }
+    )
+    model_config = real_fit._single_model_fit_config(old, "single_sersic")
+
+    with pytest.raises(FileExistsError, match="another configuration"):
+        real_fit._load_completed_model_fit(
+            model_config,
+            model_name="single_sersic",
+            completion_path=folder / "COMPLETE.json",
+        )
+
+
+# --- Refusals before any output --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("change", "words"),
+    [
+        ({"diagnostics": {"format": "png"}}, "does not read the section"),
+        ({"simulation": {}}, "does not read the section"),
+    ],
+)
+def test_sections_without_effect_are_refused_before_any_output(
+    chain, tmp_path, change, words
+):
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+
+    with pytest.raises(ValueError, match=words):
+        real_fit.run_real_fit_from_preparation(_config(**change), project_root=project)
+
+    assert not (project / "runs" / "galaxy" / "fits").exists()
+
+
+@pytest.mark.parametrize(
+    ("likelihood", "words"),
+    [
+        ({"effective_gain": {"source": "declared", "gain": 2.0}}, "gain stage"),
+        ({"type": "gaussian"}, "correlated"),
+        ({"factorization": {"type": "nearest_neighbor", "max_neighbors": 48}}, "24"),
+    ],
+)
+def test_a_likelihood_option_this_path_does_not_read_is_refused(
+    chain, tmp_path, likelihood, words
+):
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    config = _config()
+    config["fit"]["likelihood"] = likelihood
+
+    with pytest.raises(ValueError, match=words):
+        real_fit.run_real_fit_from_preparation(config, project_root=project)
+
+    assert not (project / "runs" / "galaxy" / "fits").exists()
+
+
+def test_a_folder_with_products_of_the_old_preparation_is_refused(chain, tmp_path):
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    old = project / "runs" / "galaxy" / "image_preparation"
+    old.mkdir(parents=True)
+    (old / "prepared_image.fits").write_bytes(b"old")
+
+    with pytest.raises(ValueError, match="image_preparation"):
+        real_fit.run_real_fit_from_preparation(_config(), project_root=project)
+
+    assert not (project / "runs" / "galaxy" / "fits").exists()
+
+
+def test_a_centre_outside_its_priors_is_refused(chain, tmp_path):
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    config = _config()
+    priors = config["fit"]["priors"]["single_sersic"]
+    priors["x0"] = {
+        "type": "uniform",
+        "lower": 2.0,
+        "upper": 3.0,
+        "relative_to": "target_x",
+    }
+
+    with pytest.raises(ValueError, match="lies outside"):
+        real_fit.run_real_fit_from_preparation(config, project_root=project)
+
+    assert not (project / "runs" / "galaxy" / "fits").exists()
+
+
+# --- Signature, configuration, imports ---------------------------------------------
+
+
+def test_the_signature_holds_the_products_only_when_the_fit_read_them(
+    monkeypatch,
+):
+    payloads = []
+    digest = real_fit._canonical_json_sha256
+
+    def recorded(payload):
+        payloads.append(payload)
+        return digest(payload)
+
+    monkeypatch.setattr(real_fit, "_canonical_json_sha256", recorded)
+    monkeypatch.setattr(real_fit, "_baymorph_source_signature", lambda: "source")
+    monkeypatch.setattr(real_fit, "_checkpoint_runtime_versions", lambda: {})
+    problem = _small_problem()
+    arguments = {
+        "model_name": "single_sersic",
+        "problem": problem,
+        "likelihood_cfg": {"type": "correlated_gaussian"},
+        "data_fit": np.zeros((5, 5)),
+        "noise_fit": np.ones((5, 5)),
+        "mask_fit": np.zeros((5, 5), dtype=bool),
+        "correlation_kernel_fit": None,
+    }
+    preparation = {"kind": "stages", "identities": {"sky": "a"}, "manifests": {}}
+    without = real_fit._real_fit_problem_signature(**arguments)
+    first = real_fit._real_fit_problem_signature(**arguments, preparation=preparation)
+    preparation["identities"]["sky"] = "b"
+    second = real_fit._real_fit_problem_signature(**arguments, preparation=preparation)
+
+    assert "preparation" not in payloads[0]
+    assert payloads[1]["preparation"]["identities"] == {"sky": "a"}
+    assert len({without, first, second}) == 3
+
+
+def _small_problem():
+    """Return a small inference problem for the signature."""
+    from baymorph.fitting import Parameter, ParameterSet
+    from baymorph.fitting.model_factories import ObservedModelFactory
+    from baymorph.fitting.priors import UniformPrior
+    from baymorph.simulation.psf import GaussianPSF
+
+    parameters = ParameterSet([Parameter("flux", prior=UniformPrior(1.0, 2.0))])
+    factory = ObservedModelFactory(
+        "single_sersic", background_model="constant", psf=GaussianPSF(fwhm=2.5)
+    )
+
+    return real_fit._build_image_inference_problem(
+        model_factory=factory,
+        parameters=parameters,
+        likelihood_cfg={"type": "gaussian"},
+        data_fit=np.zeros((5, 5)),
+        noise_fit=np.ones((5, 5)),
+        mask_fit=np.zeros((5, 5), dtype=bool),
+    )
+
+
+def test_the_fit_section_resolves_as_the_reader_of_the_runner_resolves_it():
+    configurations = [
+        load_config(path)
+        for path in sorted((REPOSITORY / "baymorph" / "resources").rglob("*.yaml"))
+        if "configs" in path.parts
+    ]
+    configurations.append(
+        {
+            "object": {"name": "target"},
+            "data": {"image_path": "image.fits", "mask_mode": "union"},
+            "outputs": {"root": "elsewhere", "overwrite": True},
+            "preparation": {"masking": {"contaminant_growth_pixels": 4}},
+            "fit": copy.deepcopy(FIT),
+        }
+    )
+
+    assert len(configurations) >= 2
+
+    for configuration in configurations:
+        assert (
+            resolve_fit_section(configuration) == (resolve_config(configuration)["fit"])
+        )
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "baymorph.preparation.noise",
+        "baymorph.preparation.psf",
+        "baymorph.preparation.fit_inputs",
+        "baymorph.pipeline.real_fit",
+    ],
+)
+def test_the_stages_and_the_fit_import_in_any_order(first):
+    code = (
+        f"import {first}\n"
+        "import baymorph.preparation.fit_inputs\n"
+        "import baymorph.pipeline.real_fit as real_fit\n"
+        "assert callable(real_fit.run_real_fit_from_preparation)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=REPOSITORY,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_an_evidence_fit_runs_on_the_products_and_signs_its_checkpoint(chain, tmp_path):
+    # A small Nautilus run, in the complete suite only (scripts/test_fast.sh).
+    forget_kept_headers()
+    project = tmp_path / "project"
+    shutil.copytree(chain.root, project)
+    config = _config()
+    config["fit"]["mode"] = "evidence"
+    config["fit"]["sampler"] = {
+        "name": "nautilus",
+        "seed": 5,
+        "init": {"n_live": 100, "filepath": "auto"},
+        "run": {"n_eff": 100},
+        "execution": {"processes": 1, "progress": False},
+    }
+    products = real_fit.run_real_fit_from_preparation(config, project_root=project)
+    folder = project / "runs" / "galaxy" / "fits" / "single_sersic"
+    marker = json.loads((folder / "COMPLETE.json").read_text())
+    signature = json.loads(
+        (folder / "nautilus_checkpoint.hdf5.target.json").read_text()
+    )
+
+    assert np.isfinite(products.posterior.logz)
+    assert marker["mode"] == "evidence"
+    assert marker["evidence_method"] is not None
+    assert marker["preparation"]["kind"] == "stages"
+    assert str(signature).count("sha256:") >= 1
+    forget_kept_headers()

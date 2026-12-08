@@ -34,5 +34,6 @@ python -m pytest -q \
         and not test_the_scatter_of_the_stars_is_measured_against_a_common_reference \
         and not test_the_smooth_templates_hold_for_a_kolmogorov_psf \
         and not test_the_mean_size_mode_of_a_psf_from_the_stars_holds_little_of_their_scatter \
-        and not test_the_modes_rarely_fail_with_the_right_psf" \
+        and not test_the_modes_rarely_fail_with_the_right_psf \
+        and not test_an_evidence_fit_runs_on_the_products_and_signs_its_checkpoint" \
     "$@"

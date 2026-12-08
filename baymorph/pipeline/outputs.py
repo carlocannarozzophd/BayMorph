@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -199,6 +199,52 @@ def remove_figures(figures: Iterable[Path]) -> list[Path]:
     return removed
 
 
+def model_fit_paths(
+    base: Path, models: Sequence[str], *, fast: bool, plot_format: str
+) -> dict[str, dict[str, Path]]:
+    """Return the paths of the products of the fit of each model.
+
+    Parameters
+    ----------
+    base : pathlib.Path
+        The output folder of the object.
+    models : sequence of str
+        The names of the models.
+    fast : bool
+        Whether the fits are of the fast mode, whose products never share the
+        folder of an evidence fit.
+    plot_format : str
+        The file format of the diagnostic figures.
+
+    Returns
+    -------
+    dict
+        For each model, its folder under ``"dir"`` and the path of each of
+        its products.
+    """
+    paths = {}
+
+    for model_name in models:
+        fit_dir = base / "fits" / model_name
+
+        if fast:
+            fit_dir = fit_dir / "fast"
+
+        paths[model_name] = {
+            "dir": fit_dir,
+            "config_resolved": fit_dir / "config_resolved.yaml",
+            "complete": fit_dir / "COMPLETE.json",
+            "fit_summary": fit_dir / "fit_summary.json",
+            "fit_summary_text": fit_dir / "fit_summary.txt",
+            "posterior": fit_dir / "posterior.npz",
+            "corner": fit_dir / f"corner.{plot_format}",
+            "residual": fit_dir / f"data_model_residual.{plot_format}",
+            "radial_profile": fit_dir / f"radial_profile.{plot_format}",
+        }
+
+    return paths
+
+
 def pipeline_paths(config: dict[str, Any]) -> dict[str, Any]:
     """Build the standard output-path dictionary for a pipeline run.
 
@@ -220,27 +266,11 @@ def pipeline_paths(config: dict[str, Any]) -> dict[str, Any]:
 
     plot_format = diagnostic_format(config)
 
-    fit_paths = {}
-    # AD-057: a fast fit never shares the directory of an evidence fit.
+    # A fast fit never shares the directory of an evidence fit.
     fast_mode = str(config["fit"].get("mode", "evidence")) == "fast"
-
-    for model_name in config["fit"]["models"]:
-        fit_dir = base / "fits" / model_name
-
-        if fast_mode:
-            fit_dir = fit_dir / "fast"
-
-        fit_paths[model_name] = {
-            "dir": fit_dir,
-            "config_resolved": fit_dir / "config_resolved.yaml",
-            "complete": fit_dir / "COMPLETE.json",
-            "fit_summary": fit_dir / "fit_summary.json",
-            "fit_summary_text": fit_dir / "fit_summary.txt",
-            "posterior": fit_dir / "posterior.npz",
-            "corner": fit_dir / f"corner.{plot_format}",
-            "residual": fit_dir / f"data_model_residual.{plot_format}",
-            "radial_profile": fit_dir / f"radial_profile.{plot_format}",
-        }
+    fit_paths = model_fit_paths(
+        base, config["fit"]["models"], fast=fast_mode, plot_format=plot_format
+    )
 
     return {
         "base": base,
