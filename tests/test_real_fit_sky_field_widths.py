@@ -4,8 +4,9 @@ The chain of :mod:`preparation_chain` runs once; its noise product is then
 rewritten to use the field-separated kernel, as the noise stage does when its
 plateau test fires, which makes the widths mandatory. One fast fit of that
 project checks that the widths are computed and recorded; the cases in which
-they cannot be computed are checked on the function that computes them and on
-the loader of the fit.
+they cannot be computed are checked through a second fit, on the functions
+that compute them and on the loader of the fit, and an error of the code is
+checked to stop the fit.
 """
 
 from __future__ import annotations
@@ -261,3 +262,26 @@ def test_each_flag_of_the_widths_has_its_line():
     ) in lines
     assert "Flag of the widths: the length of the field ended on a bound" in lines
     assert lines[-1] == f"Limit: {real_fit.SKY_FIELD_LIMIT}"
+
+
+def test_an_error_of_the_code_in_the_widths_stops_the_fit(fitted, monkeypatch):
+    # Only a ValueError, a condition of the data, makes the widths «failed»;
+    # any other error is an error of the code and propagates.
+    project, products = fitted
+    inputs = adapter.load_fit_inputs(_config(), project_root=project)
+    sky_field = sky_field_module.estimate_sky_field(
+        inputs.sky_square, inputs.sky_region, sky_scale=inputs.sky_scale
+    )
+
+    def broken(*args, **kwargs):
+        raise TypeError("an error of the code")
+
+    monkeypatch.setattr(sky_field_module, "sky_field_uncertainty", broken)
+
+    with pytest.raises(TypeError, match="an error of the code"):
+        real_fit._sky_field_widths(
+            inputs,
+            None,
+            products.posterior.posterior,
+            sky_field=sky_field,
+        )

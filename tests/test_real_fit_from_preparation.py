@@ -169,7 +169,11 @@ def test_a_fast_fit_runs_on_the_products_and_records_them(chain, fitted):
     assert str(project) not in json.dumps(summary["preparation"])
     assert not (project / "runs" / "galaxy" / "image_preparation").exists()
     assert summary["sky_field"]["status"] == "not_applicable"
-    assert summary["preparation"]["opening"]["reading"] is not None
+    opening = adapter.preparation_store(CONFIG, project_root=project).load("opening")
+
+    assert summary["preparation"]["opening"]["reading"] == json.loads(
+        json.dumps(dict(opening.record)["reading"], default=dict)
+    )
 
     # Every warning of the stages is shown when the fit starts, and listed.
     gain_warnings = [
@@ -498,6 +502,7 @@ def test_an_evidence_fit_runs_on_the_products_and_signs_its_checkpoint(
     assert calls[0]["preparation"]["manifests"] == marker["preparation"]["manifests"]
     assert signature_file["signature"].startswith("sha256:")
     assert len(signature_file["signature"]) == len("sha256:") + 64
+    assert signature_file["target"]["problem_signature"] == signature(**calls[0])
     forget_kept_headers()
 
 

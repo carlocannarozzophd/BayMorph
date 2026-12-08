@@ -760,14 +760,9 @@ class _PreparedOutputs:
         summary = _plain(inputs.provenance)
         used = int(likelihood_state.vecchia_factorization.max_neighbors)
         summary["noise"]["vecchia_order_used"] = used
+        # The noise stage records its own warning when it chose more neighbours
+        # than the fit builds; every warning of the stages is shown.
         notices = list(inputs.warnings)
-
-        if inputs.vecchia_order_chosen > used:
-            notices.append(
-                f"The noise stage chose {inputs.vecchia_order_chosen} nearest "
-                f"neighbours for the factorization of this image, and the fit "
-                f"builds {used}: the widths it reports may be too narrow."
-            )
 
         if field_failure is not None:
             notices.append(

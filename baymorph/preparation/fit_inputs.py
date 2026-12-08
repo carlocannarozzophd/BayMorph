@@ -632,9 +632,12 @@ def save_preparation(
     refused = []
 
     for stage, product in products.items():
-        status = store.status(stage, product.identity)
-
         corrupt = False
+
+        try:
+            status = store.status(stage, product.identity)
+        except ProductError:
+            status, corrupt = ProductStatus.INCOMPLETE, True
 
         if status is ProductStatus.COMPLETE:
             try:
