@@ -164,6 +164,28 @@ These widths are validated only for one simulated galaxy. In a test on real
 and simulated skies those of the radius were too narrow, and on the real skies
 those of the flux too (see the limits and the validation of that section).
 
+`baymorph.analysis.factorization_widths`, which `baymorph.analysis` does not
+export, checks the widths that the nearest-neighbour factorization of the
+likelihood reports, on the problem of the fit of one image.
+`factorization_widths(problem, theta)` returns, at one point, a
+`FactorizationWidths` with the width of each parameter that the factorized
+likelihood reports, its true width under the exact correlation of the sky up
+to lag 8, from the sandwich covariance of the estimate, and the ratio of the
+true to the reported width: above 1 the reported width is too narrow, below 1
+too wide. With an effective gain the variance of a pixel follows the source,
+and the information that this adds is left out of both widths.
+`factorization_check(problem, posterior, tolerance=...)`, whose tolerance has
+no default, computes the ratios at the posterior median and returns a record
+with the status `computed`; `at_prior_bound`, without ratios, when the median
+lies on a bound of its prior; or `not_computed`, with the reason, when the
+ratios are undefined there, where `factorization_widths` raises
+`FactorizationWidthsError`. The record lists under `outside` the parameters
+whose ratio lies outside `[1/tolerance, tolerance]`. The ratios measure the
+factorization against the kernel of the likelihood only: neither correlation
+beyond lag 8 nor an error of the estimated kernel enters them. The fit of the
+products of the new preparation makes this check after each fit (see
+[Fitting the products of the new preparation](#fitting-the-products-of-the-new-preparation)).
+
 ## The stages of the new preparation
 
 The modules of `baymorph.preparation` hold the stages of a new preparation
@@ -236,12 +258,20 @@ the first test does not pass, an inconclusive result included, or the second
 fires, the fit uses the `field_separated` kernel and
 `noise.field_widths_mandatory` is True: the widths of the large-scale sky
 field are then mandatory for a fit of the image. The order is the first of
-24, 48, 64 and 96 neighbours whose reported widths fall short of the exact
-ones by at most 5 per cent on a set of templates, for the kernel and for 90
-per cent of the kernels estimated again on its simulated skies; when no
-order passes, the stage stops with every factor. The fit path of this
-version builds the factorization with 24 neighbours, and a warning says
-when the stage chooses more.
+24, 48, 64 and 96 neighbours at which every calibration factor of a set of
+templates on the kernel, the ratio of the true width of the amplitude of a
+template to the width that the factorization reports, lies within
+[1/1.05, 1.05], so that the reported widths are neither more than about 5
+per cent too narrow nor 5 per cent too wide, and at which the largest factor
+is at most 1.05 for 90 per cent of the kernels estimated again on its
+simulated skies. Those kernels take the bound above alone: their estimation
+noise can push a factor below the lower bound, which only makes the reported
+widths wider. The record keeps, for every order tried, the smallest and the
+largest factor on the kernel, `smallest` and `largest`, and, at an order whose
+kernel passes, on each kernel estimated again, `replica_smallest` and
+`replica_largest`. When no order passes, the stage stops with every factor
+and the side on which each order fails. The fit of the products of the new
+preparation builds the factorization with the order chosen.
 
 The gain stage compares every route to the effective gain that the image
 allows. A script computes the routes that a product records, with
@@ -440,10 +470,27 @@ PSF of the PSF stage. These inputs are fixed: they are never fitted, and their
 uncertainty, which the products record, is not propagated. So the gain is not
 declared in the configuration: `fit.likelihood.effective_gain` is refused, and
 the gain is declared to the gain stage. The fit builds the nearest-neighbour
-factorization of the likelihood with 24 neighbours, whatever order the noise
-stage chose, records both, and warns when the stage chose more. Every warning
-that the stages recorded is shown once when the fit starts and listed in
-`fit_summary.txt`. The sections `simulation` and `diagnostics`
+factorization of the likelihood from the kernel and the fitting mask of the
+products, with the order that the noise stage chose, after checking that
+order against the rule of the stage: one of the orders that the stage tries,
+every calibration factor of the kernel at that order within its tolerance,
+and enough of its simulated kernels passing. A record that fails the check
+stops the fit before any output, and so does a noise product made by an
+earlier version of the rules of the noise stage. The order is never
+configured on this path: `fit.likelihood.factorization.max_neighbors` is
+refused, whatever its value. The factorization, with its order, the digests
+of its kernel and of its mask and the log determinant of the correlation that
+it factorizes, is recorded under `preparation` in `fit_summary.json` and in
+the completion marker, and a sampler checkpoint is signed with it. After the
+fit of each model, in either mode, `fit_summary.json` holds the section
+`factorization_check`, the check of `baymorph.analysis.factorization_widths`
+at the posterior median: the ratio of the true width of each parameter,
+under the exact correlation of the sky up to lag 8, to the width that the
+factorization reports. A ratio outside [1/1.05, 1.05], the tolerance of the
+noise stage, or a check that could not be made gives a `RuntimeWarning`; the
+check never stops the fit, and the widths of the fit are not corrected by it.
+Every warning that the stages recorded is shown once when the fit starts and
+listed in `fit_summary.txt`. The sections `simulation` and `diagnostics`
 are refused, since this path runs no simulation and draws no figure: draw the
 figures from the products with the plotting functions. A folder that holds
 products of the preparation that `baymorph run` makes is refused too, so that

@@ -100,14 +100,16 @@ p(\mathbf{r}) \approx \prod_{i=1}^{N}
 p\!\left(r_i \,\middle|\, r_j,\ j \in \mathcal{N}(i)\right),
 $$
 
-where $\mathcal{N}(i)$ are the 24 pixels nearest to $i$ among those that
-come before it, row by row. BayMorph factorizes the correlation $R$ once,
-before the fit, and stores the result with the preparation; at every
-evaluation it divides the residual of each pixel by its $\sigma_i$ and
-applies that factorization. Each factor is a normalized Gaussian, so the
-likelihood stays normalized and the evidence keeps its absolute meaning, up
-to the approximation. On an image of about a million pixels the noise model
-adds about 10 ms to each evaluation of the likelihood.
+where $\mathcal{N}(i)$ are the $m$ pixels nearest to $i$ among those that
+come before it, row by row, $m$ being the order of the factorization: 24 in
+a fit of `baymorph run` (see the configuration below). BayMorph factorizes
+the correlation $R$ once, before the fit, and `baymorph run` stores the
+result with the preparation; at every evaluation it divides the residual of
+each pixel by its $\sigma_i$ and applies that factorization. Each factor is
+a normalized Gaussian, so the likelihood stays normalized and the evidence
+keeps its absolute meaning, up to the approximation. On an image of about a
+million pixels the noise model adds about 10 ms to each evaluation of the
+likelihood.
 
 **What it represents.** The noise of the sky, the Poisson noise of the
 galaxy and the correlation of neighbouring sky pixels. In a joint fit of
@@ -160,8 +162,26 @@ fit:
       source: measured_sky     # or declared, sky_level, absent
 ```
 
-The factorization, `nearest_neighbor` with 24 neighbours, and the complete
-normalization are the defaults and the only values a fit accepts.
+The factorization, `nearest_neighbor`, and the complete normalization are the
+defaults and the only values a fit accepts. A fit of `baymorph run`, of one
+image or joint, factorizes with 24 neighbours, the default of `max_neighbors`
+and the only order it accepts. The fit of the products of the new
+preparation (see
+[Fitting the products of the new preparation](../reference/API.md#fitting-the-products-of-the-new-preparation))
+factorizes with the order that its noise stage chose among 24, 48, 64 and 96
+neighbours, by a rule that keeps the widths reported for a set of templates
+within about 5 percent of the true ones on either side, and refuses
+`max_neighbors`. After each fit it computes the ratio of the true to the
+reported width for every parameter of the fit, records it and warns when one
+lies outside those bounds.
+
+The absolute evidence depends on the order: the logarithm of the determinant
+of the factorized correlation enters the likelihood, and it changes with the
+number of neighbours. Bayes factors therefore compare the fits of one
+preparation only, whose models share one order, chosen before any of them is
+fitted; never compare evidences of fits made with different orders, such as
+those of two preparations of one image whose noise stages chose different
+orders.
 
 ## Widths with a large-scale sky field
 

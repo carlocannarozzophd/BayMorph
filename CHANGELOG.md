@@ -24,16 +24,26 @@ and the project follows Semantic Versioning in spirit.
   the identity of every product read in `fit_summary.json`, in the completion
   marker and in the signature of a sampler checkpoint;
   `load_prepared_fit_products` reads such a fit back. The gain is the gain
-  stage's, so `fit.likelihood.effective_gain` is refused there; the
-  factorization has 24 neighbours whatever order the noise stage chose, with
-  a warning when it chose more; when the noise stage uses the
-  `field_separated` kernel, the widths of a large-scale sky field are computed
-  for every model and written to `sky_field_widths.json`, and a fit whose
-  widths cannot be computed is written with the status `failed`, with a
-  warning, which `load_prepared_fit_products` reads only when told to. The
-  warnings of the stages are shown when the fit starts. `CuratedMask` gains
-  `product()`, so that a curated mask is saved with the products. The runner
-  and the command line are unchanged.
+  stage's, so `fit.likelihood.effective_gain` is refused there. The
+  nearest-neighbour factorization takes the order that the noise stage chose,
+  once the fit has checked it against the rule of the stage, so
+  `fit.likelihood.factorization.max_neighbors` is refused there too; its
+  order, the digests of its kernel and of its mask and its log determinant are
+  recorded with the identities. After the fit of each model, in either mode,
+  `fit_summary.json` holds `factorization_check`: at the posterior median,
+  the ratio of the true width of each parameter, under the exact correlation
+  of the sky up to lag 8, to the width that the factorization reports, from
+  the new module `baymorph.analysis.factorization_widths`, with a
+  `RuntimeWarning` when a ratio lies outside the tolerance of the noise stage,
+  [1/1.05, 1.05], or the check cannot be made; the check never stops the fit
+  and corrects no width. When the noise stage uses the `field_separated`
+  kernel, the widths of a large-scale sky field are computed for every model
+  and written to `sky_field_widths.json`, and a fit whose widths cannot be
+  computed is written with the status `failed`, with a warning, which
+  `load_prepared_fit_products` reads only when told to. The warnings of the
+  stages are shown when the fit starts. `CuratedMask` gains `product()`, so
+  that a curated mask is saved with the products. The runner and the command
+  line are unchanged.
 * The diagnostics of a fast fit record the precision of the ends of its
   credible intervals under `precision`: the ratio of the calibrated error of
   each end to the half-width of its interval, for every parameter, the
@@ -410,6 +420,24 @@ and the project follows Semantic Versioning in spirit.
   (`mode="fixed"` with `size`): on those skies a fixed cutout reaching three
   effective radii made two of the three errors smaller without removing them
   and left the third unchanged.
+* The noise stage of the new preparation, `measure_noise`, now bounds the
+  calibration factors of an order on its kernel on both sides: an order passes
+  when every factor of the templates on the kernel lies within [1/1.05, 1.05],
+  so that the widths that the fit reports are neither more than about 5 per
+  cent too narrow nor 5 per cent too wide, where only the largest factor was
+  bounded before. The kernels estimated again on the simulated skies keep the
+  bound above alone, at least 90 per cent of them passing: their estimation
+  noise can push a factor below the lower bound, which only makes the reported
+  widths wider. An order that passed on its largest factor alone can now fail
+  on its smallest; the stage then tries the next order, or stops with every
+  factor and the side on which each order fails. The record of every order
+  tried keeps its smallest factor on the kernel, `smallest`, beside `largest`,
+  and, where the kernels estimated again were tried, their smallest factors,
+  `replica_smallest`, beside `replica_largest`. The stage no longer warns when
+  it chooses more than 24 neighbours, and its record and its rules no longer
+  hold `fit_path` and `fit_path_neighbors`: the fit of its products builds the
+  order chosen. The rules of the stage are at version 2 (`NOISE_VERSION`), so
+  the identity of every noise product changes.
 
 ### Fixed
 
@@ -535,6 +563,11 @@ and the project follows Semantic Versioning in spirit.
 * A cutout of the new preparation made by 0.7.1 or earlier, by version 3 of
   the rules of its stage, has another identity than one made now: make it
   again with `resolve_cutout`.
+* A noise product made by version 1 of the rules of the noise stage is
+  refused by the fit of the products of the new preparation. Run
+  `measure_noise` again, then `measure_gain`, whose product names the noise
+  product, and save them with `save_preparation`, with `overwrite=True` to
+  replace the earlier products in the same store.
 
 ---
 
