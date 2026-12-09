@@ -97,13 +97,23 @@ GAUSSIAN_KERNEL_SIDE = 25
 """Side of the kernels of a Gaussian PSF: that of ``ConvolvedModel``."""
 
 HESSIAN_STEP = 1.0e-5
-"""Step of the central differences of the Hessian in ``n``, relative to ``n``."""
+"""Step ``h`` of the differences of the Hessian in ``n``, relative to ``n``:
+central differences where ``n - h`` and ``n + h`` both lie in ``N_RANGE``,
+and the second-order one-sided difference with the same step where one of
+them leaves it."""
 
 HESSIAN_METHOD = (
     "exact automatic differentiation in every parameter but n, with n held "
     "fixed; the row and column of n by central differences of the exact "
-    "gradient in n, with the step 1e-5 n"
+    "gradient in n, with the step h = 1e-5 n, where n - h and n + h lie in "
+    "the range of n, and otherwise by the second-order one-sided difference "
+    "of the exact gradient at n, n + h and n + 2h at the lower end of the "
+    "range, or at n, n - h and n - 2h at its upper end"
 )
+
+_STENCIL_CENTRAL = 0
+_STENCIL_BACKWARD = 1
+_STENCIL_FORWARD = 2
 
 GRAPH_CONVENTION = (
     "fixed graph of the effective-PSF rendering: the cells within r_core "
@@ -449,12 +459,20 @@ class JaxLikelihood:
         The block of every parameter but ``n`` is the exact Hessian by
         automatic differentiation, with ``n`` held fixed: JAX has no second
         derivative of the incomplete gamma function in its shape. The row and
-        column of ``n`` are one vector, the central difference of the exact
-        gradient in ``n`` with the step ``h = 1e-5 n``,
-        ``(g(n + h) - g(n - h)) / ((n + h) - (n - h))``, so the matrix is
-        symmetric. It is NaN when the status at ``theta`` is not zero; the
-        row and column of ``n`` are NaN when ``n + h`` or ``n - h`` has a
-        status that is not zero, as at the ends of the range of ``n``.
+        column of ``n`` are one vector, so the matrix is symmetric: a
+        difference of the exact gradient ``g`` in ``n`` with the step
+        ``h = 1e-5 n``. Where ``n - h`` and ``n + h``, as rounded, both lie
+        in ``N_RANGE``, it is the central difference
+        ``(g(n + h) - g(n - h)) / ((n + h) - (n - h))``. Where one of them
+        leaves the range, near its ends, it is the derivative at ``n`` of the
+        parabola through the gradient at ``n`` and at two nodes on the side
+        inside the range, ``n - h`` and ``n - 2h`` at the upper end or
+        ``n + h`` and ``n + 2h`` at the lower end, as rounded: for evenly
+        spaced nodes ``(3 g(n) - 4 g(n - h) + g(n - 2h)) / (2h)`` and
+        ``(-3 g(n) + 4 g(n + h) - g(n + 2h)) / (2h)``. Both differences err
+        at second order in ``h``. The matrix is NaN when the status at
+        ``theta`` is not zero; the row and column of ``n`` are NaN when a
+        node of the difference has a status that is not zero.
         """
         return self._functions["hessian"](self._theta(theta))
 
@@ -627,6 +645,48 @@ def build(
     )
 
 
+def _n_stencil(index_value: Any, step: Any) -> tuple[jax.Array, ...]:
+    """Return the rule of the difference in ``n`` and its two nodes but ``n``.
+
+    Parameters
+    ----------
+    index_value : float or jax.Array
+        The Sérsic index ``n`` at which the Hessian is taken.
+    step : float or jax.Array
+        The step ``h``, ``HESSIAN_STEP * n``.
+
+    Returns
+    -------
+    rule : jax.Array
+        ``_STENCIL_CENTRAL`` when ``n - h`` and ``n + h``, as rounded, both
+        lie in ``N_RANGE``; otherwise ``_STENCIL_BACKWARD`` when ``n + h``
+        lies above it and ``_STENCIL_FORWARD`` when ``n - h`` lies below it.
+    first, second : jax.Array
+        The nodes besides ``n``: ``n + h`` and ``n - h`` for the central
+        rule, ``n - h`` and ``n - 2h`` backward, ``n + h`` and ``n + 2h``
+        forward. ``2h`` is exact, so each node is rounded once.
+    """
+    index_value = jnp.asarray(index_value, dtype=jnp.float64)
+    step = jnp.asarray(step, dtype=jnp.float64)
+    plus = index_value + step
+    minus = index_value - step
+    central = jnp.logical_and(minus >= N_RANGE[0], plus <= N_RANGE[1])
+    backward = jnp.logical_and(jnp.logical_not(central), plus > N_RANGE[1])
+    rule = jnp.where(
+        central,
+        _STENCIL_CENTRAL,
+        jnp.where(backward, _STENCIL_BACKWARD, _STENCIL_FORWARD),
+    )
+    first = jnp.where(backward, minus, plus)
+    second = jnp.where(
+        central,
+        minus,
+        jnp.where(backward, index_value - 2.0 * step, index_value + 2.0 * step),
+    )
+
+    return rule, first, second
+
+
 def _functions(
     *,
     names,
@@ -737,14 +797,40 @@ def _functions(
         # gradient instead of one per parameter. The map stacks the columns
         # as rows.
         block = jax.lax.map(column_of, jnp.eye(rest.size, dtype=jnp.float64)).T
-        step = HESSIAN_STEP * theta[n]
-        n_plus = theta[n] + step
-        n_minus = theta[n] - step
-        _, gradient_plus, status_plus = value_and_gradient(theta.at[n].set(n_plus))
-        _, gradient_minus, status_minus = value_and_gradient(
-            theta.at[n].set(n_minus)
+        here = theta[n]
+        step = HESSIAN_STEP * here
+        rule, first, second = _n_stencil(here, step)
+        _, gradient_first, status_first = value_and_gradient(theta.at[n].set(first))
+        _, gradient_second, status_second = value_and_gradient(
+            theta.at[n].set(second)
         )
-        column = (gradient_plus - gradient_minus) / (n_plus - n_minus)
+
+        def central_column() -> jax.Array:
+            return (gradient_first - gradient_second) / (first - second)
+
+        def one_sided_column() -> jax.Array:
+            # The derivative at n of the parabola through the gradients at n
+            # and at the two nodes, each product rounded before it is summed.
+            gradient_here = value_and_gradient(theta)[1]
+            weight_here = (2.0 * here - first - second) / (
+                (here - first) * (here - second)
+            )
+            weight_first = (here - second) / ((first - here) * (first - second))
+            weight_second = (here - first) / ((second - here) * (second - first))
+
+            return (
+                _backend.keep_rounded(weight_here * gradient_here)
+                + _backend.keep_rounded(weight_first * gradient_first)
+                + _backend.keep_rounded(weight_second * gradient_second)
+            )
+
+        # Only the branch taken runs, so inside the range the Hessian costs
+        # the two gradients of the central difference, as before.
+        column = jax.lax.cond(
+            rule == _STENCIL_CENTRAL,
+            central_column,
+            one_sided_column,
+        )
         matrix = jnp.zeros((dimension, dimension), dtype=jnp.float64)
         matrix = matrix.at[np.ix_(rest, rest)].set(block)
         matrix = matrix.at[:, n].set(column)
@@ -753,7 +839,7 @@ def _functions(
         in_n = np.zeros((dimension, dimension), dtype=bool)
         in_n[n, :] = True
         in_n[:, n] = True
-        stencil_valid = (status_plus == 0) & (status_minus == 0)
+        stencil_valid = (status_first == 0) & (status_second == 0)
         matrix = jnp.where(jnp.asarray(in_n) & ~stencil_valid, jnp.nan, matrix)
 
         return jnp.where(status == 0, matrix, jnp.nan)
