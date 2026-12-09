@@ -1,27 +1,35 @@
 """The effective-PSF rendering of a Sérsic source, in JAX.
 
-The operations of ``ConvolvedModel._render_effective`` for one Sérsic
-component, on static shapes:
+The operations of ``ConvolvedModel._render_effective`` on static shapes:
 
-- the profile sampled at the native pixel centres of the extended domain,
-  weighted by one minus the window within the native box of the window, and
-  convolved with the native kernel by today's padded transform;
-- the cells of the fine box (:mod:`.sersic`), weighted by the window,
-  convolved with the sub-pixel kernels by today's polyphase spectra and read
-  at the native pixel centres;
+- each Sérsic component sampled at the native pixel centres of the extended
+  domain; the samples of the components summed in the order of today's
+  models, weighted by one minus the window within the native box of the
+  window, and convolved once with the native kernel by today's padded
+  transform;
+- the cells of the fine box of each component (:mod:`.sersic`), summed in
+  the same order, weighted by the window, convolved once with the sub-pixel
+  kernels by today's polyphase spectra and read at the native pixel centres;
 - both cropped to the stamp and added.
 
-Every constant (kernel transform, polyphase spectra, shapes) comes from
-today's objects. The boxes move with the centre through dynamic slices on
-arrays padded by a static margin, computed by the builder so that no slice
-start is ever clamped for the centres the graph accepts; a clamped slice
-would move a box near an edge instead of clipping it as today does.
+The work of one component is :func:`make_component_renderer`, the work done
+once on the sums :func:`make_shared_renderer`, each in a native and a fine
+part; :func:`render_source` runs them in the order of the single-component
+rendering, so that one component is computed by the same operations in the
+same order, its derivatives included. :func:`make_source_renderer` renders
+one Sérsic component. Every constant (kernel transform, polyphase spectra,
+shapes) comes from today's objects. The boxes move with the centre through
+dynamic slices on arrays padded by a static margin, computed by the builder
+so that no slice start is ever clamped for the centres the graph accepts; a
+clamped slice would move a box near an edge instead of clipping it as today
+does.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -38,13 +46,23 @@ from baymorph.rendering.effective_psf import (
 )
 
 __all__ = [
+    "BoxPosition",
+    "ComponentRenderer",
     "RenderConstants",
+    "SersicQuantities",
+    "SharedRenderer",
+    "box_position",
+    "make_component_renderer",
+    "make_shared_renderer",
     "make_source_renderer",
     "native_convolution",
     "native_point_samples",
     "polyphase_samples",
+    "render_source",
     "required_margin",
+    "sersic_quantities",
     "smooth_window",
+    "sum_in_order",
 ]
 
 NATIVE_BOX = 2 * WINDOW_HALF + 1
@@ -246,6 +264,326 @@ def polyphase_samples(
     return jnp.fft.irfft2(combined, s=(length, length))[:samples, :samples]
 
 
+
+class SersicQuantities(NamedTuple):
+    """The quantities of one Sérsic component that its rendering takes.
+
+    Attributes
+    ----------
+    flux, re, n, q : jax.Array
+        Total flux, effective radius in native pixels, index and axis ratio.
+    cos_theta, sin_theta : jax.Array
+        Cosine and sine of the position angle.
+    bn : jax.Array
+        ``b_n`` of the index.
+    """
+
+    flux: jax.Array
+    re: jax.Array
+    n: jax.Array
+    q: jax.Array
+    cos_theta: jax.Array
+    sin_theta: jax.Array
+    bn: jax.Array
+
+
+def sersic_quantities(flux, re, n, q, theta, bn) -> SersicQuantities:
+    """Return the quantities of one Sérsic component, ``b_n`` given."""
+    return SersicQuantities(
+        flux=flux,
+        re=re,
+        n=n,
+        q=q,
+        cos_theta=jnp.cos(theta),
+        sin_theta=jnp.sin(theta),
+        bn=bn,
+    )
+
+
+class BoxPosition(NamedTuple):
+    """Where the fine box of the window lies: one position for every component.
+
+    Attributes
+    ----------
+    x0, y0 : jax.Array
+        Centre of the model, in native pixels.
+    row, column : jax.Array
+        Native pixel nearest the centre, ``floor(y0 + 0.5)`` and
+        ``floor(x0 + 0.5)``: the centre of the native box.
+    x0_fine, y0_fine : jax.Array
+        Centre on the fine grid (:func:`.sersic.fine_coordinate`).
+    first_row, first_column : jax.Array
+        Fine index, as a float, of the first cell of the fine box.
+    """
+
+    x0: jax.Array
+    y0: jax.Array
+    row: jax.Array
+    column: jax.Array
+    x0_fine: jax.Array
+    y0_fine: jax.Array
+    first_row: jax.Array
+    first_column: jax.Array
+
+
+def box_position(x0, y0, row, column) -> BoxPosition:
+    """Return the position of the fine box for a centre and its native pixel."""
+    return BoxPosition(
+        x0=x0,
+        y0=y0,
+        row=row,
+        column=column,
+        x0_fine=sersic.fine_coordinate(x0),
+        y0_fine=sersic.fine_coordinate(y0),
+        first_row=SUBPIXEL_FACTOR * (row - WINDOW_HALF),
+        first_column=SUBPIXEL_FACTOR * (column - WINDOW_HALF),
+    )
+
+
+def sum_in_order(arrays: Sequence[jax.Array]) -> jax.Array:
+    """Return the sum of ``arrays`` taken left to right.
+
+    One array is returned as it is, with no operation: a single component
+    reaches the window and the convolutions exactly as it was rendered.
+    """
+    total = arrays[0]
+
+    for array in arrays[1:]:
+        total = total + array
+
+    return total
+
+
+def _padded_shape(constants: RenderConstants) -> tuple[int, int]:
+    """Return the shape of the extended domain plus the margin on every side."""
+    extended_rows, extended_columns = constants.extended_shape
+    margin = constants.margin
+
+    return (extended_rows + 2 * margin, extended_columns + 2 * margin)
+
+
+class ComponentRenderer(NamedTuple):
+    """The rendering of one Sérsic component, before the window.
+
+    Attributes
+    ----------
+    native : callable
+        ``native(quantities, x0, y0)``: the profile sampled at the native
+        pixel centres of the extended domain plus the margin.
+    fine : callable
+        ``fine(quantities, position)``: the cells of the fine box of the
+        window about the shared ``position`` (:func:`box_position`).
+    """
+
+    native: Callable[..., jax.Array]
+    fine: Callable[..., jax.Array]
+
+
+def make_component_renderer(
+    constants: RenderConstants,
+    *,
+    r_core: int,
+    gl_order: int,
+    edge_nodes: int,
+) -> ComponentRenderer:
+    """Return the rendering of one Sérsic component, unconvolved.
+
+    Parameters
+    ----------
+    constants : RenderConstants
+        Constants of the stamp and the PSF.
+    r_core, gl_order, edge_nodes : int
+        Static settings of the fine cells of this component
+        (:func:`.sersic.fine_box`).
+
+    Returns
+    -------
+    ComponentRenderer
+        Its native samples and its fine box, from its
+        :class:`SersicQuantities`.
+    """
+    pad = constants.pad
+    margin = constants.margin
+    padded_shape = _padded_shape(constants)
+    factor = SUBPIXEL_FACTOR
+    nodes_np, weights_np = np.polynomial.legendre.leggauss(edge_nodes)
+    nodes = jnp.asarray(nodes_np)
+    weights = jnp.asarray(weights_np)
+
+    def native(quantities: SersicQuantities, x0, y0) -> jax.Array:
+        flux, re, n, q, cos_theta, sin_theta, bn = quantities
+        log_intensity = sersic.log_central_intensity(flux, re, n, q, bn)
+
+        return native_point_samples(
+            log_intensity,
+            bn,
+            re,
+            n,
+            q,
+            cos_theta,
+            sin_theta,
+            x0,
+            y0,
+            padded_shape,
+            float(-pad - margin),
+            float(-pad - margin),
+        )
+
+    def fine(quantities: SersicQuantities, position: BoxPosition) -> jax.Array:
+        flux, re, n, q, cos_theta, sin_theta, bn = quantities
+        re_fine = re * factor
+        log_intensity_fine = sersic.log_central_intensity(flux, re_fine, n, q, bn)
+
+        return sersic.fine_box(
+            flux,
+            re_fine,
+            n,
+            q,
+            cos_theta,
+            sin_theta,
+            bn,
+            log_intensity_fine,
+            position.x0_fine,
+            position.y0_fine,
+            position.first_row,
+            position.first_column,
+            r_core=r_core,
+            gl_order=gl_order,
+            nodes=nodes,
+            weights=weights,
+        )
+
+    return ComponentRenderer(native=native, fine=fine)
+
+
+class SharedRenderer(NamedTuple):
+    """The work done once on the summed components.
+
+    Attributes
+    ----------
+    native : callable
+        ``native(samples, x0, y0, row, column)``: one minus the window on the
+        native box of the summed native samples, the native convolution, the
+        crop to the stamp.
+    fine : callable
+        ``fine(box, position)``: the window on the summed fine box, the
+        polyphase convolution, the samples placed and cropped to the stamp.
+    """
+
+    native: Callable[..., jax.Array]
+    fine: Callable[..., jax.Array]
+
+
+def make_shared_renderer(constants: RenderConstants) -> SharedRenderer:
+    """Return the work done once on the summed components.
+
+    The source image of the stamp, without background, is the sum of its
+    two parts; the centre must lie in :meth:`RenderConstants.centre_range`,
+    which the caller checks.
+    """
+    rows, columns = constants.shape
+    pad = constants.pad
+    margin = constants.margin
+    kernel_half = constants.kernel_side // 2
+    extended_rows, extended_columns = constants.extended_shape
+    padded_shape = _padded_shape(constants)
+    native_start = (constants.kernel_side - 1) // 2 + pad
+    factor = SUBPIXEL_FACTOR
+    fine_index = jnp.arange(sersic.FINE_BOX, dtype=jnp.float64)
+    native_box_index = jnp.arange(NATIVE_BOX, dtype=jnp.float64)
+
+    def native(samples: jax.Array, x0, y0, row, column) -> jax.Array:
+        top = (row - WINDOW_HALF + pad + margin).astype(jnp.int32)
+        left = (column - WINDOW_HALF + pad + margin).astype(jnp.int32)
+        native_box = lax.dynamic_slice(samples, (top, left), (NATIVE_BOX, NATIVE_BOX))
+        box_x = column - WINDOW_HALF + native_box_index
+        box_y = row - WINDOW_HALF + native_box_index
+        outer_weight = 1.0 - smooth_window(
+            box_x[None, :] - x0,
+            box_y[:, None] - y0,
+        )
+        samples = lax.dynamic_update_slice(
+            samples,
+            native_box * outer_weight,
+            (top, left),
+        )
+        samples = samples[
+            margin:margin + extended_rows,
+            margin:margin + extended_columns,
+        ]
+
+        return native_convolution(
+            samples,
+            constants.native_transform,
+            constants.fft_shape,
+            native_start,
+            (rows, columns),
+        )
+
+    def fine(box: jax.Array, position: BoxPosition) -> jax.Array:
+        first_row = position.first_row
+        first_column = position.first_column
+        window = smooth_window(
+            ((fine_index + first_column + 0.5) / factor - 0.5)[None, :] - position.x0,
+            ((fine_index + first_row + 0.5) / factor - 0.5)[:, None] - position.y0,
+        )
+        local = polyphase_samples(
+            box * window,
+            constants.polyphase_spectra,
+            constants.polyphase_length,
+            constants.polyphase_samples,
+        )
+        canvas = jnp.zeros(padded_shape, dtype=jnp.float64)
+        canvas = lax.dynamic_update_slice(
+            canvas,
+            local,
+            (
+                (position.row - WINDOW_HALF - kernel_half + pad + margin).astype(
+                    jnp.int32
+                ),
+                (position.column - WINDOW_HALF - kernel_half + pad + margin).astype(
+                    jnp.int32
+                ),
+            ),
+        )
+
+        return canvas[
+            margin + pad:margin + pad + rows,
+            margin + pad:margin + pad + columns,
+        ]
+
+    return SharedRenderer(native=native, fine=fine)
+
+
+def render_source(
+    components: Sequence[tuple[ComponentRenderer, SersicQuantities]],
+    shared: SharedRenderer,
+    x0: jax.Array,
+    y0: jax.Array,
+) -> jax.Array:
+    """Return the source image of Sérsic components summed in their order.
+
+    The native samples of every component, summed; the native part of
+    ``shared``; the position of the fine box; the fine boxes of every
+    component, summed; the fine part of ``shared``; the two parts added.
+    These are the operations of the single-component rendering in its
+    order, so one component gives the same values, and the same
+    derivatives, as it alone.
+    """
+    row = jnp.floor(y0 + 0.5)
+    column = jnp.floor(x0 + 0.5)
+    native = sum_in_order(
+        [renderer.native(quantities, x0, y0) for renderer, quantities in components]
+    )
+    convolved = shared.native(native, x0, y0, row, column)
+    position = box_position(x0, y0, row, column)
+    fine = sum_in_order(
+        [renderer.fine(quantities, position) for renderer, quantities in components]
+    )
+
+    return convolved + shared.fine(fine, position)
+
+
 def make_source_renderer(
     constants: RenderConstants,
     *,
@@ -269,118 +607,18 @@ def make_source_renderer(
         of the stamp, without background. The centre must lie in
         :meth:`RenderConstants.centre_range`; the caller checks it.
     """
-    rows, columns = constants.shape
-    pad = constants.pad
-    margin = constants.margin
-    kernel_half = constants.kernel_side // 2
-    extended_rows, extended_columns = constants.extended_shape
-    padded_shape = (extended_rows + 2 * margin, extended_columns + 2 * margin)
-    native_start = (constants.kernel_side - 1) // 2 + pad
-    factor = SUBPIXEL_FACTOR
-    box = sersic.FINE_BOX
-    nodes_np, weights_np = np.polynomial.legendre.leggauss(edge_nodes)
-    nodes = jnp.asarray(nodes_np)
-    weights = jnp.asarray(weights_np)
-    fine_index = jnp.arange(box, dtype=jnp.float64)
-    native_box_index = jnp.arange(NATIVE_BOX, dtype=jnp.float64)
+    component = make_component_renderer(
+        constants,
+        r_core=r_core,
+        gl_order=gl_order,
+        edge_nodes=edge_nodes,
+    )
+    shared = make_shared_renderer(constants)
 
     def render(flux, re, n, q, theta, x0, y0):
         bn = sersic.sersic_bn(n)
-        cos_theta = jnp.cos(theta)
-        sin_theta = jnp.sin(theta)
-        row = jnp.floor(y0 + 0.5)
-        column = jnp.floor(x0 + 0.5)
+        quantities = sersic_quantities(flux, re, n, q, theta, bn)
 
-        # Native part: samples on the extended domain plus the margin, one
-        # minus the window on the native box, the native convolution.
-        log_intensity = sersic.log_central_intensity(flux, re, n, q, bn)
-        native = native_point_samples(
-            log_intensity,
-            bn,
-            re,
-            n,
-            q,
-            cos_theta,
-            sin_theta,
-            x0,
-            y0,
-            padded_shape,
-            float(-pad - margin),
-            float(-pad - margin),
-        )
-        top = (row - WINDOW_HALF + pad + margin).astype(jnp.int32)
-        left = (column - WINDOW_HALF + pad + margin).astype(jnp.int32)
-        native_box = lax.dynamic_slice(native, (top, left), (NATIVE_BOX, NATIVE_BOX))
-        box_x = column - WINDOW_HALF + native_box_index
-        box_y = row - WINDOW_HALF + native_box_index
-        outer_weight = 1.0 - smooth_window(
-            box_x[None, :] - x0,
-            box_y[:, None] - y0,
-        )
-        native = lax.dynamic_update_slice(
-            native,
-            native_box * outer_weight,
-            (top, left),
-        )
-        native = native[margin:margin + extended_rows, margin:margin + extended_columns]
-        convolved = native_convolution(
-            native,
-            constants.native_transform,
-            constants.fft_shape,
-            native_start,
-            (rows, columns),
-        )
-
-        # Fine part: the cells of the fine box, the window, the polyphase
-        # convolution, the samples placed and cropped.
-        re_fine = re * factor
-        x0_fine = sersic.fine_coordinate(x0)
-        y0_fine = sersic.fine_coordinate(y0)
-        first_row = factor * (row - WINDOW_HALF)
-        first_column = factor * (column - WINDOW_HALF)
-        log_intensity_fine = sersic.log_central_intensity(flux, re_fine, n, q, bn)
-        fine = sersic.fine_box(
-            flux,
-            re_fine,
-            n,
-            q,
-            cos_theta,
-            sin_theta,
-            bn,
-            log_intensity_fine,
-            x0_fine,
-            y0_fine,
-            first_row,
-            first_column,
-            r_core=r_core,
-            gl_order=gl_order,
-            nodes=nodes,
-            weights=weights,
-        )
-        window = smooth_window(
-            ((fine_index + first_column + 0.5) / factor - 0.5)[None, :] - x0,
-            ((fine_index + first_row + 0.5) / factor - 0.5)[:, None] - y0,
-        )
-        local = polyphase_samples(
-            fine * window,
-            constants.polyphase_spectra,
-            constants.polyphase_length,
-            constants.polyphase_samples,
-        )
-        canvas = jnp.zeros(padded_shape, dtype=jnp.float64)
-        canvas = lax.dynamic_update_slice(
-            canvas,
-            local,
-            (
-                (row - WINDOW_HALF - kernel_half + pad + margin).astype(jnp.int32),
-                (column - WINDOW_HALF - kernel_half + pad + margin).astype(jnp.int32),
-            ),
-        )
-        placed = canvas[
-            margin + pad:margin + pad + rows,
-            margin + pad:margin + pad + columns,
-        ]
-
-        return convolved + placed
+        return render_source([(component, quantities)], shared, x0, y0)
 
     return render
