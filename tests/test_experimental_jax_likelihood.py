@@ -445,8 +445,8 @@ def _renamed():
 REFUSALS = {
     "model": (
         lambda: _bare_problem(
-            _factory("double_sersic"),
-            _uniform_parameters(_factory("double_sersic").parameter_names),
+            _factory("boxy_sersic"),
+            _uniform_parameters(_factory("boxy_sersic").parameter_names),
         ),
         "single_sersic",
     ),
