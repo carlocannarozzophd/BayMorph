@@ -132,7 +132,8 @@ ones, and why they serve that aim.
 - **A new preparation of the image**, from the FITS file to the image that
   the fit reads: the cutout, the masks of the other sources, the sky and the
   inputs of the noise model, and the PSF from the stars or from a model of
-  the PSF in a file. Its stages are in the package and run from a script
+  the PSF in a file. Its stages, and a fit of their stored products in
+  either mode, are in the package and run from a script
   ([API](reference/API.md#the-stages-of-the-new-preparation)); the runner
   and the command line do not use them yet. *Why:* ideally, any image should
   reach the final result. The observation advisor is there to make that
@@ -160,9 +161,7 @@ ones, and why they serve that aim.
   preparation, the two modes, uncertainties that also include the
   large-scale variations of the sky, the application in the browser, and two
   example notebooks, one on a simulated galaxy and one on a public observed
-  image. It is planned for the end of December 2026, once it passes a final
-  test on public fields, or for the first days of January 2027 if the test
-  asks for fixes.
+  image. It will be released once it passes a final test on public fields.
 - **Version 1.1, for several images of the same galaxy**: joint fits on the
   new preparation, external weight maps for drizzled images and coadds, the
   comparison extended to AstroPhot and Imfit and to several images, and an

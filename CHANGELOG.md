@@ -9,6 +9,34 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
+---
+
+## [0.8.0] - 2026-12-10
+
+This release makes a fast fit judge the precision of the ends of its
+credible intervals, and draw again once, with four times the draws, when
+they are not precise or, inside the domain in which this was developed,
+when its first draws are flagged. A Gaussian PSF now includes the response
+of the pixel, as an empirical PSF does, so a fit with a Gaussian PSF gives
+other values than before, and the FWHM read from a FITS header is converted
+to the Gaussian before the pixel. The release gives the widths that a
+large-scale sky field adds to the values of the fit of one image, validated
+so far for one simulated galaxy only, and adds the stages of the new
+preparation that follow the cutout, whose own rules change: the masks, the
+sky, the correlation of the noise, the gain and the PSF, from the stars of
+the image or from a model in a file. A fit now reads the stored products of
+these stages, in either mode, with the order of the factorization of the
+noise that the noise stage chose, and checks after each fit the widths that
+this factorization reports; the stages and this fit are reached only from a
+script. A fit run from a configuration does not compare the half-maximum
+width of an empirical PSF with the range in which the rendering was
+validated; the PSF stage of the new preparation does, and stops outside it
+unless the limit is declared. A sky without noise stored in double
+precision now has a scale of 0 on every platform, and a star of a PSF made
+from the stars is no longer lost when its centre lies in a pixel next to
+that of its listed position. Some code, configurations and products must be
+updated: see "Upgrading from 0.7.1" below.
+
 ### Added
 
 * The fit reads the products of the stages of the new preparation.
@@ -2340,7 +2368,8 @@ products of 0.3.0 must be updated: see "Upgrading from 0.3.0" below.
 
 ---
 
-[Unreleased]: https://github.com/carlocannarozzophd/BayMorph/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/carlocannarozzophd/BayMorph/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.8.0
 [0.7.1]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.7.1
 [0.7.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.7.0
 [0.6.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.6.0
