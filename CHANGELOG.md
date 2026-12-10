@@ -242,13 +242,15 @@ and the project follows Semantic Versioning in spirit.
   is True: the widths of the large-scale sky field are then mandatory for a
   fit of the image. Otherwise the kernel is the `autocovariance` one. The
   record gives the standard deviation of the sum of the kernel. The order is
-  the first of 24, 48, 64 and 96 neighbours whose reported widths fall short
-  of the exact ones by at most 5 per cent on a set of templates, for the
-  kernel and for 90 per cent of the kernels estimated again on its simulated
-  skies. When no order passes, the stage stops and gives, for every order,
-  the factor by which the exact widths exceed the reported ones. The fit path
-  builds the factorization with 24 neighbours, and a warning says when the
-  stage chooses more.
+  the first of 24, 48, 64 and 96 neighbours at which the widths that the
+  factorization reports for a set of templates lie within about 5 per cent
+  of their true widths under the exact correlation of the kernel, on either
+  side, and fall short by at most 5 per cent for 90 per cent of the kernels
+  estimated again on its simulated skies. When no order passes, the stage
+  stops and gives every factor of every order, the side on which it fails,
+  the kernel sum, its standard deviation over the simulated skies and the
+  pixels of the sky region. The fit of the products of the new preparation
+  builds the factorization with the order chosen.
 * `baymorph.preparation.gain` and `baymorph.preparation.gain_routes`, the
   gain stage of the new preparation, also reached only from a script.
   `measure_gain` compares every route to the effective gain of the noise
