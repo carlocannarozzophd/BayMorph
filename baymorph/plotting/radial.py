@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+from itertools import cycle
+
 import matplotlib.pyplot as plt
 import numpy as np
 
 from baymorph.plotting.style import (
+    InnerLocator,
     computer_modern_text,
     style_axes,
 )
+
+COMPONENT_COLORS = ("#d62728", "#9467bd", "#bcbd22", "#009e73")
+"""Colour of each component, by its place in the model: a component keeps its
+colour from one figure to the next. They were chosen to stay apart for readers
+with a colour-vision deficiency too."""
 
 
 def _safe_log10(values):
@@ -217,6 +225,7 @@ def plot_radial_profile_diagnostics(
     profile_data_p84=None,
     profile_data_mean=None,
     profile_data_error=None,
+    ellipse_component=None,
     legend_title=None,
     title=None,
     ax=None,
@@ -244,6 +253,10 @@ def plot_radial_profile_diagnostics(
     profile_data_error : array-like, optional
         Standard error of the median observed intensity of each annulus.
         When supplied, the residual panel is drawn in units of it.
+    ellipse_component : str, optional
+        Component of the model whose ellipses the annuli are, named beside
+        the unit on the radius axis. For a model with several components,
+        each with its own ellipse.
     legend_title : str, optional
         Legend title.
     title : str, optional
@@ -273,13 +286,20 @@ def plot_radial_profile_diagnostics(
 
     The upper panel is logarithmic, so an annulus whose median is at or below
     zero is marked by an open triangle just above its lower edge.
+    Its range ends one dex below the faintest median and the model; the curve
+    of a component that is fainter leaves the panel. Where the sixteenth
+    percentile is at or below zero, its error bar goes down to the edge.
+
     With ``profile_data_error``, the lower panel shows the residual of every
     annulus in units of the error of its median, ``(I - I_ML) / sigma``,
-    whatever the sign of the data, so the residuals of a correct model
-    scatter about zero within a few units at every radius; the band marks
-    one unit. The mean is drawn in units of its own error, ``sigma`` divided
-    by ``sqrt(pi / 2)``, and the posterior band in units of ``sigma``. The
-    range covers every residual, at least 3.5 and at most 10 units.
+    whatever the sign of the data; the band marks one unit. The mean is drawn
+    in units of its own error, ``sigma`` divided by ``sqrt(pi / 2)``, and the
+    posterior band in units of ``sigma``. The range covers every residual, at
+    least 3.5 and at most 10 units. The residuals of a correct model scatter
+    about zero only where the model is constant along the annuli, as for one
+    component. Where it varies, as for a bulge on the ellipses of a disc, the
+    median and the mean of noisy pixels lie off the median of the model, by
+    more units the more pixels the annulus has.
 
     Without it, the lower panel shows the fractional residual
     ``(I - I_ML) / I_ML`` of every annulus where the model is positive. Its
@@ -819,7 +839,10 @@ def plot_radial_profile_diagnostics(
         for (
             name,
             component_profile,
-        ) in component_profiles.items():
+        ), color in zip(
+            component_profiles.items(),
+            cycle(COMPONENT_COLORS),
+        ):
             component_profile = np.asarray(
                 component_profile,
                 dtype=float,
@@ -846,9 +869,10 @@ def plot_radial_profile_diagnostics(
                 component_log[
                     component_valid
                 ],
+                color=color,
                 lw=3,
                 alpha=0.85,
-                label=name,
+                label=name.replace("_", " ").capitalize(),
             )
 
     ax1.plot(
@@ -859,6 +883,40 @@ def plot_radial_profile_diagnostics(
         lw=ml_linewidth,
         label="Maximum likelihood",
     )
+
+    # A component far fainter than the galaxy, such as a ring away from its
+    # crest, leaves the panel rather than set its range.
+    bottom, top = ax1.get_ylim()
+    drawn = np.concatenate((log_model_plot, log_data[data_valid]))
+
+    if drawn.size and np.min(drawn) - 1.0 > bottom:
+        bottom = np.min(drawn) - 1.0
+        highest = ax1.dataLim.y1
+        top = highest + ax1.margins()[1] * (highest - bottom)
+
+    ax1.set_ylim(bottom, top)
+
+    if log_data_p16 is not None:
+        # A percentile at or below zero has no logarithm: its bar goes down to
+        # the edge of the panel, never dropped without a mark.
+        to_the_edge = (
+            data_valid
+            & (profile_data_p16 <= 0.0)
+            & (log_data_p84 >= log_data)
+        )
+        ax1.errorbar(
+            radius[to_the_edge],
+            log_data[to_the_edge],
+            yerr=(
+                log_data[to_the_edge] - bottom,
+                (log_data_p84 - log_data)[to_the_edge],
+            ),
+            fmt="none",
+            ecolor="royalblue",
+            elinewidth=2,
+            capsize=4,
+            alpha=0.65,
+        )
 
     # Residual of every annulus, in units of the error of its median or as a
     # fraction of the model. It is linear in the data, so a median at or below
@@ -884,6 +942,14 @@ def plot_radial_profile_diagnostics(
             color="0.88",
             zorder=0,
             linewidth=0,
+        )
+        # Named in the legend, which lists what the upper panel holds.
+        ax1.fill_between(
+            [],
+            [],
+            color="0.88",
+            linewidth=0,
+            label=r"$\pm 1\,\sigma$",
         )
 
     ax2.axhline(
@@ -1315,15 +1381,20 @@ def plot_radial_profile_diagnostics(
 
     ax2.set_ylabel(
         (
-            r"$\Delta I / \sigma_{\rm med}$"
+            r"$\Delta I / \sigma$"
             if in_error_units
             else r"$\Delta I / I_{\rm ML}$"
         ),
         fontsize=label_size,
     )
 
+    radius_label = r"$R_{\rm ell}\,[\mathrm{pix}]$"
+
+    if ellipse_component is not None:
+        radius_label += f" ({ellipse_component} ellipses)"
+
     ax2.set_xlabel(
-        r"$R_{\rm ell}\,[\mathrm{pix}]$",
+        radius_label,
         fontsize=label_size,
     )
 
@@ -1346,6 +1417,19 @@ def plot_radial_profile_diagnostics(
 
     ax2.tick_params(
         labelsize=tick_size
+    )
+
+    # The panels touch, so neither has a tick near their common edge.
+    ax1.yaxis.set_major_locator(
+        InnerLocator(
+            "auto",
+            steps=[1, 2, 2.5, 5, 10],
+        )
+    )
+    ax2.yaxis.set_major_locator(
+        InnerLocator(
+            5,
+        )
     )
 
     # Beside the panels, so that the legend covers no data point.

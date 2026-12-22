@@ -16,8 +16,10 @@ from baymorph.analysis import (
 )
 from baymorph.analysis.posterior_profiles import equal_weight_samples
 from baymorph.analysis.radial_profiles import (
+    outskirts_light,
     radial_profile_statistics_from_image,
 )
+from baymorph.models import get_model
 from baymorph.pipeline.diagnostics_common import (
     diagnostic_title as _diagnostic_title,
     object_label as _object_label,
@@ -39,25 +41,12 @@ from baymorph.pipeline.psf_construction import (
     estimate_psf_core_fwhm,
 )
 from baymorph.pipeline.real_fit import (
-    _load_psf_from_config as _load_fit_psf_from_config,
+    _load_psf_from_config,
     _make_model_factory,
 )
 from baymorph.plotting.radial import (
     plot_radial_profile_diagnostics,
 )
-
-
-def _load_psf_from_config(config):
-    """Load the configured PSF for radial-profile diagnostics.
-
-    Unlike the fit-time PSF loader, a missing empirical PSF file degrades
-    to no PSF rather than raising, since this workflow only displays an
-    already-completed fit.
-    """
-    try:
-        return _load_fit_psf_from_config(config)
-    except FileNotFoundError:
-        return None
 
 
 def _psf_fwhm_pixels(
@@ -285,49 +274,57 @@ def _radial_configuration(
 
 def _profile_geometry(
     parameters: Mapping[str, float],
-) -> tuple[
-    float,
-    float,
-    float,
-    float,
-]:
-    """Return detector-space centre, axis ratio, and position angle."""
-    try:
-        center_x = float(
-            parameters[
-                "x0"
-            ]
-        )
-        center_y = float(
-            parameters[
-                "y0"
-            ]
-        )
-    except KeyError as exc:
+    model_name: str,
+    component_images: Mapping[str, np.ndarray],
+) -> tuple[str, dict[str, float]]:
+    """Return the component whose ellipses the annuli are, and their geometry.
+
+    Every component of a model has its own ellipse. The annuli take that of the
+    component that gives the most light to the outskirts
+    (:func:`~baymorph.analysis.radial_profiles.outskirts_light`), where the
+    shape of the annuli matters most: near the centre the PSF rounds the
+    image. The light decides and not the radius, because a component with a
+    larger radius, such as a ring, may be too faint to dominate there.
+
+    Returns
+    -------
+    tuple
+        Name of the component, and the detector-space centre, axis ratio and
+        position angle of its ellipses, by the names that the functions of
+        :mod:`baymorph.analysis.radial_profiles` give them.
+
+    Raises
+    ------
+    ValueError
+        If no component of the model has an axis ratio and a position angle:
+        circles never stand in for the ellipses.
+    """
+    ellipses = [
+        one
+        for one in get_model(model_name).components
+        if one.axis_ratio is not None and one.position_angle is not None
+    ]
+
+    if not ellipses:
         raise ValueError(
-            "Radial-profile diagnostics require detector-space x0 and y0."
-        ) from exc
-
-    axis_ratio = float(
-        parameters.get(
-            "q",
-            1.0,
+            f"Model {model_name!r} declares no component with an axis ratio and "
+            "a position angle, so its radial profile has no ellipses to follow."
         )
-    )
 
-    position_angle = float(
-        parameters.get(
-            "theta",
-            0.0,
-        )
-    )
+    reference = ellipses[0]
 
-    return (
-        center_x,
-        center_y,
-        axis_ratio,
-        position_angle,
-    )
+    if len(ellipses) > 1:
+        light = outskirts_light(component_images)
+        reference = max(ellipses, key=lambda one: light[one.name])
+
+    center_x, center_y = reference.centre
+
+    return reference.name, {
+        "center_x": float(parameters[center_x]),
+        "center_y": float(parameters[center_y]),
+        "axis_ratio": float(parameters[reference.axis_ratio]),
+        "position_angle": float(parameters[reference.position_angle]),
+    }
 
 
 def _radial_edges(
@@ -466,6 +463,31 @@ def _residual_background_image(
     return background
 
 
+def _save_figure(
+    figure,
+    path: Path,
+    *,
+    component: str,
+    annuli: Mapping[str, float],
+) -> None:
+    """Save the figure of a profile, with its annuli in the metadata, and close it.
+
+    The title in the metadata names the component whose ellipses the annuli are
+    and gives their geometry, in pixels and radians. Matplotlib writes a title
+    in PDF, PNG and SVG files only.
+    """
+    options = {}
+
+    if path.suffix in {".pdf", ".png", ".svg"}:
+        geometry = ", ".join(f"{name} {value:.4f}" for name, value in annuli.items())
+        title = f"Radial profile on the ellipses of component {component}: {geometry}"
+        options["metadata"] = {"Title": title}
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(path, bbox_inches="tight", **options)
+    plt.close(figure)
+
+
 def _run_single_observation_radial_profiles(
     config: Mapping[str, Any],
     fit_results,
@@ -505,22 +527,6 @@ def _run_single_observation_radial_profiles(
     profile_results = {}
 
     for model_name, fit in fit_results.items():
-        (
-            center_x,
-            center_y,
-            axis_ratio,
-            position_angle,
-        ) = _profile_geometry(
-            fit.best_parameters
-        )
-
-        radii = _radial_edges(
-            image_products.prepared_data.shape,
-            radial_cfg,
-            axis_ratio=axis_ratio,
-            psf=psf,
-        )
-
         model_factory = _make_model_factory(
             model_name,
             psf,
@@ -539,6 +545,19 @@ def _run_single_observation_radial_profiles(
             best_model,
             image_products.prepared_data.shape,
             model_name=model_name,
+        )
+
+        reference, annuli = _profile_geometry(
+            fit.best_parameters,
+            model_name,
+            component_images,
+        )
+
+        radii = _radial_edges(
+            image_products.prepared_data.shape,
+            radial_cfg,
+            axis_ratio=annuli["axis_ratio"],
+            psf=psf,
         )
 
         galaxy_model_image = _total_component_image(
@@ -560,12 +579,9 @@ def _run_single_observation_radial_profiles(
 
         data_statistics = radial_profile_statistics_from_image(
             background_subtracted_data,
-            center_x=center_x,
-            center_y=center_y,
             radii=radii,
             mask=image_products.fitting_mask,
-            axis_ratio=axis_ratio,
-            position_angle=position_angle,
+            **annuli,
         )
 
         radius = data_statistics.radius
@@ -573,12 +589,9 @@ def _run_single_observation_radial_profiles(
 
         profile_model = radial_profile_from_image(
             galaxy_model_image,
-            center_x=center_x,
-            center_y=center_y,
             radii=radii,
             mask=image_products.fitting_mask,
-            axis_ratio=axis_ratio,
-            position_angle=position_angle,
+            **annuli,
         )
 
         component_profiles = None
@@ -589,12 +602,9 @@ def _run_single_observation_radial_profiles(
             component_profiles = {
                 name: radial_profile_from_image(
                     image,
-                    center_x=center_x,
-                    center_y=center_y,
                     radii=radii,
                     mask=image_products.fitting_mask,
-                    axis_ratio=axis_ratio,
-                    position_angle=position_angle,
+                    **annuli,
                 )
                 for name, image in component_images.items()
             }
@@ -602,6 +612,7 @@ def _run_single_observation_radial_profiles(
         fit.radius = radius
         fit.profile_data = profile_data
         fit.profile_model = profile_model
+        fit.profile_component = reference if component_profiles else None
 
         profile_bands = None
 
@@ -614,11 +625,8 @@ def _run_single_observation_radial_profiles(
                 model_factory=model_factory,
                 image_shape=image_products.prepared_data.shape,
                 radii=radii,
-                center_x=center_x,
-                center_y=center_y,
-                axis_ratio=axis_ratio,
-                position_angle=position_angle,
                 mask=image_products.fitting_mask,
+                **annuli,
             )
 
         profile_results[
@@ -635,6 +643,7 @@ def _run_single_observation_radial_profiles(
             profile_data_error=_median_standard_error(data_statistics),
             posterior_profiles=profile_bands,
             component_profiles=component_profiles,
+            ellipse_component=fit.profile_component,
             title=_diagnostic_title(
                 config,
                 model_name,
@@ -642,24 +651,15 @@ def _run_single_observation_radial_profiles(
             legend_title=None,
         )
 
-        output_path = paths[
-            model_name
-        ][
-            "radial_profile"
-        ]
-
-        output_path.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        fig.savefig(
-            output_path,
-            bbox_inches="tight",
-        )
-
-        plt.close(
+        _save_figure(
             fig,
+            paths[
+                model_name
+            ][
+                "radial_profile"
+            ],
+            component=reference,
+            annuli=annuli,
         )
 
     if single_input:
@@ -809,22 +809,6 @@ def _run_multi_observation_radial_profiles(
                 observation_name
             ]
 
-            (
-                center_x,
-                center_y,
-                axis_ratio,
-                position_angle,
-            ) = _profile_geometry(
-                observation_fit.parameters
-            )
-
-            radii = _radial_edges(
-                image_products.prepared_data.shape,
-                radial_cfg,
-                axis_ratio=axis_ratio,
-                psf=observation_psf,
-            )
-
             best_model = (
                 problem
                 .representation_factory
@@ -840,6 +824,19 @@ def _run_multi_observation_radial_profiles(
                 best_model,
                 image_products.prepared_data.shape,
                 model_name=model_name,
+            )
+
+            reference, annuli = _profile_geometry(
+                observation_fit.parameters,
+                model_name,
+                component_images,
+            )
+
+            radii = _radial_edges(
+                image_products.prepared_data.shape,
+                radial_cfg,
+                axis_ratio=annuli["axis_ratio"],
+                psf=observation_psf,
             )
 
             galaxy_model_image = _total_component_image(
@@ -861,22 +858,16 @@ def _run_multi_observation_radial_profiles(
 
             data_statistics = radial_profile_statistics_from_image(
                 background_subtracted_data,
-                center_x=center_x,
-                center_y=center_y,
                 radii=radii,
                 mask=image_products.fitting_mask,
-                axis_ratio=axis_ratio,
-                position_angle=position_angle,
+                **annuli,
             )
 
             profile_model = radial_profile_from_image(
                 galaxy_model_image,
-                center_x=center_x,
-                center_y=center_y,
                 radii=radii,
                 mask=image_products.fitting_mask,
-                axis_ratio=axis_ratio,
-                position_angle=position_angle,
+                **annuli,
             )
 
             component_profiles = None
@@ -887,12 +878,9 @@ def _run_multi_observation_radial_profiles(
                 component_profiles = {
                     name: radial_profile_from_image(
                         image,
-                        center_x=center_x,
-                        center_y=center_y,
                         radii=radii,
                         mask=image_products.fitting_mask,
-                        axis_ratio=axis_ratio,
-                        position_angle=position_angle,
+                        **annuli,
                     )
                     for name, image in component_images.items()
                 }
@@ -917,11 +905,8 @@ def _run_multi_observation_radial_profiles(
                     model_factory=sample_model_factory,
                     image_shape=image_products.prepared_data.shape,
                     radii=radii,
-                    center_x=center_x,
-                    center_y=center_y,
-                    axis_ratio=axis_ratio,
-                    position_angle=position_angle,
                     mask=image_products.fitting_mask,
+                    **annuli,
                 )
 
             observation_results[
@@ -938,6 +923,7 @@ def _run_multi_observation_radial_profiles(
                 profile_data_error=_median_standard_error(data_statistics),
                 posterior_profiles=profile_bands,
                 component_profiles=component_profiles,
+                ellipse_component=reference if component_profiles else None,
                 title=object_title,
                 legend_title=(
                     f"{model_name} | observation: "
@@ -945,28 +931,19 @@ def _run_multi_observation_radial_profiles(
                 ),
             )
 
-            output_path = paths[
-                model_name
-            ][
-                "observations"
-            ][
-                observation_name
-            ][
-                "radial_profile"
-            ]
-
-            output_path.parent.mkdir(
-                parents=True,
-                exist_ok=True,
-            )
-
-            fig.savefig(
-                output_path,
-                bbox_inches="tight",
-            )
-
-            plt.close(
-                fig
+            _save_figure(
+                fig,
+                paths[
+                    model_name
+                ][
+                    "observations"
+                ][
+                    observation_name
+                ][
+                    "radial_profile"
+                ],
+                component=reference,
+                annuli=annuli,
             )
 
         results_by_model[
@@ -1018,7 +995,11 @@ def run_radial_profile_diagnostics(
     each observation while retaining one shared joint posterior.
 
     Data, maximum-likelihood model components, and posterior predictions are
-    measured on fixed best-fit elliptical annuli for each observation.
+    measured on fixed best-fit elliptical annuli for each observation. When
+    the model has several components, the annuli are the ellipses of the one
+    that gives the most light to the outskirts of the best model in that
+    observation; the radius axis and the title in the metadata of the file
+    name it.
 
     Parameters
     ----------

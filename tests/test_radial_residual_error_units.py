@@ -95,7 +95,7 @@ def test_a_correct_model_scatters_within_a_few_errors_at_every_radius():
     valid = np.isfinite(expected) & np.isfinite(model) & (model > 0.0)
     outer = valid & (statistics.radius > 20.0)
 
-    assert r"\sigma_{\rm med}" in label
+    assert label == r"$\Delta I / \sigma$"
     assert upper >= 3.5 and lower == -upper
     # Every annulus is drawn, on the panel or on its edges.
     assert residuals.size == int(np.sum(valid))

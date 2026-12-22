@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
+
+OUTSKIRTS_SHARE = 0.1
+"""Share of the light of a model that its outskirts hold: the light beyond the
+isophote of 90 per cent, as beyond the radius R90 of a round galaxy."""
 
 
 @dataclass(frozen=True)
@@ -100,6 +105,51 @@ def _validate_radii(
         )
 
     return radii
+
+
+def outskirts_light(
+    component_images: Mapping[str, np.ndarray],
+) -> dict[str, float]:
+    """Return the share of each component in the light of the outskirts.
+
+    The outskirts are the faintest pixels of the whole model that together
+    hold ``OUTSKIRTS_SHARE`` of its light on the image: those outside the
+    isophote that holds the rest. An isophote needs no ellipse, so the
+    outskirts are known before the ellipse of the annuli is chosen.
+
+    Parameters
+    ----------
+    component_images : mapping of str to ndarray
+        Image of each component of the model, all on one grid, without the
+        background.
+
+    Returns
+    -------
+    dict of str to float
+        Share of each component. The shares add up to 1.
+
+    Raises
+    ------
+    ValueError
+        If the model has no light on the image.
+    """
+    images = {name: np.ravel(image) for name, image in component_images.items()}
+    total = sum(images.values())
+    faintest_first = np.argsort(total, kind="stable")
+    light = np.cumsum(total[faintest_first])
+
+    if not light[-1] > 0.0:
+        raise ValueError(
+            "The model has no light on the image, so it has no outskirts."
+        )
+
+    count = np.searchsorted(light, OUTSKIRTS_SHARE * light[-1]) + 1
+    outskirts = faintest_first[:count]
+
+    return {
+        name: float(image[outskirts].sum() / total[outskirts].sum())
+        for name, image in images.items()
+    }
 
 
 def elliptical_radius_map(

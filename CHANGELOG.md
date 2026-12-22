@@ -35,6 +35,8 @@ and the project follows Semantic Versioning in spirit.
   `corner_plot` also takes the weights of its samples in `weights`, and draws
   the samples of equal weight derived from them, as the corner plot of a fit
   does.
+* `RealFitProducts.profile_component` names the component whose ellipses the
+  radial profile of a model with several components follows.
 
 ### Changed
 
@@ -80,6 +82,12 @@ and the project follows Semantic Versioning in spirit.
   every contour closes unless it ends on a bound of the prior, and their ticks
   stay clear of the next panel. `fit.corner()` writes the ticks of `x0` and
   `y0` without an offset, as the saved figure does.
+* In the figure of the radial profile each component keeps its colour, red,
+  purple and olive in the order of the model: the colours moved when a median
+  was zero or negative. The upper panel ends one dex below the faintest median
+  and the model instead of following a faint ring down to 1e-20, the bar of an
+  annulus whose 16th percentile is zero or negative goes down to its edge
+  instead of being left out, and the legend names the grey band of one unit.
 
 ### Removed
 
@@ -129,6 +137,17 @@ and the project follows Semantic Versioning in spirit.
   of the panel by up to half a bin. The curve of a diagonal panel no longer
   falls to about half its height at such a bound. Colours, fills and fonts do
   not change.
+* The radial profile of `double_sersic`, `bulge_disk`, `bulge_broken_disk`,
+  `bulge_disk_bar`, `bulge_disk_ring` and `bulge_disk_spiral` was measured on
+  circles, although its axis said ellipses. It is now measured on the ellipses
+  of the component that gives the most light to the outskirts of the best
+  model, which the radius axis and the metadata of the file name. For an
+  inclined disc of axis ratio 0.35 the profile on circles was a quarter of the
+  brightness on the major axis at 0.8 half-light radii and a hundredth at 3,
+  and a correct model showed false residuals of up to 8 units. The profiles of
+  the other models and the parameters of every fit do not change.
+* The radial profile of a fit whose PSF file is missing now stops with an error
+  that names the file.
 * A joint fit in the sky frame no longer resumes a checkpoint made under
   another astrometry. The signature of the checkpoint left out the WCS of the
   images: with pixels of 0.2 arcsec, a WCS moved by one arcsecond, which moves

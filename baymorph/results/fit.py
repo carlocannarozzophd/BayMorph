@@ -47,6 +47,9 @@ class RealFitProducts:
         Observed radial profile.
     profile_model : ndarray, optional
         Model radial profile.
+    profile_component : str, optional
+        Component of the model whose ellipses the annuli of the profiles are,
+        for a model with several components.
     """
 
     posterior: InferenceResult | None
@@ -66,6 +69,7 @@ class RealFitProducts:
     radius: np.ndarray | None = None
     profile_data: np.ndarray | None = None
     profile_model: np.ndarray | None = None
+    profile_component: str | None = None
 
     @property
     def statistics(self) -> dict[str, float]:
@@ -213,5 +217,6 @@ class RealFitProducts:
             self.radius,
             self.profile_data,
             self.profile_model,
+            ellipse_component=self.profile_component,
             ax=ax,
         )

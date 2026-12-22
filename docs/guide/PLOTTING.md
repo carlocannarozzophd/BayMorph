@@ -169,20 +169,51 @@ Before either has run, and for products loaded with
 `load_real_fit_products`, `fit.radial_profile()` raises an error that names
 the two methods.
 
+The annuli are ellipses about the centre of the best model, and the radius is
+their semi-major axis. Each component of a model has its own ellipse. When
+there are several, the annuli take the axis ratio and the position angle of
+the component that gives the most light to the outskirts, the pixels outside
+the isophote that holds 90 per cent of the light of the best model on the
+image. The light decides and not the radius, because a larger component, such
+as a ring, may be too faint to dominate there. When two components are nearly
+equal there, a larger cutout can change the choice. The radius axis names the
+component, as in `(disk ellipses)`, and so does `fit.profile_component`; the
+title in the metadata of the PDF, PNG or SVG file of `diagnostics()` gives it
+with the centre, the axis ratio and the position angle. In a joint fit each
+image has its own choice, since the light of the components changes with the
+band.
+
 The upper panel shows the median of each annulus on a logarithmic scale; an
 annulus whose median is zero or negative, common in the outskirts where the
 noise dominates, cannot be drawn there and is marked by an open triangle
-just above its lower edge. In the figure of `diagnostics()` the lower panel
-shows the residual of every annulus in units of the error of its median,
-`(I - I_ML) / sigma`, whatever the sign of the median, so the residuals of a
-correct model scatter about zero within a few units at every radius; the
-grey band marks one unit. The error is that of the median of the annulus
+just above its lower edge. The bar of the pixel range goes down to that edge
+where the 16th percentile is zero or negative. The panel ends one dex below
+the faintest median and the model: the curve of a component that is fainter,
+such as a ring away from its crest, leaves it.
+
+In the figure of `diagnostics()` the lower panel shows the residual of every
+annulus in units of the error of its median, `(I - I_ML) / sigma`, whatever
+the sign of the median; the grey band marks one unit, `±1σ` in the legend.
+The error is that of the median of the annulus
 pixels taken as independent, `sqrt(pi/2)` times half their 16-84 % range over
 the square root of their number: pixels correlated by the PSF or by the noise
 make it too small, and the light gradient across an inner annulus makes it
 too large. The residual of the mean of each annulus is drawn in units of its
 own error, `sigma / sqrt(pi/2)`, and the posterior band in units of `sigma`.
 The vertical range covers every residual, from 3.5 to at most 10 units.
+
+The residuals of a correct model scatter about zero where the model is
+constant along the annuli, as for a single Sérsic profile: on simulated
+galaxies they departed from it by at most 1 unit on average. Where the light
+changes along an annulus, as where a round bulge crosses the ellipses of an
+inclined disc, the median of the noisy pixels differs from that of the model,
+and the mean differs more: by up to 5 units in the median and 9 in the mean
+for a bulge, a disc and a ring. The departure grows with the pixels of the
+annuli, so with the size of the galaxy in pixels: for one galaxy with a bulge
+and a disc the largest was 0.8, 1.4, 2.6 and 4.5 units in the median when the
+half-light radius of the disc had 8, 16, 32 and 64 px. Judge a galaxy with
+several components on the residual image.
+
 `fit.radial_profile()`, which has no pixel ranges, shows the fractional
 residual `(I - I_ML) / I_ML` of every annulus where the model is positive
 instead. A residual beyond the range is marked by an open triangle on the
