@@ -11,7 +11,7 @@ and the project follows Semantic Versioning in spirit.
 
 ---
 
-## [0.8.0] - 2026-12-10
+## [0.8.0] - 2026-12-22
 
 This release changes how the fast mode searches the posterior: it makes many
 climbs from different starting points, some of them read from the image,
