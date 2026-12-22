@@ -332,22 +332,50 @@ class MultiObservationInferenceProblem(InferenceProblem):
         theta: FloatArray,
     ) -> float:
         """Evaluate the joint multi-observation log-likelihood."""
-        if self.likelihood.requires_source:
-            models, sources = self.render_predictions(
-                theta
-            )
-
-            return float(
-                self.likelihood(
-                    models,
-                    source_images=sources,
-                )
-            )
+        models, sources = self._likelihood_images(theta)
 
         return float(
             self.likelihood(
-                self.render_models(
-                    theta
-                )
+                models,
+                source_images=sources,
             )
         )
+
+    def whitened_residuals(
+        self,
+        theta: FloatArray,
+    ) -> tuple[FloatArray, float] | None:
+        """Return the whitened residuals of all the observations, or None.
+
+        See :meth:`InferenceProblem.whitened_residuals`. The residuals of the
+        observations follow one another in the order of the observations. Every
+        model is rendered once, and none when the likelihood of at least one
+        observation has no whitened residuals.
+        """
+        if not self.likelihood.has_whitened_residuals:
+            return None
+
+        models, sources = self._likelihood_images(theta)
+
+        return self.likelihood.whitened_residuals(
+            models,
+            source_images=sources,
+        )
+
+    def signal_to_noise(self) -> FloatArray | None:
+        """Return the ratio of the data to their noise, or None.
+
+        See :meth:`InferenceProblem.signal_to_noise`. The observations follow
+        one another in the order of the observations.
+        """
+        return self.likelihood.signal_to_noise()
+
+    def _likelihood_images(
+        self,
+        theta: FloatArray,
+    ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray] | None]:
+        """Render once every expected image and, if required, its source part."""
+        if self.likelihood.requires_source:
+            return self.render_predictions(theta)
+
+        return self.render_models(theta), None

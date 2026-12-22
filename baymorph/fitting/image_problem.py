@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
+from baymorph.fitting.derivatives import whitened_derivatives
 from baymorph.fitting.parameters import ParameterSet
 from baymorph.fitting.problem import InferenceProblem
+from baymorph.fitting.starting_points import ImageStartingPoints
 from baymorph.likelihood import ImageLikelihood
+from baymorph.models.definition import ComponentRoles
+from baymorph.models.registry import get_model, registered_models
 from baymorph.simulation.psf import convolve_with_psf
 
 FloatArray = NDArray[np.float64]
@@ -39,6 +43,17 @@ class ImageInferenceProblem(InferenceProblem):
         the domain in which the fast backend may draw flagged first draws
         again (see :meth:`InferenceProblem.extension_domain`). It must be
         picklable for a fit in several processes. None declares no domain.
+    components : sequence of ComponentRoles, optional
+        Components of the model and the roles of their parameters, from which
+        :meth:`starting_points` and :meth:`alternatives` read where a search
+        may start. None, the default, takes those that the model named by
+        ``model_factory.model_name`` declares in the registry, if any.
+
+    Attributes
+    ----------
+    proposal_renders : int
+        Number of times that :meth:`starting_points` and :meth:`alternatives`
+        of this object have rendered the model.
     """
 
     def __init__(
@@ -50,6 +65,7 @@ class ImageInferenceProblem(InferenceProblem):
         psf=None,
         extension_domain: Callable[[FloatArray, FloatArray], Mapping[str, Any]]
         | None = None,
+        components: Sequence[ComponentRoles] | None = None,
     ) -> None:
         if not callable(model_factory):
             raise TypeError("model_factory must be callable.")
@@ -89,6 +105,17 @@ class ImageInferenceProblem(InferenceProblem):
         self.likelihood = likelihood
         self.psf = psf
         self._extension_domain = extension_domain
+        self.components = (
+            _registered_components(model_factory)
+            if components is None
+            else tuple(components)
+        )
+        self._starts: ImageStartingPoints | None = None
+        self._starts_sought = False
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Leave out of a pickle what the starting points read once."""
+        return {**self.__dict__, "_starts": None, "_starts_sought": False}
 
     @property
     def ndim(self) -> int:
@@ -268,6 +295,48 @@ class ImageInferenceProblem(InferenceProblem):
             self._observed_image(source_image),
         )
 
+    def render_components(
+        self,
+        theta: FloatArray,
+    ) -> dict[str, FloatArray] | None:
+        """Render the expected image of every component of the source.
+
+        Their sum is the source part of :meth:`render_prediction`. None when
+        the model does not render its components.
+        """
+        render = getattr(
+            self.model_factory(**self.parameter_values(theta)),
+            "render_components",
+            None,
+        )
+
+        if not callable(render):
+            return None
+
+        return {
+            name: self._observed_image(image)
+            for name, image in render(self.image_shape).items()
+        }
+
+    def render_background(
+        self,
+        theta: FloatArray,
+    ) -> FloatArray | None:
+        """Render the residual background alone, without the source.
+
+        None when the model has none.
+        """
+        render = getattr(
+            self.model_factory(**self.parameter_values(theta)),
+            "render_background",
+            None,
+        )
+
+        if not callable(render):
+            return None
+
+        return self._observed_image(render(self.image_shape))
+
     def _observed_image(
         self,
         image,
@@ -305,20 +374,113 @@ class ImageInferenceProblem(InferenceProblem):
         theta: FloatArray,
     ) -> float:
         """Evaluate the image log-likelihood."""
-        if self.likelihood.requires_source:
-            model_image, source_image = self.render_prediction(
-                theta
-            )
-
-            return float(
-                self.likelihood(
-                    model_image,
-                    source=source_image,
-                )
-            )
+        model_image, source_image = self._likelihood_images(theta)
 
         return float(
             self.likelihood(
-                self.render_model(theta)
+                model_image,
+                source=source_image,
             )
         )
+
+    def whitened_residuals(
+        self,
+        theta: FloatArray,
+    ) -> tuple[FloatArray, float] | None:
+        """Return the whitened residuals of the image, or None.
+
+        See :meth:`InferenceProblem.whitened_residuals`. The model is rendered
+        once, and not at all when the likelihood has no whitened residuals.
+        """
+        if not self.likelihood.has_whitened_residuals:
+            return None
+
+        model_image, source_image = self._likelihood_images(theta)
+
+        return self.likelihood.whitened_residuals(
+            model_image,
+            source=source_image,
+        )
+
+    def whitened_derivatives(
+        self,
+        theta: FloatArray,
+        displaced: FloatArray,
+    ) -> tuple[FloatArray, FloatArray] | None:
+        """Return the first-order changes of the whitened residuals, or None.
+
+        See :meth:`InferenceProblem.whitened_derivatives`. Each component of
+        the source is drawn once, and again only for the parameters that move
+        it, by the rule of :mod:`baymorph.fitting.derivatives`, which
+        approximates the render of the likelihood. None for the models, the
+        PSFs and the likelihoods that the module does not cover.
+        """
+        return whitened_derivatives(self, theta, displaced)
+
+    def signal_to_noise(self) -> FloatArray | None:
+        """Return the ratio of the data to their noise, or None.
+
+        See :meth:`InferenceProblem.signal_to_noise`.
+        """
+        return self.likelihood.signal_to_noise()
+
+    def starting_points(
+        self,
+        rng: np.random.Generator,
+        count: int,
+    ) -> list[FloatArray] | None:
+        """Return points of the unit cube read from the image, or None.
+
+        See :meth:`InferenceProblem.starting_points` and
+        :mod:`baymorph.fitting.starting_points`. None for a model that declares
+        no components and for a likelihood without whitened residuals.
+        """
+        starts = self._image_starts()
+
+        return None if starts is None else starts.propose(rng, count)
+
+    def alternatives(
+        self,
+        cube: FloatArray,
+        rng: np.random.Generator,
+    ) -> list[FloatArray]:
+        """Return points from which a search may leave a false maximum.
+
+        See :meth:`InferenceProblem.alternatives`: the best exchange of the
+        places of two components, and the faintest component drawn again. Empty
+        for a model of one component, and where :meth:`starting_points` is
+        None.
+        """
+        starts = self._image_starts()
+
+        return [] if starts is None else starts.alternatives(cube, rng)
+
+    @property
+    def proposal_renders(self) -> int:
+        """Return the renders spent on proposing points."""
+        return 0 if self._starts is None else self._starts.renders
+
+    def _image_starts(self) -> ImageStartingPoints | None:
+        """Read the image and the model once, at the first request."""
+        if not self._starts_sought:
+            self._starts = ImageStartingPoints.of(self, self.components)
+            self._starts_sought = True
+
+        return self._starts
+
+    def _likelihood_images(
+        self,
+        theta: FloatArray,
+    ) -> tuple[FloatArray, FloatArray | None]:
+        """Render once the expected image and, if required, its source part."""
+        if self.likelihood.requires_source:
+            return self.render_prediction(theta)
+
+        return self.render_model(theta), None
+
+
+def _registered_components(model_factory) -> tuple[ComponentRoles, ...]:
+    """Return the components declared by the model that a factory names."""
+    name = getattr(model_factory, "model_name", None)
+
+    return get_model(name).components if name in registered_models() else ()

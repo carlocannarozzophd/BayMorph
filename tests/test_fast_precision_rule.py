@@ -53,10 +53,13 @@ from baymorph.pipeline.real_fit import (
 
 from baymorph.fitting import fast
 from baymorph.fitting.fast import (
+    ADAPTATION_DRAWS_PER_PARAMETER,
     CATASTROPHIC_EFFECTIVE_SAMPLE_SIZE,
     EXTENSION_FACTOR,
     FAST_BACKEND_NAME,
     FAST_METHOD,
+    FLAG_ADAPTATION,
+    FLAG_BETTER_POINT,
     FLAG_EFFECTIVE_SAMPLE_SIZE_CATASTROPHIC,
     FLAG_HESSIAN,
     FLAG_HESSIAN_SUPPORT,
@@ -64,6 +67,7 @@ from baymorph.fitting.fast import (
     FLAG_OPTIMIZER,
     FLAG_OUTSIDE_EXTENSION_DOMAIN,
     FLAG_PARETO,
+    FLAG_SEARCH_UNSURE,
     FLAG_SEVERAL_MODES,
     PARETO_K_UNRELIABLE,
     REASON_EFFECTIVE_SAMPLE_SIZE,
@@ -85,6 +89,9 @@ UNRELIABLE = {
     FLAG_HESSIAN_SUPPORT,
     FLAG_INTERVALS_IMPRECISE,
     FLAG_OUTSIDE_EXTENSION_DOMAIN,
+    FLAG_BETTER_POINT,
+    FLAG_SEARCH_UNSURE,
+    FLAG_ADAPTATION,
 }
 
 
@@ -257,7 +264,7 @@ def test_decided_constants():
     assert EXTENSION_FACTOR == 4
     assert PARETO_K_UNRELIABLE == 0.7
     assert CATASTROPHIC_EFFECTIVE_SAMPLE_SIZE == 100.0
-    assert FAST_METHOD == "logit_cube_laplace_psis_v3"
+    assert FAST_METHOD == "multistart_logit_laplace_psis_v4"
     np.testing.assert_allclose(PRECISION_LEVELS, LEVELS, rtol=1e-15, atol=0.0)
 
 
@@ -479,6 +486,9 @@ TABLE = [
     ({"hessian_outside_support": True}, {FLAG_HESSIAN_SUPPORT}),
     ({"positive_definite": False}, {FLAG_HESSIAN}),
     ({"converged": False}, {FLAG_OPTIMIZER}),
+    ({"sure": False}, {FLAG_SEARCH_UNSURE}),
+    ({"better_point": True}, {FLAG_BETTER_POINT}),
+    ({"few_adaptation_draws": True}, {FLAG_ADAPTATION}),
     (
         {"pareto_k": 0.8, "effective_sample_size": 80.0, "precise": False},
         {
@@ -503,6 +513,29 @@ def test_reliability_decision_table(change, expected):
     assert reliable is (not expected & UNRELIABLE)
 
 
+@pytest.mark.parametrize(
+    ("adapted", "draws_per_parameter", "few"),
+    [
+        (False, 1.0, False),
+        (True, ADAPTATION_DRAWS_PER_PARAMETER, False),
+        (True, 0.9 * ADAPTATION_DRAWS_PER_PARAMETER, True),
+        (True, float("nan"), True),
+    ],
+)
+def test_an_adaptation_to_few_effective_draws_is_not_trusted(
+    adapted, draws_per_parameter, few
+):
+    ndim = 7
+    stage = fast._Stage(
+        batch=fast._Batch(np.zeros((5, ndim)), None, None, None, 0.2, 900.0, None),
+        adapted=adapted,
+        pareto_k_before_adaptation=0.6,
+        effective_sample_size_before_adaptation=ndim * draws_per_parameter,
+    )
+
+    assert stage.few_adaptation_draws is few
+
+
 # ---------------------------------------------------------------------------
 # The backend
 # ---------------------------------------------------------------------------
@@ -522,6 +555,19 @@ def test_precise_fit_draws_no_extension():
     assert diagnostics["draws_total"] == diagnostics["draws"]
     assert diagnostics["reliable"] is True
     assert FLAG_INTERVALS_IMPRECISE not in diagnostics["flags"]
+
+
+def test_a_fit_adapted_to_few_effective_draws_is_unreliable(monkeypatch):
+    # The proposal is adapted whatever the Pareto shape of the first draws.
+    monkeypatch.setattr(fast, "PARETO_K_ADAPT", -np.inf)
+    trusted = _fit(_gaussian_problem(), seed=7).diagnostics
+    monkeypatch.setattr(fast, "ADAPTATION_DRAWS_PER_PARAMETER", 1.0e6)
+    doubted = _fit(_gaussian_problem(), seed=7).diagnostics
+
+    assert trusted["adapted"] is doubted["adapted"] is True
+    assert (trusted["flags"], trusted["reliable"]) == ([], True)
+    assert (doubted["flags"], doubted["reliable"]) == ([FLAG_ADAPTATION], False)
+    assert doubted["extension"] is None
 
 
 def test_diagnostics_record_the_rule():

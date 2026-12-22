@@ -28,6 +28,8 @@ class GaussianImageLikelihood(ImageLikelihood):
         only the chi-squared contribution.
     """
 
+    has_whitened_residuals = True
+
     def __init__(
         self,
         data: np.ndarray,
@@ -59,6 +61,28 @@ class GaussianImageLikelihood(ImageLikelihood):
             )
         else:
             self._normalization = 0.0
+
+    def whitened_residuals(
+        self,
+        model: np.ndarray,
+        source: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, float]:
+        """Return the residuals over the noise, and the normalization.
+
+        See :meth:`ImageLikelihood.whitened_residuals`. The normalization is
+        zero when ``include_normalization`` is false, as in the value of the
+        likelihood.
+        """
+        residual = self.data_values - self.prepare_model(model)
+
+        return residual / self.noise_values, float(self._normalization)
+
+    def signal_to_noise(self) -> np.ndarray:
+        """Return the ratio of the data to their noise.
+
+        See :meth:`ImageLikelihood.signal_to_noise`.
+        """
+        return np.abs(self.data_values) / self.noise_values
 
     def _log_likelihood(
         self,

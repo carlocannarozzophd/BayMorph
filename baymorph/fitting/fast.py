@@ -14,9 +14,11 @@ unconstrained coordinates ``z = logit(u)``, where
 up to a constant. The prior is preserved exactly and a posterior pressed on a
 bound keeps a finite mode in ``z``. The steps are:
 
-1. a scrambled Sobol scan of the cube chooses the starting points;
-2. BFGS with central-difference gradients finds the local maxima of
-   ``log p(z)``, in coordinates scaled by a probe of the curvature;
+1. rounds of independent climbs, from points read from the data and from points
+   of the prior, find the local maxima (:mod:`baymorph.fitting.search`): on the
+   whitened residuals of a Gaussian likelihood, or by BFGS without them;
+2. every distinct maximum is challenged, and a rule stops the climbs when enough
+   of them agree on the best one, and says whether the search is sure;
 3. maxima closer than three standard deviations are merged;
 4. the Hessian at each distinct mode gives a Student-t component of an
    importance proposal, beside a defensive component equal to the prior;
@@ -31,24 +33,27 @@ bound keeps a finite mode in ``z``. The steps are:
    the same state of the generator.
 
 The products are weighted draws with their exact log-likelihoods, and
-diagnostics whose flags state when the approximation is unreliable. The
-precision rule bounds the Monte Carlo error of the interval ends, not their
-bias: a bias of the approximation, such as near a prior bound, is outside it.
+diagnostics whose flags state when the approximation is unreliable. A fit is
+never reliable when the rule on the climbs is not met, when any evaluated
+point, of the search or of the draws, is better than the modes it kept by more
+than :data:`~baymorph.fitting.search.BETTER_POINT_MARGIN` in ``log p``, or when
+its proposal was adapted to too few effective draws. The precision rule bounds
+the Monte Carlo error of the interval ends, not their bias: a bias of the
+approximation, such as near a prior bound, is outside it.
 """
 
 from __future__ import annotations
 
 import copy
 import time
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.optimize import minimize
 from scipy.special import expit, gammaln, logit, logsumexp, ndtr
-from scipy.stats import qmc
 
 from baymorph.fitting.backend import InferenceBackend
 from baymorph.fitting.execution import (
@@ -57,6 +62,23 @@ from baymorph.fitting.execution import (
     sampler_pool,
 )
 from baymorph.fitting.problem import InferenceProblem
+from baymorph.fitting.search import (
+    BETTER_POINT_MARGIN,
+    ORIGIN_DATA,
+    ORIGIN_PRIOR,
+    ROUND_CLIMBS,
+    SAME_MODE_DISTANCE,
+    Climb,
+    SearchResult,
+    SeenPoint,
+    StartsRule,
+    initialize_worker,
+    missed_share,
+    search_log_prior,
+    search_modes,
+    search_to_cube,
+    worker_problem,
+)
 from baymorph.results import InferenceResult, PosteriorSamples
 from baymorph.stats.importance import pareto_smoothed_log_weights
 from baymorph.stats.weighted import periodic_branch_values
@@ -64,16 +86,20 @@ from baymorph.stats.weighted import periodic_branch_values
 FloatArray = NDArray[np.float64]
 
 FAST_BACKEND_NAME = "fast"
-FAST_METHOD = "logit_cube_laplace_psis_v3"
+FAST_METHOD = "multistart_logit_laplace_psis_v4"
 
 FAST_DEFAULTS: dict[str, Any] = {
     "seed": 42,
-    "starts": 4,
+    "starts": 64,
     "scan": 256,
     "draws": 2000,
     "max_iterations": 500,
     "execution": {"processes": "auto", "progress": True},
 }
+
+# The default of ``starts`` is the largest number of climbs. The rule of the
+# search needs 24 that converged and 4 that agree on the best mode; the climbs
+# from 24 to 64 are for the posteriors in which few climbs reach it.
 
 # Fixed numerical choices of the method (AD-057). They are not
 # configuration: changing one changes the method.
@@ -116,11 +142,12 @@ effective sample size below :data:`FLAGGED_EFFECTIVE_SAMPLE_SIZE`, is drawn
 again only inside the domain that its problem declares
 (:meth:`InferenceProblem.extension_domain`). Outside it, or when the problem
 declares no domain, such a fit is unreliable and is not drawn again."""
-MODE_MAHALANOBIS_DISTANCE = 3.0
+MODE_MAHALANOBIS_DISTANCE = SAME_MODE_DISTANCE
 MODE_LOG_MASS_WINDOW = 20.0
-GRADIENT_STEP = 1e-2
-GRADIENT_TOLERANCE = 1e-2
-CONVERGED_GRADIENT = 0.1
+MODE_LOG_MASS_SCREEN = 2.0 * MODE_LOG_MASS_WINDOW
+"""An end of the search whose mass, estimated with the curvature of its climb, is
+below the best by more than this is dropped before its Hessian is measured. Twice
+the window of the measured masses, since the estimate is rough."""
 HESSIAN_STEP = 0.1
 EIGENVALUE_FLOOR = 1e-8
 LARGEST_HESSIAN_STEP = 3.0
@@ -129,16 +156,20 @@ LOGIT_SUPPORT_EDGE = 36.0
 """|z| below the float64 edge of the logit coordinates, where expit(z) rounds to
 exactly 1 (from z = 36.737); no finite-difference step reaches past it."""
 PARKED_LOGIT = 30.0
-"""|z| beyond which a local search is parked at the edge of the logit coordinates.
+"""|z| beyond which the end of a climb is set aside, parked at the edge of the
+logit coordinates.
 
-A search that stalls there ran along flat directions of the posterior: a real
+A climb that stalls there ran along flat directions of the posterior: a real
 mode so far out would need a derivative of the log-likelihood of about e^30
-with respect to the cube coordinate at a prior bound. Such a search is set
-aside, not given a covariance."""
-RESCALE_FACTOR = 3.0
-PROBE_ROUNDS = 8
-PROBE_LARGEST_STEP = 3.0
-PROBE_SMALLEST_STEP = 1e-9
+with respect to the cube coordinate at a prior bound. Such an end is not given a
+covariance."""
+ADAPTATION_DRAWS_PER_PARAMETER = 10.0
+"""Effective draws per parameter that the first draws of the proposal need for the
+adaptation made from them to be trusted. With fewer, the adapted proposal can miss a
+part of the posterior that its own draws never show. On three simulated galaxies,
+adaptations to 2 or 3 effective draws per parameter left the widths of some parameters
+at 0.25 to 0.56 of those of a better sampling, with Pareto shapes of 0.33 to 0.58. A
+first value, not calibrated."""
 
 _FAST_KEYS = {"name", "seed", "starts", "scan", "draws", "max_iterations", "execution"}
 
@@ -150,6 +181,9 @@ FLAG_OPTIMIZER = "optimizer_not_converged"
 FLAG_HESSIAN_SUPPORT = "hessian_outside_support"
 FLAG_INTERVALS_IMPRECISE = "interval_ends_imprecise"
 FLAG_OUTSIDE_EXTENSION_DOMAIN = "outside_extension_domain"
+FLAG_BETTER_POINT = "better_point_than_modes"
+FLAG_SEARCH_UNSURE = "search_not_sure"
+FLAG_ADAPTATION = "adapted_from_few_draws"
 REASON_EFFECTIVE_SAMPLE_SIZE = "effective_sample_size_below_400"
 """Reason recorded when first draws are drawn again for their effective sample
 size; not a flag."""
@@ -165,6 +199,12 @@ size; not a flag."""
 # has a fallback Laplace covariance, of unknown quality: unreliable too.
 # A fit whose interval ends stay imprecise after the extension is unreliable,
 # and so is a fit with flagged first draws outside the extension domain.
+# A fit is unreliable when any point it evaluated, in the search or in the draws,
+# exceeds the kept modes by more than BETTER_POINT_MARGIN: a better solution
+# exists. It is unreliable too when the climbs ended before the rule of the search
+# was met: a better solution may exist.
+# A fit whose proposal was adapted to too few effective draws is unreliable: the
+# Pareto shape of such draws can look good while they miss a part of the posterior.
 UNRELIABLE_FLAGS = (
     FLAG_PARETO,
     FLAG_EFFECTIVE_SAMPLE_SIZE_CATASTROPHIC,
@@ -172,12 +212,22 @@ UNRELIABLE_FLAGS = (
     FLAG_HESSIAN_SUPPORT,
     FLAG_INTERVALS_IMPRECISE,
     FLAG_OUTSIDE_EXTENSION_DOMAIN,
+    FLAG_BETTER_POINT,
+    FLAG_SEARCH_UNSURE,
+    FLAG_ADAPTATION,
 )
 
 
 @dataclass(frozen=True)
 class FastSettings:
-    """Validated settings of the fast backend."""
+    """Validated settings of the fast backend.
+
+    ``starts`` is the largest number of climbs of the search, which stops
+    earlier when its rule is met. The rule needs 24 climbs that converged
+    (:class:`baymorph.fitting.search.StartsRule`): with fewer allowed, every fit
+    is unreliable, and says so when it starts. ``scan`` is the number of points of
+    the prior examined in every round of climbs.
+    """
 
     seed: int
     starts: int
@@ -267,8 +317,11 @@ def resolve_fast_settings(config: Mapping[str, Any] | None = None) -> FastSettin
     )
     max_iterations = _positive_integer(merged["max_iterations"], "max_iterations")
 
-    if scan < starts:
-        raise ValueError("fit.fast.scan must be at least fit.fast.starts.")
+    if scan < min(starts, ROUND_CLIMBS):
+        raise ValueError(
+            "fit.fast.scan must be at least the number of climbs of one round, "
+            f"min(fit.fast.starts, {ROUND_CLIMBS})."
+        )
 
     return FastSettings(
         seed=seed,
@@ -284,15 +337,6 @@ def resolve_fast_settings(config: Mapping[str, Any] | None = None) -> FastSettin
 # ---------------------------------------------------------------------------
 # Evaluation of the posterior in logit-cube coordinates
 # ---------------------------------------------------------------------------
-
-_FAST_WORKER_PROBLEM: InferenceProblem | None = None
-
-
-def _initialize_fast_worker(problem: InferenceProblem) -> None:
-    """Install one inference problem in a worker process."""
-    global _FAST_WORKER_PROBLEM
-
-    _FAST_WORKER_PROBLEM = problem
 
 
 def _cube_evaluation(
@@ -313,10 +357,7 @@ def _cube_evaluation(
 
 
 def _worker_cube_evaluation(cube: FloatArray) -> tuple[FloatArray, float]:
-    if _FAST_WORKER_PROBLEM is None:
-        raise RuntimeError("The fast worker inference problem was not initialized.")
-
-    return _cube_evaluation(_FAST_WORKER_PROBLEM, cube)
+    return _cube_evaluation(worker_problem(), cube)
 
 
 def log_jacobian(z: FloatArray) -> FloatArray:
@@ -336,6 +377,9 @@ class _Evaluator:
         self.count = 0
         self.best_log_likelihood = -np.inf
         self.best_theta: FloatArray | None = None
+        # The best point in the log posterior of the search coordinates, in which
+        # a cyclic coordinate has a flat prior whatever its shift.
+        self.best_seen: SeenPoint | None = None
         self.cyclic = np.zeros(problem.ndim, dtype=bool)
         self.cyclic[list(problem.cyclic_coordinates)] = True
         # Cyclic shift of the cube, in cube units, of the cyclic coordinates.
@@ -351,6 +395,13 @@ class _Evaluator:
             )
 
         return cube
+
+    def include(self, found: SearchResult) -> None:
+        """Take over the evaluations of a search and the best points it saw."""
+        self.count += found.scan_evaluations + found.climb_evaluations
+        self.best_seen = found.best
+        self.best_log_likelihood = found.best_likelihood.log_likelihood
+        self.best_theta = found.best_likelihood.theta
 
     def recentre(self, z: FloatArray) -> FloatArray:
         """Shift the cyclic coordinates so that ``z`` sits at the cube centre.
@@ -417,82 +468,40 @@ class _Evaluator:
             log_likelihood + log_jacobian(z),
             -np.inf,
         )
+        self._remember(np.where(self.cyclic, cube, z), log_likelihood, theta)
 
         return log_posterior, log_likelihood, theta
 
+    def _remember(
+        self, y: FloatArray, log_likelihood: FloatArray, theta: FloatArray
+    ) -> None:
+        """Keep the best point in the log posterior of the search coordinates."""
+        finite = np.flatnonzero(np.isfinite(log_likelihood))
+
+        if not finite.size:
+            return
+
+        values = log_likelihood[finite] + search_log_prior(y[finite], self.cyclic)
+        top = int(np.argmax(values))
+        index = finite[top]
+
+        if self.best_seen is None or values[top] > self.best_seen.log_posterior:
+            self.best_seen = SeenPoint(
+                y[index].copy(),
+                theta[index].copy(),
+                float(log_likelihood[index]),
+                float(values[top]),
+            )
+
 
 # ---------------------------------------------------------------------------
-# Search for the modes
+# Geometry of the modes
 # ---------------------------------------------------------------------------
-
-
-def _curvature_scales(evaluate: _Evaluator, centre: FloatArray) -> FloatArray:
-    """Return a diagonal estimate of the posterior standard deviations in ``z``.
-
-    Each coordinate's step is adjusted until the second difference of
-    ``log p`` is of order one, so that the step is of the order of one local
-    standard deviation. A coordinate that stays flat or convex up to the
-    largest step gets that step.
-    """
-    ndim = centre.size
-    centre_value = evaluate(centre[None, :])[0][0]
-    steps = np.full(ndim, 0.1)
-    scales = np.full(ndim, np.nan)
-    identity = np.eye(ndim)
-
-    for _ in range(PROBE_ROUNDS):
-        pending = np.flatnonzero(~np.isfinite(scales))
-
-        if pending.size == 0:
-            break
-
-        offsets = identity[pending] * steps[pending, None]
-        points = np.concatenate([centre + offsets, centre - offsets])
-        values = evaluate(points)[0]
-        upper = values[: pending.size]
-        lower = values[pending.size :]
-        second = upper - 2.0 * centre_value + lower
-
-        for position, index in enumerate(pending):
-            curvature = -second[position]
-
-            if not np.isfinite(curvature):
-                # A step that leaves the support is too long.
-                if steps[index] <= PROBE_SMALLEST_STEP:
-                    scales[index] = PROBE_SMALLEST_STEP
-                else:
-                    steps[index] = max(PROBE_SMALLEST_STEP, 0.1 * steps[index])
-                continue
-
-            if curvature <= 0.0:
-                # Flat or convex: look further out.
-                if steps[index] >= PROBE_LARGEST_STEP:
-                    scales[index] = PROBE_LARGEST_STEP
-                else:
-                    steps[index] = min(PROBE_LARGEST_STEP, 10.0 * steps[index])
-                continue
-
-            estimate = steps[index] / np.sqrt(curvature)
-
-            if 0.25 <= curvature <= 4.0:
-                scales[index] = estimate
-            else:
-                steps[index] = float(
-                    np.clip(estimate, PROBE_SMALLEST_STEP, PROBE_LARGEST_STEP)
-                )
-
-                if steps[index] in (PROBE_SMALLEST_STEP, PROBE_LARGEST_STEP):
-                    scales[index] = steps[index]
-
-    unresolved = ~np.isfinite(scales)
-    scales[unresolved] = steps[unresolved]
-
-    return scales
 
 
 @dataclass
 class _Search:
-    """One local maximization of ``log p(z)``."""
+    """One local maximum of ``log p(z)``, as a climb left it."""
 
     z: FloatArray
     log_posterior: float
@@ -501,108 +510,6 @@ class _Search:
     iterations: int
     message: str
     inverse_hessian: FloatArray | None = None
-    merged: bool = False
-
-
-class _EnteredKnownMode(Exception):
-    """A local search entered the basin of a mode already found."""
-
-
-def _maximize(
-    evaluate: _Evaluator,
-    start: FloatArray,
-    scales: FloatArray,
-    *,
-    max_iterations: int,
-    known: list[_Mode] | None = None,
-) -> _Search:
-    """Maximize ``log p(z)`` by BFGS in coordinates ``z = start + scales * y``.
-
-    A search that comes within ``MODE_MAHALANOBIS_DISTANCE`` of a mode in
-    ``known`` stops there: it would converge to that mode, which is merged
-    with it anyway.
-    """
-    ndim = start.size
-    cache: dict[bytes, float] = {}
-    identity = np.eye(ndim)
-    precisions = [np.linalg.inv(mode.covariance) for mode in (known or [])]
-    centres = [mode.z for mode in (known or [])]
-
-    def value_at(y: FloatArray) -> float:
-        key = np.asarray(y, dtype=float).tobytes()
-
-        if key not in cache:
-            cache[key] = float(evaluate((start + scales * y)[None, :])[0][0])
-
-        return cache[key]
-
-    def negative(y: FloatArray) -> float:
-        value = value_at(y)
-
-        return -value if np.isfinite(value) else np.inf
-
-    def gradient(y: FloatArray) -> FloatArray:
-        centre = value_at(y)
-        offsets = GRADIENT_STEP * identity
-        points = np.concatenate([y + offsets, y - offsets])
-        values = evaluate(start + scales * points)[0]
-        upper, lower = values[:ndim], values[ndim:]
-        result = np.zeros(ndim)
-
-        for index in range(ndim):
-            if np.isfinite(upper[index]) and np.isfinite(lower[index]):
-                result[index] = (upper[index] - lower[index]) / (2.0 * GRADIENT_STEP)
-            elif np.isfinite(upper[index]) and np.isfinite(centre):
-                result[index] = (upper[index] - centre) / GRADIENT_STEP
-            elif np.isfinite(lower[index]) and np.isfinite(centre):
-                result[index] = (centre - lower[index]) / GRADIENT_STEP
-
-        return -result
-
-    def callback(intermediate_result) -> None:
-        z = start + scales * intermediate_result.x
-
-        for centre, precision in zip(centres, precisions, strict=True):
-            difference = z - centre
-
-            if difference @ precision @ difference < MODE_MAHALANOBIS_DISTANCE**2:
-                raise _EnteredKnownMode()
-
-    try:
-        outcome = minimize(
-            negative,
-            np.zeros(ndim),
-            jac=gradient,
-            method="BFGS",
-            callback=callback if centres else None,
-            options={"gtol": GRADIENT_TOLERANCE, "maxiter": max_iterations},
-        )
-    except _EnteredKnownMode:
-        return _Search(
-            z=start,
-            log_posterior=-np.inf,
-            scales=scales,
-            converged=True,
-            iterations=0,
-            message="entered the basin of a mode already found",
-            merged=True,
-        )
-
-    final_gradient = gradient(outcome.x)
-    converged = bool(outcome.success) or bool(
-        np.max(np.abs(final_gradient)) <= CONVERGED_GRADIENT
-    )
-    inverse_hessian = np.asarray(getattr(outcome, "hess_inv", np.eye(ndim)))
-
-    return _Search(
-        z=start + scales * outcome.x,
-        log_posterior=-float(outcome.fun),
-        scales=scales,
-        converged=converged,
-        iterations=int(outcome.nit),
-        message=str(outcome.message),
-        inverse_hessian=inverse_hessian,
-    )
 
 
 def _hessian(
@@ -675,9 +582,9 @@ def _capped_steps(steps: FloatArray, z: FloatArray) -> FloatArray:
     return np.minimum(steps, np.minimum(LARGEST_HESSIAN_STEP, room))
 
 
-def _parked(search: "_Search") -> bool:
-    """Return whether a search stalled beyond ``PARKED_LOGIT``."""
-    return bool(np.max(np.abs(search.z)) > PARKED_LOGIT)
+def _parked(end: Climb, cyclic: NDArray[np.bool_]) -> bool:
+    """Return whether a climb stalled beyond ``PARKED_LOGIT``."""
+    return bool(np.any(np.abs(end.y[~cyclic]) > PARKED_LOGIT))
 
 
 @dataclass
@@ -800,6 +707,111 @@ def _optimizer_covariance(search: _Search, has_inverse: bool) -> FloatArray:
     covariance = (eigenvectors * eigenvalues) @ eigenvectors.T
 
     return 0.5 * (covariance + covariance.T)
+
+
+def _search_of_climb(evaluate: _Evaluator, end: Climb) -> _Search:
+    """Return the end of a climb in the logit coordinates of the draws.
+
+    A cyclic coordinate goes from the cube coordinate of the search to the logit
+    of the shifted cube, and its scale is multiplied by the derivative of the
+    second with respect to the first. At the mode on which the period was
+    recentred the logit terms of the cyclic coordinates are stationary, so the
+    maximum of one density is the maximum of the other.
+    """
+    z = evaluate.to_current(search_to_cube(end.y, evaluate.cyclic))[0]
+    z = np.where(evaluate.cyclic, z, end.y)
+    fraction = expit(z)
+    stretch = np.where(evaluate.cyclic, 1.0 / (fraction * (1.0 - fraction)), 1.0)
+
+    return _Search(
+        z=z,
+        log_posterior=float(evaluate(z[None, :])[0][0]),
+        scales=end.scales * stretch,
+        converged=end.converged,
+        iterations=end.iterations,
+        message=end.message,
+        inverse_hessian=end.inverse_hessian,
+    )
+
+
+def _modes_of_search(
+    evaluate: _Evaluator, found: SearchResult
+) -> tuple[list[_Mode], int, int]:
+    """Return the distinct modes of a search with their Laplace geometry.
+
+    The highest end that is not parked is the first mode; the cut of every
+    cyclic coordinate is moved half a period away from it. The other ends follow
+    in decreasing ``log p``. An end whose mass, estimated with the curvature of
+    its climb, is negligible beside the best is dropped before its Hessian is
+    measured, and an end within three standard deviations of a mode already
+    kept, in the measured curvature, is merged with it.
+
+    Returns
+    -------
+    tuple
+        The modes, the number of climbs merged into a mode that another climb
+        had reached, and the number of climbs parked at the edge.
+    """
+    modes: list[_Mode] = []
+    ends = [mode for mode in found.modes if not _parked(mode.end, evaluate.cyclic)]
+    parked = [mode for mode in found.modes if _parked(mode.end, evaluate.cyclic)]
+    merged = sum(len(mode.climbs) - 1 for mode in ends)
+
+    if ends:
+        floor = max(mode.log_mass for mode in ends) - MODE_LOG_MASS_SCREEN
+        cube = search_to_cube(ends[0].end.y, evaluate.cyclic)
+        evaluate.recentre(evaluate.to_current(cube)[0])
+
+        for position, mode in enumerate(ends):
+            if position and mode.log_mass < floor:
+                continue
+
+            search = _search_of_climb(evaluate, mode.end)
+
+            if modes and not _distinct(search.z, modes):
+                merged += 1
+                continue
+
+            covariance, positive_definite, change, outside, capped = _geometry(
+                evaluate, search
+            )
+            modes.append(
+                _Mode(
+                    z=search.z,
+                    log_posterior=search.log_posterior,
+                    covariance=covariance,
+                    positive_definite=positive_definite,
+                    converged=search.converged,
+                    iterations=search.iterations,
+                    message=search.message,
+                    hessian_step_change=change,
+                    hessian_outside_support=outside,
+                    hessian_steps_capped=capped,
+                )
+            )
+    elif parked:
+        # Every climb stalled at the edge, as on a posterior piled against a
+        # bound beyond what the logit coordinates represent: the best is kept
+        # with the curvature of its climb, flagged.
+        search = _search_of_climb(evaluate, parked[0].end)
+        modes.append(
+            _Mode(
+                z=search.z,
+                log_posterior=search.log_posterior,
+                covariance=_optimizer_covariance(search, True),
+                positive_definite=False,
+                converged=search.converged,
+                iterations=search.iterations,
+                message=search.message,
+                hessian_step_change=None,
+                hessian_outside_support=True,
+            )
+        )
+
+    if not modes:
+        raise RuntimeError("The fast backend found no finite posterior mode.")
+
+    return modes, merged, sum(len(mode.climbs) for mode in parked)
 
 
 def _distinct(
@@ -986,11 +998,24 @@ def _weighted_batch(
 
 @dataclass
 class _Stage:
-    """The importance draws of one fit: a first batch and one adaptation."""
+    """The importance draws of one fit: a first batch and one adaptation.
+
+    The values before the adaptation are those of the first batch.
+    """
 
     batch: _Batch
     adapted: bool
     pareto_k_before_adaptation: float
+    effective_sample_size_before_adaptation: float
+
+    @property
+    def few_adaptation_draws(self) -> bool:
+        """Whether the proposal was adapted to too few effective draws."""
+        needed = ADAPTATION_DRAWS_PER_PARAMETER * self.batch.z.shape[1]
+
+        return self.adapted and not (
+            self.effective_sample_size_before_adaptation >= needed
+        )
 
 
 def _importance_stage(
@@ -1001,7 +1026,7 @@ def _importance_stage(
 ) -> _Stage:
     """Draw ``count`` weighted points, adapting the proposal once if needed."""
     batch = _weighted_batch(evaluate, proposal, rng, count)
-    first_pareto_k = batch.pareto_k
+    first = batch
     adapted = False
 
     # One moment-matched adaptation of every component.
@@ -1013,7 +1038,10 @@ def _importance_stage(
             adapted = True
 
     return _Stage(
-        batch=batch, adapted=adapted, pareto_k_before_adaptation=first_pareto_k
+        batch=batch,
+        adapted=adapted,
+        pareto_k_before_adaptation=first.pareto_k,
+        effective_sample_size_before_adaptation=first.effective_sample_size,
     )
 
 
@@ -1276,12 +1304,19 @@ def _reliability(
     positive_definite: bool,
     converged: bool,
     precise: bool | None = None,
+    sure: bool = True,
+    better_point: bool = False,
+    few_adaptation_draws: bool = False,
 ) -> tuple[list[str], bool]:
     """Return the flags of a fit and whether it is reliable.
 
     ``pareto_k`` and ``effective_sample_size`` are those of the draws the fit
     returns; ``precise`` is the verdict of the precision rule on them, or
-    None when the rule did not run.
+    None when the rule did not run. ``sure`` is the verdict of the rule of the
+    search, and ``better_point`` says whether an evaluated point exceeds the
+    kept modes by more than :data:`BETTER_POINT_MARGIN`. ``few_adaptation_draws``
+    says whether the proposal was adapted to fewer than
+    :data:`ADAPTATION_DRAWS_PER_PARAMETER` effective draws per parameter.
     """
     flags: list[str] = []
 
@@ -1305,6 +1340,15 @@ def _reliability(
 
     if precise is False:
         flags.append(FLAG_INTERVALS_IMPRECISE)
+
+    if better_point:
+        flags.append(FLAG_BETTER_POINT)
+
+    if not sure:
+        flags.append(FLAG_SEARCH_UNSURE)
+
+    if few_adaptation_draws:
+        flags.append(FLAG_ADAPTATION)
 
     return flags, not any(flag in UNRELIABLE_FLAGS for flag in flags)
 
@@ -1378,18 +1422,21 @@ def _extension_reason(
 
     A fit whose first draws are catastrophic, with a Pareto shape above
     :data:`PARETO_K_CATASTROPHIC`, an effective sample size of at most
-    :data:`CATASTROPHIC_EFFECTIVE_SAMPLE_SIZE`, several modes or a fallback
-    curvature, is never drawn again. Otherwise flagged first draws, with a
-    Pareto shape above 0.7 (when :data:`EXTEND_PARETO_FLAGGED` is True) or an
-    effective sample size below :data:`FLAGGED_EFFECTIVE_SAMPLE_SIZE`, are
-    drawn again, and so are unflagged first draws whose interval ends are
-    imprecise.
+    :data:`CATASTROPHIC_EFFECTIVE_SAMPLE_SIZE`, several modes, a fallback
+    curvature, a search that is not sure or a better point than the kept modes,
+    is never drawn again: no number of draws would make it reliable. Otherwise
+    flagged first draws, with a Pareto shape above 0.7 (when
+    :data:`EXTEND_PARETO_FLAGGED` is True) or an effective sample size below
+    :data:`FLAGGED_EFFECTIVE_SAMPLE_SIZE`, are drawn again, and so are unflagged
+    first draws whose interval ends are imprecise.
     """
     if (
         not pareto_k <= PARETO_K_CATASTROPHIC
         or not effective_sample_size > CATASTROPHIC_EFFECTIVE_SAMPLE_SIZE
         or geometry["modes"] > 1
         or geometry["hessian_outside_support"]
+        or not geometry["sure"]
+        or geometry["better_point"]
     ):
         return None
 
@@ -1417,6 +1464,88 @@ def _named(problem: InferenceProblem, theta: FloatArray | None) -> dict[str, flo
     return {
         name: float(value)
         for name, value in zip(problem.parameter_names, theta, strict=True)
+    }
+
+
+def _excess(evaluate: _Evaluator, modes: list[_Mode]) -> float:
+    """Return how much the best point seen exceeds the best kept mode.
+
+    Both are values of ``log p`` in the coordinates of the search. In them the
+    draws of a mode lie below its maximum, so an excess above the numerical
+    tolerance of the climbs, :data:`BETTER_POINT_MARGIN`, is another, better
+    solution.
+    """
+    z = np.stack([mode.z for mode in modes])
+    likelihood = np.array([mode.log_posterior for mode in modes]) - log_jacobian(z)
+    values = likelihood + search_log_prior(z, evaluate.cyclic)
+
+    return float(evaluate.best_seen.log_posterior - np.max(values))
+
+
+def _search_record(
+    problem: InferenceProblem,
+    found: SearchResult,
+    best: SeenPoint,
+    excess: float,
+) -> dict[str, Any]:
+    """Return the record of the search for the diagnostics.
+
+    Every ``log_posterior`` is that of the search coordinates, in which a
+    cyclic parameter has a flat prior. ``ends`` holds one entry for every climb,
+    with its round and its origin, the climbs of the challenges and those from the
+    best point seen included. ``maxima_not_challenged`` counts the distinct maxima
+    that no challenge started from.
+    """
+    mode_of = {
+        index: number
+        for number, mode in enumerate(found.modes)
+        for index in mode.climbs
+    }
+
+    def encoded(value: float) -> float | None:
+        return float(value) if np.isfinite(value) else None
+
+    return {
+        "method": found.ends[0].method,
+        "climbs": len(found.climbs),
+        "ceiling": int(found.ceiling),
+        "converged": int(found.converged),
+        "converged_data": int(found.converged_from(ORIGIN_DATA)),
+        "converged_prior": int(found.converged_from(ORIGIN_PRIOR)),
+        "hits": int(found.hits),
+        "hits_credited": int(found.modes[0].credited),
+        "modes": len(found.modes),
+        "rounds": int(found.rounds),
+        "challenges": len(found.challenges),
+        "challenges_gained": sum(
+            challenge.gained is not None for challenge in found.challenges
+        ),
+        "challenge_climbs": sum(challenge.climbs for challenge in found.challenges),
+        "maxima_not_challenged": int(found.unchallenged),
+        "sure": bool(found.verdict.sure),
+        "reason": found.verdict.reason,
+        "missed_share": missed_share(found.converged),
+        "kept_log_posterior": encoded(found.modes[0].log_posterior),
+        "best_point": {
+            "log_posterior": float(best.log_posterior),
+            "log_likelihood": float(best.log_likelihood),
+            "excess_over_modes": float(excess),
+            "margin": float(BETTER_POINT_MARGIN),
+            "parameters": _named(problem, best.theta),
+        },
+        "ends": [
+            {
+                "origin": end.origin,
+                "round": int(end.round),
+                "log_posterior": encoded(end.log_posterior),
+                "mode": mode_of.get(index),
+                "converged": bool(end.converged),
+                "iterations": int(end.iterations),
+                "evaluations": int(end.evaluations),
+                "message": end.message,
+            }
+            for index, end in enumerate(found.ends)
+        ],
     }
 
 
@@ -1449,6 +1578,7 @@ def _judged_stage(
     sampling = {
         "pareto_k": batch.pareto_k,
         "effective_sample_size": batch.effective_sample_size,
+        "few_adaptation_draws": stage.few_adaptation_draws,
         **geometry,
     }
     flags, reliable = _reliability(**sampling)
@@ -1488,6 +1618,18 @@ def run_fast_inference(
     if not isinstance(problem, InferenceProblem):
         raise TypeError("problem must be an InferenceProblem instance.")
 
+    needed = StartsRule().minimum_climbs
+
+    if settings.starts < needed:
+        warnings.warn(
+            f"fit.fast.starts is {settings.starts}: the search of the fast mode "
+            f"needs at least {needed} climbs to be sure of its solution, so this "
+            f"fit will be flagged {FLAG_SEARCH_UNSURE} and is not reliable. The "
+            f"default is {FAST_DEFAULTS['starts']}.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     ndim = problem.ndim
     rng = np.random.default_rng(settings.seed)
     talk = progress_label is not None and settings.execution.progress
@@ -1507,135 +1649,26 @@ def run_fast_inference(
 
     with sampler_pool(
         settings.execution.processes,
-        initializer=_initialize_fast_worker,
+        initializer=initialize_worker,
         initargs=(problem,),
     ) as pool:
         evaluate = _Evaluator(problem, pool, settings.execution.processes)
 
-        # 1. Scan of the cube.
-        exponent = int(np.ceil(np.log2(settings.scan)))
-        sobol = qmc.Sobol(ndim, scramble=True, seed=rng)
-        cube = sobol.random_base2(exponent)[: settings.scan]
-        cube = np.concatenate([np.full((1, ndim), 0.5), cube])
-        cube = np.clip(cube, 1e-12, 1.0 - 1e-12)
-        scan_z = logit(cube)
-        scan_values = evaluate(scan_z)[0]
-        counts["scan"] = evaluate.count
+        # 1-2. Rounds of independent climbs, until the rule of the search is met.
+        found = search_modes(
+            problem,
+            seed=settings.seed,
+            starts=settings.starts,
+            scan=settings.scan,
+            max_iterations=settings.max_iterations,
+            pool=pool,
+        )
+        evaluate.include(found)
+        counts["scan"] = found.scan_evaluations
 
-        if not np.any(np.isfinite(scan_values)):
-            raise RuntimeError(
-                "Every point of the scan has zero posterior density; the "
-                "fast backend cannot find a starting point."
-            )
-
-        order = np.argsort(-np.where(np.isfinite(scan_values), scan_values, -np.inf))
-        start_cubes = [cube[index] for index in order[: settings.starts]]
-
-        # 2-4. Local maxima, merged into distinct modes with their geometry.
-        modes: list[_Mode] = []
-        merged = 0
-        parked: list[_Search] = []
-        recentred = False
-
-        for start_cube in start_cubes:
-            start = evaluate.to_current(start_cube)[0]
-            scales = _curvature_scales(evaluate, start)
-            search = _maximize(
-                evaluate,
-                start,
-                scales,
-                max_iterations=settings.max_iterations,
-                known=modes,
-            )
-
-            if not search.merged:
-                new_scales = _curvature_scales(evaluate, search.z)
-                ratio = new_scales / search.scales
-
-                if np.any((ratio > RESCALE_FACTOR) | (ratio < 1.0 / RESCALE_FACTOR)):
-                    search = _maximize(
-                        evaluate,
-                        search.z,
-                        new_scales,
-                        max_iterations=settings.max_iterations,
-                        known=modes,
-                    )
-
-            if search.merged or (modes and not _distinct(search.z, modes)):
-                merged += 1
-                continue
-
-            if not np.isfinite(search.log_posterior):
-                continue
-
-            if _parked(search):
-                parked.append(search)
-                continue
-
-            if not recentred and np.any(evaluate.cyclic):
-                # Move the cut of every cyclic coordinate half a period away
-                # from the first mode, then polish the mode in the new
-                # coordinates, where the Jacobian of the logit has changed.
-                centre = evaluate.recentre(search.z)
-                recentred = True
-                search = _maximize(
-                    evaluate,
-                    centre,
-                    _curvature_scales(evaluate, centre),
-                    max_iterations=settings.max_iterations,
-                )
-
-                if not np.isfinite(search.log_posterior):
-                    continue
-
-                if _parked(search):
-                    parked.append(search)
-                    continue
-
-            covariance, positive_definite, change, outside, capped = _geometry(
-                evaluate, search
-            )
-            modes.append(
-                _Mode(
-                    z=search.z,
-                    log_posterior=search.log_posterior,
-                    covariance=covariance,
-                    positive_definite=positive_definite,
-                    converged=search.converged,
-                    iterations=search.iterations,
-                    message=search.message,
-                    hessian_step_change=change,
-                    hessian_outside_support=outside,
-                    hessian_steps_capped=capped,
-                )
-            )
-
+        # 3-4. Distinct modes with their geometry.
+        modes, merged, parked = _modes_of_search(evaluate, found)
         counts["optimization"] = evaluate.count - counts["scan"]
-
-        if not modes and parked:
-            # Every search stalled at the edge, as on a posterior piled
-            # against a bound beyond what the logit coordinates represent:
-            # the best is kept with the optimizer's curvature, flagged.
-            search = max(parked, key=lambda item: item.log_posterior)
-            has_inverse = search.inverse_hessian is not None and (
-                search.inverse_hessian.shape == (search.z.size, search.z.size)
-            )
-            modes.append(
-                _Mode(
-                    z=search.z,
-                    log_posterior=search.log_posterior,
-                    covariance=_optimizer_covariance(search, has_inverse),
-                    positive_definite=False,
-                    converged=search.converged,
-                    iterations=search.iterations,
-                    message=search.message,
-                    hessian_step_change=None,
-                    hessian_outside_support=True,
-                )
-            )
-
-        if not modes:
-            raise RuntimeError("The fast backend found no finite posterior mode.")
 
         # A fallback covariance is of unknown quality, and so is the Laplace
         # mass computed from it: the flag is taken over every mode found,
@@ -1668,13 +1701,15 @@ def run_fast_inference(
         # that an extended fit is the fit of that many draws with this seed.
         state = copy.deepcopy(rng.bit_generator.state)
         stage = _importance_stage(evaluate, proposal, rng, settings.draws)
-        counts["draws"] = evaluate.count - counts["scan"] - counts["optimization"]
+        counts["draws"] = evaluate.count - sum(counts.values())
         counts["extension"] = 0
         geometry = {
             "modes": len(modes),
             "hessian_outside_support": outside_support,
             "positive_definite": all(mode.positive_definite for mode in modes),
             "converged": all(mode.converged for mode in modes),
+            "sure": found.verdict.sure,
+            "better_point": _excess(evaluate, modes) > BETTER_POINT_MARGIN,
         }
         posterior, flags, reliable, precision = _judged_stage(
             problem, stage, geometry, ranges, settings.seed
@@ -1710,14 +1745,14 @@ def run_fast_inference(
             first_worst = None if precision is None else precision.worst
             extension_rng = np.random.Generator(type(rng.bit_generator)())
             extension_rng.bit_generator.state = state
-            before = evaluate.count
             stage = _importance_stage(
                 evaluate,
                 proposal,
                 extension_rng,
                 EXTENSION_FACTOR * settings.draws,
             )
-            counts["extension"] = evaluate.count - before
+            counts["extension"] = evaluate.count - sum(counts.values())
+            geometry["better_point"] = _excess(evaluate, modes) > BETTER_POINT_MARGIN
             posterior, flags, reliable, precision = _judged_stage(
                 problem, stage, geometry, ranges, settings.seed
             )
@@ -1740,6 +1775,9 @@ def run_fast_inference(
             }
 
         batch = stage.batch
+        search_record = _search_record(
+            problem, found, evaluate.best_seen, _excess(evaluate, modes)
+        )
         best_theta = evaluate.best_theta
         best_log_likelihood = evaluate.best_log_likelihood
         total = evaluate.count
@@ -1788,13 +1826,17 @@ def run_fast_inference(
         "extension_domain": domain,
         "pareto_k": float(batch.pareto_k),
         "pareto_k_before_adaptation": float(stage.pareto_k_before_adaptation),
+        "effective_sample_size_before_adaptation": float(
+            stage.effective_sample_size_before_adaptation
+        ),
         "adapted": bool(stage.adapted),
         "effective_sample_size": float(batch.effective_sample_size),
         "ess": float(batch.effective_sample_size),
         "precision": _precision_record(problem, precision),
         "modes": mode_records,
         "starts_merged": int(merged),
-        "starts_parked": int(len(parked)),
+        "starts_parked": int(parked),
+        "search": search_record,
         "hessian_steps_capped": int(steps_capped),
         "cyclic_parameters": [
             problem.parameter_names[index] for index in problem.cyclic_coordinates
@@ -1819,6 +1861,11 @@ def run_fast_inference(
         print(f"Completed fast fit: {progress_label}")
         print(f"pareto_k={batch.pareto_k:.3g}  ESS={batch.effective_sample_size:.4g}")
         print(f"ncall={total}  modes={len(modes)}  seconds={seconds:.1f}")
+        print(
+            f"climbs={search_record['climbs']}  "
+            f"search {'sure' if search_record['sure'] else 'NOT SURE'}: "
+            f"{search_record['reason']}"
+        )
 
         if extension is not None:
             print(f"draws repeated with {extension['draws']} ({extension['reason']})")

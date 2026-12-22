@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from baymorph.models.definition import ModelDefinition
+from baymorph.models.definition import ComponentRoles, ModelDefinition
 from baymorph.models.geometry import (
     ELLIPSE_POSITION_ANGLE_PERIOD,
     EllipticalStructureGeometry,
@@ -17,6 +17,36 @@ from baymorph.models.registry import register_model
 SPIRAL_PHASE_PERIOD = 2.0 * math.pi / ARMS
 """Period of the phase of the spiral arms, which enters the modulation as
 ``ARMS`` times the azimuth less the phase: pi for two arms."""
+
+EXPONENTIAL_HALF_LIGHT = 1.6783469900166612
+"""Half-light radius of an exponential disc in units of its scale length."""
+
+FERRERS_HALF_LIGHT = 0.40
+"""Half-light radius of a Ferrers bar in units of its length, for the sharpness
+``alpha = 3``: ``sqrt(1 - 2 ** (-1 / (alpha + 1)))``, which goes from 0.45 to
+0.33 for ``alpha`` from 2 to 5."""
+
+
+def _sersic(name: str, suffix: str = "", **roles) -> ComponentRoles:
+    """Declare a component with the parameters of a Sérsic profile.
+
+    ``suffix`` ends the names of the parameters; ``roles`` overrides them.
+    """
+    return ComponentRoles(
+        **{
+            "name": name,
+            "amplitude": f"flux{suffix}",
+            "lengths": (f"re{suffix}",),
+            "axis_ratio": f"q{suffix}",
+            "position_angle": f"theta{suffix}",
+            "index": f"n{suffix}",
+            **roles,
+        }
+    )
+
+
+_BULGE = _sersic("bulge", "_bulge")
+_DISK = _sersic("disk", "_disk", index=None)
 
 
 _BUILTIN_MODELS = {
@@ -33,6 +63,7 @@ _BUILTIN_MODELS = {
                 ),
             ),
         ),
+        "components": (_sersic("sersic"),),
     },
     "double_sersic": {
         "factory_name": "DoubleSersicModelFactory",
@@ -52,6 +83,7 @@ _BUILTIN_MODELS = {
                 ),
             ),
         ),
+        "components": (_BULGE, _sersic("disk", "_disk")),
     },
     "sersic_point_source": {
         "factory_name": "SersicPointSourceModelFactory",
@@ -65,6 +97,10 @@ _BUILTIN_MODELS = {
                     position_angle="theta",
                 ),
             ),
+        ),
+        "components": (
+            _sersic("sersic", amplitude="flux_sersic"),
+            ComponentRoles("point_source", "flux_point_source"),
         ),
     },
     "bulge_disk": {
@@ -85,6 +121,7 @@ _BUILTIN_MODELS = {
                 ),
             ),
         ),
+        "components": (_BULGE, _DISK),
     },
     # The families of AD-048 have no geometry contract yet: the joint path
     # rejects them before writing any output, because their further lengths
@@ -97,11 +134,15 @@ _BUILTIN_MODELS = {
         "factory_name": "BoxySersicModelFactory",
         "geometry": None,
         "periods": {"theta": ELLIPSE_POSITION_ANGLE_PERIOD},
+        "components": (_sersic("boxy_sersic", others=("c0",)),),
     },
     "core_sersic": {
         "factory_name": "CoreSersicModelFactory",
         "geometry": None,
         "periods": {"theta": ELLIPSE_POSITION_ANGLE_PERIOD},
+        "components": (
+            _sersic("core_sersic", others=("rb", "gamma", "alpha")),
+        ),
     },
     "bulge_broken_disk": {
         "factory_name": "BulgeBrokenDiskModelFactory",
@@ -110,6 +151,18 @@ _BUILTIN_MODELS = {
             "theta_bulge": ELLIPSE_POSITION_ANGLE_PERIOD,
             "theta_disk": ELLIPSE_POSITION_ANGLE_PERIOD,
         },
+        "components": (
+            _BULGE,
+            ComponentRoles(
+                name="disk",
+                amplitude="flux_disk",
+                lengths=("h_in_disk", "h_out_disk", "rb_disk"),
+                half_light=EXPONENTIAL_HALF_LIGHT,
+                axis_ratio="q_disk",
+                position_angle="theta_disk",
+                others=("wb_disk",),
+            ),
+        ),
     },
     "bulge_disk_bar": {
         "factory_name": "BulgeDiskBarModelFactory",
@@ -119,6 +172,19 @@ _BUILTIN_MODELS = {
             "theta_disk": ELLIPSE_POSITION_ANGLE_PERIOD,
             "theta_bar": ELLIPSE_POSITION_ANGLE_PERIOD,
         },
+        "components": (
+            _BULGE,
+            _DISK,
+            ComponentRoles(
+                name="bar",
+                amplitude="flux_bar",
+                lengths=("a_bar",),
+                half_light=FERRERS_HALF_LIGHT,
+                axis_ratio="q_bar",
+                position_angle="theta_bar",
+                others=("alpha_bar", "c0_bar"),
+            ),
+        ),
     },
     "bulge_disk_ring": {
         "factory_name": "BulgeDiskRingModelFactory",
@@ -128,6 +194,18 @@ _BUILTIN_MODELS = {
             "theta_disk": ELLIPSE_POSITION_ANGLE_PERIOD,
             "theta_ring": ELLIPSE_POSITION_ANGLE_PERIOD,
         },
+        "components": (
+            _BULGE,
+            _DISK,
+            ComponentRoles(
+                name="ring",
+                amplitude="flux_ring",
+                lengths=("r_ring",),
+                axis_ratio="q_ring",
+                position_angle="theta_ring",
+                others=("sigma_ring",),
+            ),
+        ),
     },
     "bulge_disk_spiral": {
         "factory_name": "BulgeDiskSpiralModelFactory",
@@ -137,6 +215,20 @@ _BUILTIN_MODELS = {
             "theta_disk": ELLIPSE_POSITION_ANGLE_PERIOD,
             "phase_spiral": SPIRAL_PHASE_PERIOD,
         },
+        "components": (
+            _BULGE,
+            _sersic(
+                "disk",
+                "_disk",
+                index=None,
+                others=(
+                    "amplitude_spiral",
+                    "winding_spiral",
+                    "phase_spiral",
+                    "r_in_spiral",
+                ),
+            ),
+        ),
     },
 }
 
@@ -146,7 +238,8 @@ def register_builtin_models() -> None:
 
     Each registered definition is the canonical source of truth for the
     model parameter contract, display labels, production factory, supported
-    geometry transformation, and the periods of its periodic parameters.
+    geometry transformation, the periods of its periodic parameters, and the
+    roles of the parameters in its components.
     """
     for model_name, specification in _BUILTIN_MODELS.items():
         register_model(
@@ -168,6 +261,9 @@ def register_builtin_models() -> None:
                 periods=specification.get(
                     "periods", {}
                 ),
+                components=specification[
+                    "components"
+                ],
             )
         )
 

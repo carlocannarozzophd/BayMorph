@@ -34,6 +34,10 @@ class ImageLikelihood(ABC):
     requires_source: bool = False
     """Whether evaluation needs the source part of the model (AD-047)."""
 
+    has_whitened_residuals: bool = False
+    """Whether :meth:`whitened_residuals` gives them, whatever the model. A
+    problem reads it first, so that it renders no model to answer None."""
+
     def __init__(
         self,
         data: np.ndarray,
@@ -174,6 +178,99 @@ class ImageLikelihood(ABC):
             Log-likelihood value.
         """
         return self(model, source=source)
+
+    def whitened_residuals(
+        self,
+        model: np.ndarray,
+        source: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, float] | None:
+        """Return the whitened residuals of a model image, or None.
+
+        A Gaussian log-likelihood is ``-0.5 * w @ w + c``: ``w`` holds the
+        residuals transformed to unit variance and no correlation under the
+        covariance of the likelihood, and ``c`` is its normalization.
+
+        Parameters
+        ----------
+        model : array-like
+            Model image evaluated on the same pixel grid as the observed
+            image.
+        source : array-like, optional
+            Source part of the model, without the residual background.
+            Required when ``requires_source`` is true and ignored otherwise.
+
+        Returns
+        -------
+        tuple of (ndarray, float) or None
+            ``(w, c)``, with one residual per unmasked pixel, in the same
+            order for every model, and
+            ``log_likelihood(model, source) == -0.5 * w @ w + c`` up to
+            rounding. ``c`` depends on the model when the covariance does
+            (AD-047). None, the default, for a likelihood that does not give
+            this form.
+
+        Notes
+        -----
+        A subclass that gives them sets ``has_whitened_residuals``, and one
+        that changes the value of the likelihood must change them with it.
+        """
+        return None
+
+    def signal_to_noise(self) -> np.ndarray | None:
+        """Return the ratio of the data to their noise, or None.
+
+        The noise is the marginal scale of the likelihood for a source equal to
+        the data, floored at zero, so that no model is needed. It weights the
+        first steps of a search and does not enter the likelihood.
+
+        Returns
+        -------
+        ndarray or None
+            ``|data| / scale`` in the unmasked pixels, in the order of
+            :meth:`whitened_residuals`. None, the default, for a likelihood
+            without whitened residuals.
+        """
+        return None
+
+    def whitened_images(
+        self,
+        images: np.ndarray,
+        source: np.ndarray | None = None,
+    ) -> np.ndarray | None:
+        """Return the whitened images of additive parts of a model, or None.
+
+        With the noise fixed by ``source``, adding an image to the model takes
+        its whitened image away from the whitened residuals, so the best
+        amplitudes of the parts of a model are a linear least-squares problem.
+
+        Parameters
+        ----------
+        images : array-like
+            One image for each part, shape ``(parts, *image_shape)``.
+        source : array-like, optional
+            Source that sets the noise. Required when ``requires_source`` is
+            true and ignored otherwise.
+
+        Returns
+        -------
+        ndarray or None
+            Shape ``(residuals, parts)``. None when the likelihood has no
+            whitened residuals.
+        """
+        if not self.has_whitened_residuals:
+            return None
+
+        nothing, _ = self.whitened_residuals(
+            np.zeros(self.image_shape), source=source
+        )
+
+        return np.stack(
+            [
+                nothing - self.whitened_residuals(image, source=source)[0]
+                for image in images
+            ],
+            axis=1,
+        )
 
     def _log_likelihood_with_source(
         self,

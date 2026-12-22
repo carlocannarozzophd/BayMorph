@@ -76,6 +76,14 @@ class MultiObservationLikelihood:
             for likelihood in self._likelihoods.values()
         )
 
+    @property
+    def has_whitened_residuals(self) -> bool:
+        """Whether every observation has whitened residuals."""
+        return all(
+            likelihood.has_whitened_residuals
+            for likelihood in self._likelihoods.values()
+        )
+
     def __call__(
         self,
         model_images: Mapping[str, np.ndarray],
@@ -87,24 +95,7 @@ class MultiObservationLikelihood:
         residual background; observations whose likelihood depends on it
         (AD-047) require it.
         """
-        supplied = set(
-            model_images
-        )
-        expected = set(
-            self._likelihoods
-        )
-
-        if supplied != expected:
-            raise ValueError(
-                "Model images must define exactly the configured "
-                "observations."
-            )
-
-        if source_images is not None and set(source_images) != expected:
-            raise ValueError(
-                "Source images must define exactly the configured "
-                "observations."
-            )
+        self._check_observations(model_images, source_images)
 
         total = 0.0
 
@@ -132,3 +123,80 @@ class MultiObservationLikelihood:
         return float(
             total
         )
+
+    def whitened_residuals(
+        self,
+        model_images: Mapping[str, np.ndarray],
+        source_images: Mapping[str, np.ndarray] | None = None,
+    ) -> tuple[np.ndarray, float] | None:
+        """Return the whitened residuals of every observation, or None.
+
+        See :meth:`ImageLikelihood.whitened_residuals`. The residuals of the
+        observations follow one another in the order of ``observations``, and
+        their normalizations are added. None when the likelihood of at least
+        one observation has no whitened residuals.
+        """
+        self._check_observations(model_images, source_images)
+
+        residuals = []
+        normalization = 0.0
+
+        for observation, likelihood in self._likelihoods.items():
+            part = likelihood.whitened_residuals(
+                model_images[observation],
+                source=(
+                    None
+                    if source_images is None
+                    else source_images[observation]
+                ),
+            )
+
+            if part is None:
+                return None
+
+            residuals.append(part[0])
+            normalization += part[1]
+
+        return np.concatenate(residuals), normalization
+
+    def signal_to_noise(self) -> np.ndarray | None:
+        """Return the ratio of the data to their noise, or None.
+
+        See :meth:`ImageLikelihood.signal_to_noise`. The observations follow
+        one another in the order of ``observations``. None when the likelihood
+        of at least one observation does not say it.
+        """
+        parts = [
+            likelihood.signal_to_noise()
+            for likelihood in self._likelihoods.values()
+        ]
+
+        if any(part is None for part in parts):
+            return None
+
+        return np.concatenate(parts)
+
+    def _check_observations(
+        self,
+        model_images: Mapping[str, np.ndarray],
+        source_images: Mapping[str, np.ndarray] | None,
+    ) -> None:
+        """Refuse images that do not match the configured observations."""
+        supplied = set(
+            model_images
+        )
+        expected = set(
+            self._likelihoods
+        )
+
+        if supplied != expected:
+            raise ValueError(
+                "Model images must define exactly the configured "
+                "observations."
+            )
+
+        if source_images is not None and set(source_images) != expected:
+            raise ValueError(
+                "Source images must define exactly the configured "
+                "observations."
+            )

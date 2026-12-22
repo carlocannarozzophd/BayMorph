@@ -31,7 +31,7 @@ from baymorph.likelihood.vecchia_gaussian import (
     VecchiaCorrelatedGaussianImageLikelihood,
     VecchiaFactorization,
 )
-from baymorph.models import get_model
+from baymorph.models import get_model, registered_models
 from baymorph.models.geometry import parameter_periods
 from baymorph.models.validated_domains import fast_extension_domain
 from baymorph.observation.background import background_parameter_names
@@ -2718,7 +2718,8 @@ def _build_image_inference_problem(
 
     # The domain in which the fast mode may draw flagged first draws again is
     # read from the model, the names of its parameters and the shape of the
-    # image. The production factory records its model when none is given.
+    # image, and its starting points from the components that the model
+    # declares. The production factory records its model when none is given.
     if model_name is None:
         model_name = getattr(model_factory, "model_name", None)
 
@@ -2726,6 +2727,11 @@ def _build_image_inference_problem(
         model_factory=model_factory,
         parameters=parameters,
         likelihood=likelihood,
+        components=(
+            get_model(str(model_name)).components
+            if str(model_name) in registered_models()
+            else None
+        ),
         extension_domain=functools.partial(
             fast_extension_domain,
             model_name=None if model_name is None else str(model_name),

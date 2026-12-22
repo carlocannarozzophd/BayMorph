@@ -13,8 +13,11 @@ and the project follows Semantic Versioning in spirit.
 
 ## [0.8.0] - 2026-12-10
 
-This release makes a fast fit judge the precision of the ends of its
-credible intervals, and draw again once, with four times the draws, when
+This release changes how the fast mode searches the posterior: it makes many
+climbs from different starting points, some of them read from the image, stops
+when enough of them agree on the best solution, and calls a fit unreliable
+when they do not. It also makes a fast fit judge the precision of the ends of
+its credible intervals, and draw again once, with four times the draws, when
 they are not precise or, inside the domain in which this was developed,
 when its first draws are flagged. A Gaussian PSF now includes the response
 of the pixel, as an empirical PSF does, so a fit with a Gaussian PSF gives
@@ -72,6 +75,28 @@ updated: see "Upgrading from 0.7.1" below.
   warnings of the stages are shown when the fit starts. `CuratedMask` gains
   `product()`, so that a curated mask is saved with the products. The runner
   and the command line are unchanged.
+* The diagnostics of a fast fit record its search under `search`: the climbs
+  and those that converged, those that led to the best maximum (`hits`), the
+  different maxima, the rounds, the challenges, whether the search is sure and
+  why, and `missed_share`, the share of climbs that the best solution, if it was
+  missed, may still have (95 %).
+* An inference problem can help the search of the fast mode through five new
+  methods of `InferenceProblem`, whose defaults say nothing:
+  `whitened_residuals`, `signal_to_noise` and `whitened_derivatives`, with
+  which a climb is a least-squares fit, `starting_points`, points read from the
+  data where climbs start, and `alternatives`, points from which a climb may
+  leave a false maximum. The likelihoods gain `whitened_residuals`,
+  `whitened_images` and `signal_to_noise`, which the independent Gaussian
+  likelihood and the correlated one with the nearest-neighbour factorization
+  give, and `has_whitened_residuals`, which says whether a likelihood gives
+  them. The values of the likelihoods do not change. A model from outside the
+  package that adds up several galaxies, each with its own centre, gets the fast
+  derivatives by listing them with a method `observed_sources()`.
+* A model declares its components in `ModelDefinition.components`, a tuple of
+  the new `ComponentRoles`: which parameter is the flux, a size, the axis
+  ratio, the position angle, the index or the centre of each. The ten built-in
+  models declare theirs, and `ImageInferenceProblem` takes them from the model
+  that its factory names or from its new argument `components`.
 * The diagnostics of a fast fit record the precision of the ends of its
   credible intervals under `precision`: the ratio of the calibrated error of
   each end to the half-width of its interval, for every parameter, the
@@ -376,6 +401,37 @@ updated: see "Upgrading from 0.7.1" below.
 
 ### Changed
 
+* The fast mode searches the posterior in another way. It made 4 long local
+  searches, from the best of 256 points of the prior, and on a model with
+  several components it could stop on a wrong galaxy and call the fit
+  reliable. It now makes climbs in rounds of 8: for the built-in models 4
+  start from the centre, sizes, axis ratios and angles read from the image and
+  4 from the prior, 2 of these from one random point each and 2 from the best
+  of 128; for a problem that proposes no starts, all 8 from the prior. With a
+  Gaussian likelihood a climb is a least-squares fit on the whitened
+  residuals. Once 24 climbs converged, every different maximum of a model with
+  several components, up to 8, is challenged by climbs from the same solution
+  with two components exchanged and with its faintest component drawn again.
+  The search is sure, and stops, when at least 24 climbs converged, at least 4
+  of them led to the best maximum, its challenge found nothing higher and no
+  point evaluated anywhere is better than that maximum by more than 0.5 in the
+  logarithm of the posterior; it stops in any case after `fit.fast.starts`
+  climbs, whose default goes from 4 to 64. `fit.fast.scan` is now the number
+  of points of the prior examined in every round. Two new flags make a fit
+  unreliable: `search_not_sure`, when the climbs ended before the search was
+  sure, and `better_point_than_modes`, when a point of the search or of the
+  draws is better than the modes kept by more than 0.5. The priors, the
+  likelihood and the precision rule do not change with the search. On 37
+  simulated galaxies of several components kept out of its development, every
+  search was sure and ended on the right solution. On the 19 of them that the
+  former search also fitted, it took 0.37 times the evaluations (median), and
+  the former one was wrong once. Being sure is evidence and not proof: the
+  Fitting guide gives the chance that a better solution is missed, and says
+  why the best solution of a model that does not describe the galaxy may not
+  be the galaxy.
+* A fast fit whose approximation was adapted to fewer than 10 effective draws
+  per parameter is unreliable, with the new flag `adapted_from_few_draws`: its
+  draws can miss a part of the posterior while their Pareto shape looks good.
 * The central pixels of a Sérsic profile are integrated many at a time: an
   evaluation of the likelihood of an 81 x 81 px image takes less time with the
   models that use this integration, from 13.7 to 8.8 ms for `single_sersic` and
@@ -397,7 +453,8 @@ updated: see "Upgrading from 0.7.1" below.
   precision are judged on them; ends still imprecise make it unreliable,
   with the new flag `interval_ends_imprecise`. First draws with a Pareto
   shape above 0.9, an effective sample size of at most 100, several modes
-  or a fallback curvature are never drawn again. Flagged first draws are
+  or a fallback curvature, or from a search that is not sure or that saw a
+  better point than its modes, are never drawn again. Flagged first draws are
   drawn again only inside the domain in which this was developed and scored
   offline against the evidence mode on simulated galaxies, not yet validated
   on fresh galaxies: the model `single_sersic`, an image of at most 401
@@ -410,8 +467,8 @@ updated: see "Upgrading from 0.7.1" below.
   would move with other draws, not their bias: the Fitting guide lists the
   known limits of the fast mode, among them the ends that can stop short of
   a prior bound near which the posterior is skewed, and whose Monte Carlo
-  error the bootstrap understates there. The method is recorded as
-  `logit_cube_laplace_psis_v3`.
+  error the bootstrap understates there. With the new search, the method is
+  recorded as `multistart_logit_laplace_psis_v4`.
 * `baymorph config --psf gaussian`, `make_config_from_fits` and
   `make_multi_observation_config` now convert the FWHM they read from the
   FITS header to the Gaussian before the pixel, the meaning of
@@ -570,7 +627,16 @@ updated: see "Upgrading from 0.7.1" below.
   example with `python -m pip install -e ".[dev]"` in a clone: pip then
   upgrades Astropy to 8.0.3 or later, which a `git pull` alone leaves as it
   was.
-* In code that reads the flags of a fast fit, read `interval_ends_imprecise`,
+* Delete `starts: 4` under `fit.fast` from the configurations made by an
+  earlier version. Every `config_resolved.yaml` holds it, that of an evidence
+  fit too. The value is still accepted, but it is now the largest number of
+  climbs of the search, which is never sure with fewer than 24: a fast fit with
+  it warns when it begins and is always unreliable, flagged `search_not_sure`.
+  Without the key, the fit uses the new default, 64. An evidence fit does not
+  use it.
+* In code that reads the flags of a fast fit, read the new flags
+  `search_not_sure`, `better_point_than_modes` and `adapted_from_few_draws`,
+  all of which make a fit unreliable, and read `interval_ends_imprecise`,
   `effective_sample_size_at_most_100` and `outside_extension_domain` in
   place of `effective_sample_size_below_400`. A fast fit that draws again
   spends about five times the likelihood evaluations of its first draws on

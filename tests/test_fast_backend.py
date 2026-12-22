@@ -269,7 +269,7 @@ def test_settings_defaults_are_recorded():
     assert settings.as_dict() == {
         "name": "fast",
         "seed": 42,
-        "starts": 4,
+        "starts": 64,
         "scan": 256,
         "draws": 2000,
         "max_iterations": 500,

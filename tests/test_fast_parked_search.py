@@ -6,16 +6,21 @@ and a finite-difference step taken from a degenerate quasi-Newton inverse
 Hessian can cross that edge. The steps of the Laplace Hessian are capped, and
 a search parked beyond ``PARKED_LOGIT`` is set aside before its curvature is
 measured, so it no longer flags the fit through a mode that its mass would
-drop anyway. The diagnostics count both rules, ``hessian_steps_capped`` and
-``starts_parked``: a fit with both at 0 is the one computed without them.
+drop anyway. A parked search better than the kept modes flags the fit
+(``test_fast_search.py``). The diagnostics count both rules,
+``hessian_steps_capped`` and ``starts_parked``: a fit with both at 0 is the one
+computed without them.
 """
 
 from __future__ import annotations
+
+import dataclasses
 
 import numpy as np
 from scipy.special import expit
 
 import baymorph.fitting.fast as fast
+import baymorph.fitting.search as search
 from baymorph.fitting import make_sampler
 from baymorph.fitting.fast import (
     FAST_BACKEND_NAME,
@@ -196,8 +201,37 @@ def test_a_degenerate_inverse_hessian_keeps_the_curvature_inside_the_support():
     assert np.max(np.abs(requested)) <= LARGEST_HESSIAN_STEP + 1e-12
 
 
-def test_a_search_parked_at_the_edge_is_set_aside_without_a_flag():
-    """One start stalls at the edge; the fit keeps its one mode, unflagged."""
+def _stalling(monkeypatch, stalls):
+    """Make the climbs whose number satisfies ``stalls`` end at the edge."""
+    real_climb = search.climb
+    ends = []
+
+    def stalled(problem, start, **options):
+        end = real_climb(problem, start, **options)
+        ends.append(end)
+
+        if not stalls(len(ends)):
+            return end
+
+        y = end.y.copy()
+        y[0] = 33.0 - 0.01 * len(ends)
+        value = search.SearchTarget(problem)(y)
+
+        return dataclasses.replace(
+            end,
+            y=y,
+            log_posterior=value,
+            scales=np.ones(y.size),
+            inverse_hessian=np.eye(y.size),
+            message="stalled at the edge",
+        )
+
+    monkeypatch.setattr(search, "climb", stalled)
+
+
+def test_a_search_parked_at_the_edge_is_set_aside_without_a_flag(monkeypatch):
+    """One climb stalls at the edge; the fit keeps its one mode, unflagged."""
+    _stalling(monkeypatch, lambda number: number == 3)
     diagnostics = _fit(SersicLikeProblem(), seed=SersicLikeProblem.SEED).diagnostics
 
     assert diagnostics["starts_parked"] == 1
@@ -210,27 +244,8 @@ def test_a_search_parked_at_the_edge_is_set_aside_without_a_flag():
 
 def test_when_every_search_is_parked_the_best_is_kept_and_flagged(monkeypatch):
     """A posterior piled beyond what the logit coordinates represent."""
-    problem = BoxProblem(1, lambda theta: 30.0 * theta[0])
-    real_maximize = fast._maximize
-    searches = []
-
-    def stalled(evaluate, start, scales, **options):
-        search = real_maximize(evaluate, start, scales, **options)
-        z = np.array([33.0 - 0.5 * len(searches)])
-        searches.append(z)
-
-        return fast._Search(
-            z=z,
-            log_posterior=float(evaluate(z[None, :])[0][0]),
-            scales=np.ones(1),
-            converged=search.converged,
-            iterations=search.iterations,
-            message="stalled at the edge",
-            inverse_hessian=np.eye(1),
-        )
-
-    monkeypatch.setattr(fast, "_maximize", stalled)
-    result = _fit(problem)
+    _stalling(monkeypatch, lambda number: True)
+    result = _fit(BoxProblem(1, lambda theta: 30.0 * theta[0]))
     diagnostics = result.diagnostics
 
     assert diagnostics["starts_parked"] >= 1
@@ -245,14 +260,10 @@ def _gaussian(theta):
     return -0.5 * ((theta[0] - 0.4) / 0.05) ** 2 - 0.5 * ((theta[1] - 0.6) / 0.08) ** 2
 
 
-def _pile_up(theta):
-    return 1.0e14 * (theta[0] - 1.0)
-
-
 def _without_the_rules(monkeypatch):
     """Undo the cap of the steps and the parking of searches."""
     monkeypatch.setattr(fast, "_capped_steps", lambda steps, z: steps)
-    monkeypatch.setattr(fast, "_parked", lambda search: False)
+    monkeypatch.setattr(fast, "_parked", lambda end, cyclic: False)
 
 
 def test_with_both_counters_at_zero_the_draws_are_those_without_the_rules(
@@ -272,8 +283,18 @@ def test_with_both_counters_at_zero_the_draws_are_those_without_the_rules(
 
 
 def test_a_fit_whose_steps_were_capped_says_so_and_differs(monkeypatch):
-    """The pile-up's curvature stays inside the support only with the cap."""
-    problem = BoxProblem(1, _pile_up)
+    """A climb that misjudges its scales keeps its curvature only with the cap."""
+    real_climb = search.climb
+
+    def misjudged(problem, start, **options):
+        end = real_climb(problem, start, **options)
+
+        return dataclasses.replace(
+            end, scales=np.array([1.0e5]), inverse_hessian=np.eye(1)
+        )
+
+    monkeypatch.setattr(search, "climb", misjudged)
+    problem = BoxProblem(1, lambda theta: -0.5 * ((theta[0] - 0.4) / 0.05) ** 2)
     result = _fit(problem)
     diagnostics = result.diagnostics
 

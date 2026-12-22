@@ -238,10 +238,10 @@ fit:
   mode: fast
   fast:
     seed: 42                # makes the fit reproducible
-    starts: 4               # local searches of the posterior
-    scan: 256               # points of the initial scan of the prior
+    starts: 64              # largest number of climbs of the search
+    scan: 256               # points of the prior examined in every round
     draws: 2000             # weighted draws of the posterior
-    max_iterations: 500     # per local search
+    max_iterations: 500     # largest number of iterations of a climb
     execution:
       processes: auto       # auto or a positive integer
       progress: true
@@ -249,11 +249,11 @@ fit:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `fit.fast.seed` | `42` | Seed of the scan and of the draws, an integer of at least 0. The same seed gives the same draws, in one process or in several. |
-| `fit.fast.starts` | `4` | Local searches of the posterior, started from the best points of the scan; at least 1. |
-| `fit.fast.scan` | `256` | Points of the initial scan of the prior, a scrambled Sobol sequence; at least `fit.fast.starts`. |
+| `fit.fast.seed` | `42` | Seed of the starting points of the climbs and of the draws, an integer of at least 0. The same seed gives the same draws, in one process or in several. |
+| `fit.fast.starts` | `64` | Largest number of climbs of the search, at least 1. The climbs come in rounds of 8, and the search stops at the first round after which it is sure (see [the search of the fast mode](../guide/FITTING.md#the-search-of-the-fast-mode)). It is never sure with fewer than 24 converged climbs: with a value below 24 the fit warns when it begins, and it is always unreliable, flagged `search_not_sure`. |
+| `fit.fast.scan` | `256` | Points of the prior examined in every round, shared equally by the climbs of the round that start from the best of their own points: 2 in a full round of a model of BayMorph, 128 points each, and 4 for a problem that proposes no starts, 64 points each. The other climbs from the prior start from one point each. At least 8, or `fit.fast.starts` when that is smaller. |
 | `fit.fast.draws` | `2000` | Draws from the approximation of the posterior, each weighted with the exact likelihood; at least 400, since the ends of the credible intervals need several hundred effective draws to be precise and the effective sample size cannot exceed the number of draws. When the ends of a fit are not precise enough, the fit draws again once with four times as many draws, as if `draws` were four times larger (see [Fitting](../guide/FITTING.md#the-inference-mode)). Even when the posterior is exactly Gaussian, the weights keep an effective sample size of about 0.9 times the draws for 2 parameters and about 0.77 times for 7. |
-| `fit.fast.max_iterations` | `500` | Largest number of iterations of each local search. |
+| `fit.fast.max_iterations` | `500` | Largest number of iterations of each climb, counted again when a climb goes on from a turned angle. With a Gaussian likelihood, that of every fit run from a configuration, each stage of a climb stops at 60 iterations at most, so a value above 60 changes nothing. |
 | `fit.fast.execution.processes` | `auto` | Worker processes, as for `fit.sampler.execution.processes`. |
 | `fit.fast.execution.progress` | `true` | Show the progress of the fit. |
 

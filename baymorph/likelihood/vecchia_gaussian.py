@@ -1377,6 +1377,8 @@ class VecchiaCorrelatedGaussianImageLikelihood(
     source part ``m`` of the model; ``R`` is factorized once.
     """
 
+    has_whitened_residuals = True
+
     def __init__(
         self,
         data: np.ndarray,
@@ -1581,14 +1583,8 @@ class VecchiaCorrelatedGaussianImageLikelihood(
                 "The scale of AD-047 requires the source part of the model."
             )
 
-        return np.sqrt(
-            self._sky_variance
-            + np.clip(
-                self.prepare_model(source),
-                0.0,
-                None,
-            )
-            / self.effective_gain
+        return self._source_scale(
+            self.prepare_model(source)
         )
 
     def conditional_innovations(
@@ -1637,17 +1633,81 @@ class VecchiaCorrelatedGaussianImageLikelihood(
         source: np.ndarray | None = None,
     ) -> np.ndarray:
         """Return conditional innovations divided by their standard deviations."""
-        output = (
-            self.conditional_innovations(
-                model,
-                source,
-            ).copy()
-        )
-        output /= np.sqrt(
-            self.factorization.conditional_variances
+        output = self._whitened(
+            self.prepare_model(model),
+            self.marginal_scale(source),
         )
         output.setflags(write=False)
         return output
+
+    def whitened_residuals(
+        self,
+        model: np.ndarray,
+        source: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, float]:
+        """Return the standardized innovations, and the normalization.
+
+        See :meth:`ImageLikelihood.whitened_residuals`. With an effective
+        gain the scale, and so the normalization, depends on ``source``, which
+        is then required. The normalization is zero when
+        ``include_normalization`` is false, as in the value of the likelihood.
+
+        Raises
+        ------
+        RuntimeError
+            If the sum of the squared residuals is not finite, as in the
+            value of the likelihood.
+        """
+        model_values = self.prepare_model(model)
+        scale = self.marginal_scale(source)
+        whitened = self._whitened(model_values, scale)
+
+        if not np.isfinite(whitened @ whitened):
+            raise RuntimeError(
+                "The sum of the squared whitened residuals is not finite."
+            )
+
+        if not self.requires_source:
+            return whitened, float(self._normalization)
+
+        return whitened, float(
+            self._normalization_constant - self._log_scale_sum(scale)
+        )
+
+    def signal_to_noise(self) -> np.ndarray:
+        """Return the ratio of the data to their marginal scale.
+
+        See :meth:`ImageLikelihood.signal_to_noise`. With an effective gain
+        the scale is that of a source equal to the data, floored at zero.
+        """
+        scale = (
+            self._source_scale(self.data_values)
+            if self.requires_source
+            else self.marginal_scale(None)
+        )
+
+        return np.abs(self.data_values) / scale
+
+    def whitened_images(
+        self,
+        images: np.ndarray,
+        source: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Return the whitened images of additive parts of a model.
+
+        See :meth:`ImageLikelihood.whitened_images`. The factorization takes
+        all the images at once.
+        """
+        scale = np.broadcast_to(
+            self.marginal_scale(source), self.data_values.shape
+        )
+        columns = np.stack(
+            [self.prepare_model(image) for image in images], axis=1
+        )
+
+        return self._innovations(columns / scale[:, None]) / np.sqrt(
+            self.factorization.conditional_variances
+        )[:, None]
 
     def quadratic_innovations(
         self,
@@ -1671,6 +1731,51 @@ class VecchiaCorrelatedGaussianImageLikelihood(
         return self._quadratic(
             self.prepare_model(model),
             self.marginal_scale(source),
+        )
+
+    def _source_scale(
+        self,
+        source_values: np.ndarray,
+    ) -> np.ndarray:
+        """Return the scale of AD-047 from the source in unmasked pixels."""
+        return np.sqrt(
+            self._sky_variance
+            + np.clip(
+                source_values,
+                0.0,
+                None,
+            )
+            / self.effective_gain
+        )
+
+    @staticmethod
+    def _log_scale_sum(
+        scale: np.ndarray,
+    ) -> float:
+        """Return the log determinant of the diagonal ``S``."""
+        return np.sum(
+            np.log(
+                scale
+            ),
+            dtype=np.float64,
+        )
+
+    def _whitened(
+        self,
+        model_values: np.ndarray,
+        scale: np.ndarray,
+    ) -> np.ndarray:
+        """Return the innovations over their conditional standard deviations."""
+        innovations = self._innovations(
+            (
+                self.data_values
+                - model_values
+            )
+            / scale
+        )
+
+        return innovations / np.sqrt(
+            self.factorization.conditional_variances
         )
 
     def _innovations(
@@ -1761,14 +1866,8 @@ class VecchiaCorrelatedGaussianImageLikelihood(
         model_values: np.ndarray,
         source_values: np.ndarray,
     ) -> float:
-        scale = np.sqrt(
-            self._sky_variance
-            + np.clip(
-                source_values,
-                0.0,
-                None,
-            )
-            / self.effective_gain
+        scale = self._source_scale(
+            source_values
         )
 
         return float(
@@ -1778,10 +1877,5 @@ class VecchiaCorrelatedGaussianImageLikelihood(
                 scale,
             )
             + self._normalization_constant
-            - np.sum(
-                np.log(
-                    scale
-                ),
-                dtype=np.float64,
-            )
+            - self._log_scale_sum(scale)
         )

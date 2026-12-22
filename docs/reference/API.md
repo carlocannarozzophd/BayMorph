@@ -153,6 +153,45 @@ builds for the fit of one image declares that of `fast_extension_domain`, in
 `ImageInferenceProblem` built without its `extension_domain` argument,
 declares none, and its flagged first draws are never drawn again.
 
+An inference problem can also help
+[the search of the fast mode](../guide/FITTING.md#the-search-of-the-fast-mode),
+through five methods of `InferenceProblem`, in `baymorph.fitting.problem`. The
+fast mode only asks, and every default means that the problem does not say.
+They decide where the climbs start and how fast they go, and never change the
+prior, the likelihood or the posterior.
+
+| Method | Returns | By default |
+| --- | --- | --- |
+| `whitened_residuals(theta)` | `(w, c)`: the residuals of a Gaussian likelihood, transformed to unit variance and no correlation, in one dimension and always in the same order, and its normalization, so that `log_likelihood(theta)` is `-0.5 * w @ w + c` up to rounding. A climb is then a least-squares fit. | None: the climbs use BFGS |
+| `signal_to_noise()` | the absolute value of every datum over its noise, in the order of the residuals, which weights the first steps of a climb | None: those steps are not weighted |
+| `whitened_derivatives(theta, displaced)` | the first-order changes of `w`, one column for each row of `displaced`, and of `c`, from `theta` to the vectors of parameters in `displaced`, very near to it | None: finite differences of `whitened_residuals` |
+| `starting_points(rng, count)` | at most `count` points inside the unit cube, read from the data, where climbs start | None: every climb starts from the prior |
+| `alternatives(cube, rng)` | points inside the unit cube, from each of which one climb may leave the maximum at `cube` | an empty list: the maximum is not challenged |
+
+`ImageInferenceProblem` gives the whitened residuals for the independent
+Gaussian likelihood and for the correlated one with the nearest-neighbour
+factorization, and `MultiObservationInferenceProblem` gives them when the
+likelihood of every observation does. The likelihoods have a method of the
+same name, `whitened_residuals(model, source=None)`, and say in
+`has_whitened_residuals` whether they give them. `ImageInferenceProblem` gives
+the derivatives, from `baymorph.fitting.derivatives`, for the models of
+BayMorph seen through a PSF with sub-pixel kernels, under the correlated
+likelihood with the nearest-neighbour factorization, and None otherwise. A
+model of your own that adds up several galaxies, each about its own centre,
+gets them too when a method `observed_sources()` returns the sources that its
+`render(shape)` adds up. They
+come from an approximate render and only direct the steps of a climb: every
+value of the likelihood comes from the exact one.
+
+Which parameter is the flux, a size, the axis ratio, the position angle, the
+index or the centre of which component is declared by the model, in
+`ModelDefinition.components`, a tuple of `ComponentRoles`, both in
+`baymorph.models.definition`. The ten models of BayMorph declare their
+components, and `ImageInferenceProblem` takes those of the model that its
+factory names, or those of its argument `components`. A model that declares
+none starts all its climbs from the prior and its best solution is not
+challenged.
+
 `baymorph.analysis.sky_field` gives the widths that a large-scale sky field
 adds to the values of the fit of one image whose sky correlation was
 estimated by `field_separated`: `estimate_sky_field` measures the field on a

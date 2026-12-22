@@ -95,7 +95,7 @@ PINS = {
         "sha256:c0e50bb60d522dce77e68b5dfb05b66bf633acf863946148c92bb664649b12b0"
     ),
     "config_resolved": (
-        "f5b3e5e1332fadc38e257becf1146cf706486205f0d7fa24a7aa0db4a0dd0386"
+        "d5a9f5328e57bc83028b8d724574977726e7c18f56177c7bf4aa69e0eeee9b9f"
     ),
     "summary_evidence": (
         "60acc62aae492eca98511058b230373e2fc0a0d8897673e5b81cb06d5194e840"
@@ -107,13 +107,13 @@ PINS = {
         "6a7439c323c6eac6276240a38da61e1efa27b7410a5b370d29034bbdb3d9aba2"
     ),
     "marker_digest_without_checkpoint": (
-        "d9f02bfc61cd8dcebc0dfbb381236457dd94a3c689735be51fb2dcd1a16ae647"
+        "a0ab382b380b799fb2e45064785dee4041ca32e32d88646eccb45cf55a8f14b5"
     ),
-    "summary_fast": "ef5b3b66c35fcd77cdb4714b5558d818dcdf43a1274ab8dabf10cee43794c9c4",
+    "summary_fast": "677214deb670ff01953832997bdfb25bd640bb988d55c8df82d8e5edcf9fc160",
     "summary_text_fast": (
         "3d932af29a3b4024d7c67d4dff00996120d3a5a56ef4b93ac2f8cb11c16378a2"
     ),
-    "marker_fast": "e3635cb1ef1c37bb3cf0ceee994f982573f6a2871ee834e5e6264f6581313bdc",
+    "marker_fast": "2897ab04bd4497033d0334115a83d5f6b8f6d1246f899e265280005eeff8821d",
     "best_model_image.npy": (
         "94a740702a6dd56abe444d9113f1b99791da39759160f761caa909487e232634"
     ),
@@ -131,9 +131,13 @@ with weighted quantiles that keep the order of equal draws. They hold the bin
 width of each parameter, which depends on those quantiles, and several of the
 stand-in draws are equal in one parameter and differ in weight. Before, equal
 draws were taken in the order in which the sort of the platform left them:
-901d2f5 gave on Ubuntu the two digests pinned here, and two others on macOS.
-The signature is the value the fit gives, its payload's digest after
-"sha256:"."""
+901d2f5 gave on Ubuntu the digest of the evidence fit pinned here, and that of
+the fast fit before the change below, and two others on macOS. The resolved
+configuration, the marker without a checkpoint, the summary of the fast fit
+and its marker hold the settings of ``fit.fast``, those of an evidence fit
+too: they were measured again when the default of ``fit.fast.starts`` went
+from 4 to 64, which moves these four and no other. The signature is the value
+the fit gives, its payload's digest after "sha256:"."""
 
 ARRAYS = ("best_model_image.npy", "residual.npy", "norm_residual.npy", "noise.npy")
 """The arrays that the fit writes into the folder of the model; the fits of

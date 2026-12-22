@@ -42,6 +42,138 @@ class InferenceProblem(ABC):
     ) -> float:
         """Evaluate the log-likelihood."""
 
+    def whitened_residuals(
+        self,
+        theta: FloatArray,
+    ) -> tuple[FloatArray, float] | None:
+        """Return the whitened residuals of a Gaussian likelihood, or None.
+
+        With them the log-likelihood is ``-0.5 * w @ w + c``, and one
+        evaluation gives a backend one number per datum instead of a single
+        one, so that it may climb by least squares. The problem knows its
+        likelihood, and the backend only asks.
+
+        Parameters
+        ----------
+        theta : ndarray
+            Physical parameters, shape ``(ndim,)``, in sampling order.
+
+        Returns
+        -------
+        tuple of (ndarray, float) or None
+            ``(w, c)``: the whitened residuals, one-dimensional, with the same
+            length and order at every ``theta``, and the normalization of the
+            likelihood, which may depend on ``theta``, such that
+            ``log_likelihood(theta) == -0.5 * w @ w + c`` up to rounding. None
+            when the problem does not give this form, the default. Whether it
+            is None does not depend on ``theta``.
+        """
+        return None
+
+    def signal_to_noise(self) -> FloatArray | None:
+        """Return the ratio of the data to their noise, datum by datum, or None.
+
+        The noise is the marginal scale of the likelihood for a source equal to
+        the data, floored at zero, so that a first look at the data needs no
+        model. A backend that climbs by least squares may weight its first
+        steps with it. It does not enter the posterior.
+
+        Returns
+        -------
+        ndarray or None
+            ``|data| / scale``, one-dimensional, with the length and the order
+            of the whitened residuals. None when the problem does not say it,
+            the default.
+        """
+        return None
+
+    def whitened_derivatives(
+        self,
+        theta: FloatArray,
+        displaced: FloatArray,
+    ) -> tuple[FloatArray, FloatArray] | None:
+        """Return the first-order changes of the whitened residuals, or None.
+
+        A problem that knows which part of its model each parameter moves gives
+        the derivatives at a lower cost than one evaluation for each. None, the
+        default, leaves the backend to finite differences of
+        ``whitened_residuals``.
+
+        Parameters
+        ----------
+        theta : ndarray
+            Physical parameters at which the derivatives are taken, shape
+            ``(ndim,)``, in sampling order.
+        displaced : ndarray
+            Nearby parameter vectors, one per row, shape ``(count, ndim)``.
+
+        Returns
+        -------
+        tuple of (ndarray, ndarray) or None
+            The first-order changes, from ``theta`` towards each displaced
+            vector, of the residuals, one column per row of ``displaced``, and
+            of the normalization, shape ``(count,)``. The caller divides them
+            by its step. They are not the residuals at the displaced points.
+        """
+        return None
+
+    def starting_points(
+        self,
+        rng: np.random.Generator,
+        count: int,
+    ) -> list[FloatArray] | None:
+        """Return points of the unit cube read from the data, or None.
+
+        The points tell a backend where to start its local searches. They may
+        be read from the data because they do not enter the posterior: the
+        prior, the likelihood and the parameters stay as they are.
+
+        Parameters
+        ----------
+        rng : numpy.random.Generator
+            Source of every random number of the points: the same state gives
+            the same points.
+        count : int
+            Number of points asked for. The list may be shorter.
+
+        Returns
+        -------
+        list of ndarray or None
+            Points strictly inside the unit cube, each of shape ``(ndim,)``,
+            the most promising first. None when the problem reads nothing from
+            its data, the default: the backend then starts from the prior.
+        """
+        return None
+
+    def alternatives(
+        self,
+        cube: FloatArray,
+        rng: np.random.Generator,
+    ) -> list[FloatArray]:
+        """Return points from which a search may leave a false maximum.
+
+        A maximum where two components of a model hold each other's place is
+        stable against every small step. The problem knows its components, so it
+        proposes the points beyond the barrier, and the backend climbs from
+        them. They do not enter the posterior.
+
+        Parameters
+        ----------
+        cube : ndarray
+            Unit-cube coordinates of the maximum to challenge, shape
+            ``(ndim,)``.
+        rng : numpy.random.Generator
+            Source of every random number of the points: the same state gives
+            the same points.
+
+        Returns
+        -------
+        list of ndarray
+            Points strictly inside the unit cube, each of shape ``(ndim,)``.
+            Empty when the problem has none to propose, the default.
+        """
+        return []
+
     @property
     def cyclic_coordinates(self) -> tuple[int, ...]:
         """Sampled coordinates whose unit-cube coordinate is cyclic.

@@ -5,6 +5,7 @@ from baymorph.models.broken_exponential import BrokenExponentialComponent
 from baymorph.models.bulge_disk import BulgeDiskModel
 from baymorph.models.composite import CompositeModel
 from baymorph.models.core_sersic import CoreSersicComponent
+from baymorph.models.definition import ComponentRoles
 from baymorph.models.double_sersic import DoubleSersicModel
 from baymorph.models.exponential import ExponentialComponent
 from baymorph.models.ferrers_bar import FerrersBarComponent
@@ -30,6 +31,7 @@ from baymorph.models.sersic_point_source import SersicPointSourceModel
 __all__ = [
     "BrokenExponentialComponent",
     "BulgeDiskModel",
+    "ComponentRoles",
     "CompositeModel",
     "CoreSersicComponent",
     "DecomposableMorphology",

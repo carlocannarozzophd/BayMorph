@@ -35,7 +35,9 @@ class TimedInferenceProblem(InferenceProblem):
     -----
     Timing counters are intended for serial benchmark runs. They are not
     process-safe and must not be used for multiprocessing or MPI call
-    accounting.
+    accounting. One evaluation of the whitened residuals is one evaluation of
+    the likelihood in another form, so it counts as a likelihood call; the
+    other hooks that a backend may ask are forwarded without being timed.
     """
 
     def __init__(
@@ -90,6 +92,58 @@ class TimedInferenceProblem(InferenceProblem):
         never reach the wrapped problem.
         """
         return self.problem.extension_domain(samples, weights)
+
+    def signal_to_noise(self) -> np.ndarray | None:
+        """Return the signal-to-noise ratio that the wrapped problem gives.
+
+        The base class defines this method, so attribute delegation would
+        never reach the wrapped problem; so for the hooks below.
+        """
+        return self.problem.signal_to_noise()
+
+    def starting_points(
+        self,
+        rng: np.random.Generator,
+        count: int,
+    ) -> list[np.ndarray] | None:
+        """Return the starting points that the wrapped problem proposes."""
+        return self.problem.starting_points(rng, count)
+
+    def alternatives(
+        self,
+        cube: np.ndarray,
+        rng: np.random.Generator,
+    ) -> list[np.ndarray]:
+        """Return the alternatives to a maximum of the wrapped problem."""
+        return self.problem.alternatives(cube, rng)
+
+    def whitened_derivatives(
+        self,
+        theta: np.ndarray,
+        displaced: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray] | None:
+        """Return the changes of the residuals that the wrapped problem gives."""
+        return self.problem.whitened_derivatives(theta, displaced)
+
+    def whitened_residuals(
+        self,
+        theta: np.ndarray,
+    ) -> tuple[np.ndarray, float] | None:
+        """Evaluate and time the whitened residuals of the wrapped problem.
+
+        A problem that does not give them returns None, which is not counted
+        as a likelihood call.
+        """
+        start = perf_counter()
+        whitened = self.problem.whitened_residuals(theta)
+
+        if whitened is not None:
+            self.likelihood_calls += 1
+            self.likelihood_seconds += (
+                perf_counter() - start
+            )
+
+        return whitened
 
     def prior_transform(
         self,
