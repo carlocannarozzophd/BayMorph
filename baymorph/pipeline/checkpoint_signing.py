@@ -10,12 +10,12 @@ module owns the canonical, backend-neutral pieces of that contract:
 - the SHA-256 digest of strict canonical JSON
   (:func:`canonical_json_sha256`), shared by every signature and completion
   marker of both fit workflows;
-- a generic sibling ``<checkpoint>.target.json`` signing contract for native
-  checkpoint formats that BayMorph does not itself annotate internally
-  (:func:`resolve_json_signed_checkpoint`), used by both Nautilus and pocoMC,
-  for both single-observation and multi-observation fits;
-- the resolution of each backend's native checkpoint path in the sampler
-  configuration (:func:`prepare_signed_sampler_checkpoint`).
+- the ``<checkpoint>.target.json`` signature beside the checkpoint of Nautilus,
+  whose format does not name the problem that produced it
+  (:func:`resolve_json_signed_checkpoint`), for both single-observation and
+  multi-observation fits;
+- the resolution of the path of that checkpoint in the sampler configuration
+  (:func:`prepare_signed_sampler_checkpoint`).
 
 Backend- and target-specific signature payloads (what exactly gets hashed
 for one real fit vs. one multi-observation joint fit) and signature schemas
@@ -521,61 +521,69 @@ def canonical_json_sha256(
     ).hexdigest()
 
 
+def _signed_sampler_settings(
+    sampler_config: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return the sampler settings that a checkpoint is signed with.
+
+    Three settings do not change what the sampler computes and are left out:
+    the display of the progress, the place of the checkpoint, so that a run
+    directory can be moved, and whether an existing checkpoint is resumed. The
+    number of processes stays, because a seed repeats a Nautilus fit only with
+    the same number.
+    """
+    signed = dict(sampler_config)
+
+    for section, left_out in (
+        ("execution", {"progress"}),
+        ("init", {"filepath", "resume"}),
+    ):
+        signed[section] = {
+            key: value
+            for key, value in dict(signed.get(section) or {}).items()
+            if key not in left_out
+        }
+
+    return signed
+
+
 def resolve_json_signed_checkpoint(
     *,
     checkpoint_path: Path,
     schema: str,
     problem_signature: str,
     runtime_sampler_config: Mapping[str, Any],
-    label: str,
-    require_resume_flag: bool,
     resume_requested: bool,
 ) -> None:
-    """Validate or create a sibling ``<checkpoint>.target.json`` signature.
-
-    Used for native checkpoint formats that BayMorph does not itself
-    annotate internally (Nautilus's HDF5 file, pocoMC's native state file),
-    for both single-observation and multi-observation fits.
+    """Validate or create the ``<checkpoint>.target.json`` signature.
 
     Parameters
     ----------
     checkpoint_path : Path
-        Resolved path to the native checkpoint (or resume-source) file.
+        Resolved path to the checkpoint of Nautilus.
     schema : str
-        Schema tag recorded in the signature payload, to keep signatures
-        from different checkpoint formats or target kinds from ever being
-        compared as if they were the same contract.
+        Schema tag recorded in the signature payload, to keep signatures of
+        different kinds of fit from ever being compared as if they were the
+        same contract.
     problem_signature : str
         Strict signature of the scientific posterior target, as computed by
         the caller (for example ``_real_fit_problem_signature`` or a
         multi-observation equivalent).
     runtime_sampler_config : mapping
-        The fully resolved sampler configuration passed to the native
-        backend, folded into the signature so sampler-setting changes also
-        invalidate a stale checkpoint.
-    label : str
-        Human-readable checkpoint identity used in raised error messages
-        (for example ``"Nautilus checkpoint"``).
-    require_resume_flag : bool
-        If True, an existing checkpoint file requires ``resume_requested``
-        to be True, or a :class:`FileExistsError` is raised. Pass False when
-        the native backend has no separate "start fresh at this path"
-        convention (for example pocoMC's ``resume_state_path``, whose mere
-        presence already means "resume").
+        The resolved sampler configuration, signed without the settings that
+        change no result (:func:`_signed_sampler_settings`), so that a change
+        of the others invalidates a stale checkpoint.
     resume_requested : bool
         Whether the caller declared intent to resume from an existing
-        checkpoint at this path. Ignored when ``require_resume_flag`` is
-        False.
+        checkpoint at this path.
 
     Raises
     ------
     FileExistsError
-        If `checkpoint_path` already exists, `require_resume_flag` is True,
-        and `resume_requested` is False.
+        If the checkpoint exists and `resume_requested` is False.
     RuntimeError
-        If a checkpoint or its signature file exists but does not match the
-        current scientific problem, or if a checkpoint exists with no
-        recorded signature at all.
+        If the checkpoint exists without a signature, or with that of another
+        scientific problem.
     """
     signature_path = checkpoint_path.with_suffix(
         checkpoint_path.suffix
@@ -585,7 +593,7 @@ def resolve_json_signed_checkpoint(
         "schema": schema,
         "problem_signature": problem_signature,
         "sampler": checkpoint_signature_value(
-            dict(
+            _signed_sampler_settings(
                 runtime_sampler_config
             )
         ),
@@ -601,50 +609,9 @@ def resolve_json_signed_checkpoint(
         "target": signature_payload,
     }
 
-    if checkpoint_path.exists():
-        if (
-            require_resume_flag
-            and not resume_requested
-        ):
-            raise FileExistsError(
-                f"A {label} already exists while resume=false: "
-                f"{checkpoint_path}"
-            )
-
-        if not signature_path.is_file():
-            raise RuntimeError(
-                f"{label} has no BayMorph target signature: "
-                f"{signature_path}"
-            )
-
-        with signature_path.open(
-            "r",
-            encoding="utf-8",
-        ) as stream:
-            recorded = json.load(
-                stream
-            )
-
-        if recorded != expected:
-            raise RuntimeError(
-                f"{label} does not match the current scientific "
-                f"problem: {checkpoint_path}"
-            )
-    elif signature_path.exists():
-        with signature_path.open(
-            "r",
-            encoding="utf-8",
-        ) as stream:
-            recorded = json.load(
-                stream
-            )
-
-        if recorded != expected:
-            raise RuntimeError(
-                f"{label} does not match the current scientific "
-                f"problem: {signature_path}"
-            )
-    else:
+    if not checkpoint_path.exists():
+        # A signature left alone, by a run stopped before the sampler wrote
+        # its first checkpoint, protects nothing and is replaced.
         checkpoint_path.parent.mkdir(
             parents=True,
             exist_ok=True,
@@ -654,54 +621,33 @@ def resolve_json_signed_checkpoint(
             expected,
         )
 
+        return
 
-@dataclasses.dataclass(frozen=True)
-class SamplerCheckpoint:
-    """Where one backend keeps its native checkpoint in a sampler config.
+    if not resume_requested:
+        raise FileExistsError(
+            "A Nautilus checkpoint already exists while resume=false: "
+            f"{checkpoint_path}"
+        )
 
-    Attributes
-    ----------
-    section : str
-        Sampler-configuration section holding the checkpoint path, ``init``
-        or ``run``.
-    path_key : str
-        Native option naming the checkpoint path in that section.
-    auto_filename : str
-        File name used when the path is declared as ``auto``.
-    display_name : str
-        Backend name used in error messages.
-    label : str
-        Checkpoint identity used in signature error messages.
-    resume_key : str or None
-        Native option selecting resume when a checkpoint exists, or ``None``
-        when the presence of the path already means resume.
-    """
+    if not signature_path.is_file():
+        raise RuntimeError(
+            "Nautilus checkpoint has no BayMorph target signature: "
+            f"{signature_path}"
+        )
 
-    section: str
-    path_key: str
-    auto_filename: str
-    display_name: str
-    label: str
-    resume_key: str | None = None
+    with signature_path.open(
+        "r",
+        encoding="utf-8",
+    ) as stream:
+        recorded = json.load(
+            stream
+        )
 
-
-SAMPLER_CHECKPOINTS = {
-    "nautilus": SamplerCheckpoint(
-        section="init",
-        path_key="filepath",
-        auto_filename="nautilus_checkpoint.hdf5",
-        display_name="Nautilus",
-        label="Nautilus checkpoint",
-        resume_key="resume",
-    ),
-    "pocomc": SamplerCheckpoint(
-        section="run",
-        path_key="resume_state_path",
-        auto_filename="pocomc_state.h5",
-        display_name="pocoMC",
-        label="pocoMC resume state",
-    ),
-}
+    if recorded != expected:
+        raise RuntimeError(
+            "Nautilus checkpoint does not match the current scientific "
+            f"problem: {checkpoint_path}"
+        )
 
 
 def prepare_signed_sampler_checkpoint(
@@ -711,12 +657,13 @@ def prepare_signed_sampler_checkpoint(
     checkpoint_directory: str | Path | None,
     problem_signature: Callable[[], str],
 ) -> Mapping[str, Any]:
-    """Resolve and authenticate the native checkpoint of one model fit.
+    """Resolve and authenticate the checkpoint of one model fit.
 
-    Nautilus keeps its checkpoint at ``init.filepath`` and pocoMC resumes
-    from ``run.resume_state_path``. Neither format records which scientific
-    problem produced it, so whenever such a path is declared the sibling
-    ``.target.json`` signature is validated or created with
+    Only Nautilus keeps a checkpoint that a fit can resume, at
+    ``init.filepath``: Dynesty keeps none, and the configuration refuses the
+    ``run.resume_state_path`` of pocoMC. The checkpoint does not record which
+    scientific problem produced it, so whenever such a path is declared the
+    sibling ``.target.json`` signature is validated or created with
     :func:`resolve_json_signed_checkpoint`, and BayMorph never resumes a
     checkpoint of another problem. A path declared as ``auto`` resolves
     inside the model output directory.
@@ -739,98 +686,45 @@ def prepare_signed_sampler_checkpoint(
     Returns
     -------
     mapping
-        ``sampler_config`` itself for a backend without a checkpoint or when
-        no checkpoint path is declared; otherwise a copy with the resolved
-        checkpoint path.
+        ``sampler_config`` itself for a backend without a checkpoint;
+        otherwise a copy, with the resolved checkpoint path when one is
+        declared.
 
     Raises
     ------
     ValueError
         If an ``auto`` path is declared without a checkpoint directory.
     """
-    sampler_name = str(
-        sampler_config.get(
-            "name",
-            "",
-        )
-    ).strip().lower()
-    checkpoint = SAMPLER_CHECKPOINTS.get(
-        sampler_name
-    )
-
-    if checkpoint is None:
+    if str(sampler_config.get("name", "")).strip().lower() != "nautilus":
         return sampler_config
 
-    runtime_config = deepcopy(
-        dict(
-            sampler_config
-        )
-    )
-    section = dict(
-        runtime_config.get(
-            checkpoint.section,
-            {},
-        )
-    )
-    runtime_config[
-        checkpoint.section
-    ] = section
-    configured_path = section.get(
-        checkpoint.path_key
-    )
+    runtime_config = deepcopy(dict(sampler_config))
+    init = runtime_config["init"] = dict(runtime_config.get("init", {}))
+    configured_path = init.get("filepath")
 
     if configured_path is None:
         return runtime_config
 
-    if (
-        isinstance(
-            configured_path,
-            str,
-        )
-        and configured_path.strip().lower()
-        == "auto"
-    ):
+    if str(configured_path).strip().lower() == "auto":
         if checkpoint_directory is None:
             raise ValueError(
-                f"{checkpoint.display_name} {checkpoint.path_key}='auto' "
-                "requires a pipeline-managed model output directory."
+                "Nautilus filepath='auto' requires a pipeline-managed model "
+                "output directory."
             )
 
-        configured_path = str(
-            (
-                Path(
-                    checkpoint_directory
-                )
-                / checkpoint.auto_filename
-            ).expanduser().resolve()
-        )
-        section[
-            checkpoint.path_key
-        ] = configured_path
+        configured_path = Path(checkpoint_directory) / "nautilus_checkpoint.hdf5"
+
+    # Nautilus writes the checkpoint where its signature is, also for a path
+    # that starts with "~".
+    checkpoint_path = Path(configured_path).expanduser().resolve()
+    init["filepath"] = str(checkpoint_path)
 
     resolve_json_signed_checkpoint(
-        checkpoint_path=Path(
-            configured_path
-        ).expanduser().resolve(),
-        schema=schemas[
-            sampler_name
-        ],
+        checkpoint_path=checkpoint_path,
+        schema=schemas["nautilus"],
         problem_signature=problem_signature(),
         runtime_sampler_config=runtime_config,
-        label=checkpoint.label,
-        require_resume_flag=(
-            checkpoint.resume_key is not None
-        ),
-        resume_requested=(
-            True
-            if checkpoint.resume_key is None
-            else bool(
-                section.get(
-                    checkpoint.resume_key,
-                    True,
-                )
-            )
-        ),
+        resume_requested=bool(init.get("resume", True)),
     )
 
     return runtime_config

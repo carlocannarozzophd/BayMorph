@@ -26,6 +26,11 @@ and the project follows Semantic Versioning in spirit.
   observation is refused, with both values. The likelihood of an observation,
   where its effective gain is declared, takes the place of the joint one, so
   the joint entry had no effect and nothing said so.
+* An interrupted fit resumes its Nautilus checkpoint after a change of
+  `fit.sampler.execution.progress` or `fit.sampler.init.resume`, and after its
+  output root was moved: the result does not depend on them, and the signature
+  of the checkpoint no longer holds them. It still holds the number of
+  processes, since a seed repeats a Nautilus fit only with the same number.
 * `compute_posterior_profile_bands`, the corner plot and the radial profiles
   refuse an object that holds samples without saying that they have equal
   weights, such as the result of a sampler. They read its weighted samples as
@@ -38,6 +43,14 @@ and the project follows Semantic Versioning in spirit.
   a log-prior density that is NaN. A sample with such a likelihood was taken
   as the one of highest likelihood, and so as the best parameters of the fit.
 
+### Removed
+
+* `fit.sampler.run.resume_state_path` of pocoMC, which never worked: with
+  `auto` the first run stopped on a file that pocoMC does not write, and a
+  state that pocoMC had written was refused because it had no signature. A
+  configuration that sets it is refused with the reason. Nautilus resumes an
+  interrupted fit, with `fit.sampler.init.filepath: auto`.
+
 ### Fixed
 
 * `EvidenceEstimate` refuses an infinite log-evidence; it refused only NaN.
@@ -48,6 +61,16 @@ and the project follows Semantic Versioning in spirit.
   of an angle 25 widths away 0.87 instead of 25.2; near the end of the range an
   angle 5 widths away could have a distance of 153. Distances without a
   position angle, or with one far from the ends of its range, do not change.
+* A joint fit in the sky frame no longer resumes a checkpoint made under
+  another astrometry. The signature of the checkpoint left out the WCS of the
+  images: with pixels of 0.2 arcsec, a WCS moved by one arcsecond, which moves
+  the model by five pixels under the same data, had the same signature. It now
+  holds the WCS of every cutout, with its distortion terms, the geometry of
+  the model and the step of the transform.
+* A fit stopped before its sampler had written a first checkpoint no longer
+  blocks the next one. The signature that it left behind refused every run
+  with another prior or another setting, although there was no checkpoint to
+  protect.
 * A configuration file that is not valid YAML, of one image or of a joint fit,
   gives an error on one line with the file, the line and the column.
   `baymorph run` ended with a Python traceback.
@@ -68,6 +91,7 @@ and the project follows Semantic Versioning in spirit.
   function of `baymorph.pipeline`, must be corrected, or made again; the
   products of a fit that was started from another directory lie under that
   directory.
+* Remove `fit.sampler.run.resume_state_path` from a configuration of pocoMC.
 * Remove from the `fit.likelihood` of a joint configuration every entry that an
   observation declares with another value.
 * In code that calls `compute_posterior_profile_bands` with the result of a

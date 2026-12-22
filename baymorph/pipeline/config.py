@@ -2335,12 +2335,14 @@ def validate_sampler_config(sampler_config: dict[str, Any]) -> None:
     any other entry is refused, in either inference mode. Native sampler
     keyword arguments are otherwise not interpreted here.
     They are forwarded by the selected backend to the corresponding upstream
-    constructor or run method. Two exceptions: the backend-neutral
+    constructor or run method. Three exceptions: the backend-neutral
     ``fit.sampler.seed`` owns the native seed or random state, and is
-    validated by the same rule as the backend applies; and the native options
+    validated by the same rule as the backend applies; the native options
     that BayMorph owns, such as the pool, which ``execution.processes`` sets,
     are refused by the check of the backend's own fitter, so a configuration
-    holding one stops before any output of the fit changes.
+    holding one stops before any output of the fit changes; and the
+    ``resume_state_path`` of pocoMC is refused, since its state files do not
+    say which problem they were made for.
     """
     name = str(sampler_config.get("name", "")).strip().lower()
 
@@ -2386,6 +2388,14 @@ def validate_sampler_config(sampler_config: dict[str, Any]) -> None:
             f"{unknown}. Available entries: {sorted(allowed)}. The native "
             "options of the sampler go under fit.sampler.init or "
             "fit.sampler.run."
+        )
+
+    if name == "pocomc" and run_config.get("resume_state_path") is not None:
+        raise ValueError(
+            "fit.sampler.run.resume_state_path is not supported: a state file of "
+            "pocoMC does not say with which data and priors it was made, so a fit "
+            "could resume that of another problem. Remove it; to resume an "
+            "interrupted fit, use Nautilus with fit.sampler.init.filepath: auto."
         )
 
     resolve_configured_sampler_seed(name, sampler_config)

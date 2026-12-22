@@ -46,7 +46,7 @@ accepted.
 | --- | --- | --- |
 | `object.name`, `data.*` except `data.calibration`, `preparation.*` | the identity of the prepared products | the products of the namespace no longer match and are rejected; use a new namespace or `outputs.overwrite` |
 | `psf.empirical.*` | the identity of the empirical PSF | as above, for the PSF product |
-| `fit.*` | the signature of the fit checkpoint, and the digest of a completed fit except `fit.models`, `fit.comparison`, the `progress` flags and the priors of the other models | a checkpoint made with other settings is not resumed, and a completed fit is not reloaded |
+| `fit.*` | the signature of the fit checkpoint, except `execution.progress`, `init.resume` and `init.filepath` of `fit.sampler`, and the digest of a completed fit except `fit.models`, `fit.comparison`, the `progress` flags and the priors of the other models | a checkpoint made with other settings is not resumed, and a completed fit is not reloaded |
 | `diagnostics.*` | nothing scientific | only how completed products are displayed |
 
 With `outputs.overwrite: false`, a completed fit is reloaded only when its
@@ -229,9 +229,10 @@ The likelihood, prior transform, parameter order and dimension belong to
 BayMorph and cannot be overridden there, and `execution` owns the parallel
 pool and the progress output: a configuration that sets one of them in
 `init` or `run` is refused when it is validated, before the fit changes
-any of its outputs. `init.filepath` for Nautilus and
-`run.resume_state_path` for pocoMC accept `auto`, a signed checkpoint inside
-the run directory.
+any of its outputs. `init.filepath` for Nautilus accepts `auto`, a signed
+checkpoint inside the run directory. `run.resume_state_path` for pocoMC is
+refused: a state that pocoMC saves does not say with which data and priors it
+was made, so a fit could resume that of another problem.
 
 ### Fast mode
 

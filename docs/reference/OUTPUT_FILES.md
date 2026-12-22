@@ -71,7 +71,7 @@ The directory also holds intermediate arrays used by the diagnostics.
 | `noise.npy` | the noise scale of the sky |
 | `config_resolved.yaml` | the configuration of this fit |
 | `corner.pdf`, `data_model_residual.pdf`, `radial_profile.pdf` | the diagnostic figures, in the format of `diagnostics.format`; absent when they were not drawn: `baymorph run --no-diagnostics`, `BayMorphRunner.run()` without `diagnostics=True`, or a figure turned off in `diagnostics` |
-| `nautilus_checkpoint.hdf5`, `pocomc_state.h5` | the checkpoint, when `auto` was requested, with its signature in a `.target.json` file |
+| `nautilus_checkpoint.hdf5` | the checkpoint, when `auto` was requested, with its signature in a `.target.json` file |
 | `COMPLETE.json` | written when the other products of the fit are saved, before the figures. It records the model, the inference mode, the status of the fit (`complete`, or `unreliable` for a fast fit that failed its checks), the evidence, a digest of the configuration of the model, a hash of the BayMorph source, and the versions of Python, BayMorph, NumPy, SciPy, Astropy and Photutils |
 
 A later run reloads a finished fit, instead of fitting the model again, only

@@ -1458,8 +1458,8 @@ def _completion_digest_config(
     of the model configuration without what cannot change the fit: the
     ``diagnostics`` section, ``outputs.overwrite``, the ``progress`` flags of
     ``fit.sampler.execution`` and ``fit.fast.execution``, and the entries of
-    ``fit.priors`` of the other models. A sampler checkpoint signs its own
-    settings, progress included, and is not affected.
+    ``fit.priors`` of the other models. A sampler checkpoint has its own list
+    (:mod:`baymorph.pipeline.checkpoint_signing`).
     """
     digested = deepcopy(config)
     digested.pop("diagnostics", None)
@@ -1676,7 +1676,6 @@ def _real_fit_problem_signature(
 
 _CHECKPOINT_SCHEMAS = {
     "nautilus": "baymorph_nautilus_checkpoint_target_v1",
-    "pocomc": "baymorph_pocomc_checkpoint_target_v1",
 }
 
 

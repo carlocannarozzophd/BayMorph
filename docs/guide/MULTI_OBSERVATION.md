@@ -208,7 +208,8 @@ the changed problem is fitted under a new `outputs.analysis_name` (see
 [The Runner](RUNNER.md#running-again)). The checkpoint signature covers,
 besides the images, their PSFs, masks and noise models, the coupling and
 the prior of every parameter, the correlation prior of a hierarchical or
-wavelength parameter and the wavelength of each image.
+wavelength parameter, the wavelength of each image and, in the `sky` frame,
+its WCS: the same pixels under a corrected astrometry are another problem.
 
 ## Results
 

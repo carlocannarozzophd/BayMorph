@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import warnings
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -471,6 +473,27 @@ def _coupling_checkpoint_state(layout) -> dict[str, Any]:
     }
 
 
+def _sky_transform_checkpoint_state(
+    transform: SkyModelParameterTransform,
+) -> dict[str, Any]:
+    """Return the sky-to-detector transform of one observation for a signature.
+
+    The transform places the model on the pixels of its image, and nothing else
+    in the signature holds the astrometry: the same pixels under another WCS
+    are another problem. The WCS of the cutout is signed through the FITS file
+    that Astropy writes of it, with its SIP terms and its distortion tables.
+    """
+    stream = BytesIO()
+    transform.wcs.to_fits(relax=True).writeto(stream)
+
+    return {
+        "class": _qualified_class_name(transform),
+        "wcs_sha256": hashlib.sha256(stream.getvalue()).hexdigest(),
+        "geometry": _checkpoint_signature_value(asdict(transform.geometry)),
+        "step_arcsec": float(transform.step_arcsec),
+    }
+
+
 def _multi_observation_problem_signature(
     *, model_name: str, context: _MultiObservationBuildContext
 ) -> str:
@@ -480,9 +503,10 @@ def _multi_observation_problem_signature(
     (physical and correlation priors of hierarchical and wavelength-coupled
     parameters, and the wavelength coordinates), the model factory used across
     observations, and each observation's own PSF, likelihood, data, noise,
-    mask, and correlation kernel. One joint problem has one deterministic
-    global parameter state; this signature is the multi-observation
-    counterpart of ``_real_fit_problem_signature``.
+    mask, and correlation kernel, and, in the sky frame, its transform from the
+    sky to its pixels. One joint problem has one deterministic global parameter
+    state; this signature is the multi-observation counterpart of
+    ``_real_fit_problem_signature``.
     """
     parameter_state = []
 
@@ -503,9 +527,11 @@ def _multi_observation_problem_signature(
             representation_factory.factory, "background_model", None
         ),
         "requested_name": str(model_name),
-        "parameter_transforms": _runtime_psf_checkpoint_signature(
-            representation_factory.parameter_transforms
-        ),
+        # Empty in the detector frame.
+        "parameter_transforms": {
+            name: _sky_transform_checkpoint_state(transform)
+            for name, transform in representation_factory.parameter_transforms.items()
+        },
     }
 
     observation_state = {}
@@ -540,7 +566,7 @@ def _multi_observation_problem_signature(
         }
 
     payload = {
-        "schema": "baymorph_multi_observation_problem_v2",
+        "schema": "baymorph_multi_observation_problem_v3",
         "problem_class": _qualified_class_name(context.problem),
         "model": model_state,
         "parameters": parameter_state,
@@ -555,7 +581,6 @@ def _multi_observation_problem_signature(
 
 _CHECKPOINT_SCHEMAS = {
     "nautilus": "baymorph_multi_observation_nautilus_checkpoint_target_v1",
-    "pocomc": "baymorph_multi_observation_pocomc_checkpoint_target_v1",
 }
 
 

@@ -127,38 +127,6 @@ def test_multi_observation_nautilus_resume_rejects_target_mismatch(
         )
 
 
-def test_multi_observation_pocomc_auto_resume_state_path_is_model_specific(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    """Automatic joint-fit pocoMC resume states must live per model."""
-    _patch_signature(monkeypatch)
-
-    resolved = _prepare_multi_observation_sampler_checkpoint(
-        {
-            "name": "pocomc",
-            "run": {
-                "resume_state_path": "auto",
-            },
-        },
-        model_name="single_sersic",
-        context=object(),
-        checkpoint_directory=(
-            tmp_path
-            / "single_sersic"
-        ),
-    )
-
-    assert resolved["run"]["resume_state_path"].endswith(
-        "single_sersic/pocomc_state.h5"
-    )
-    assert (
-        tmp_path
-        / "single_sersic"
-        / "pocomc_state.h5.target.json"
-    ).is_file()
-
-
 def test_multi_observation_fit_requires_outputs_overwrite_to_replace_completed_fit(
     tmp_path,
     monkeypatch,

@@ -319,7 +319,7 @@ def _signature(layout) -> str:
         problem=SimpleNamespace(
             parameter_layout=layout,
             representation_factory=SimpleNamespace(
-                factory=object(), parameter_transforms=None
+                factory=object(), parameter_transforms={}
             ),
         ),
         image_products={},

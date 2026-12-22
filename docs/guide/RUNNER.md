@@ -127,11 +127,19 @@ format. To fit again, set
 several images is never reloaded: with `outputs.overwrite: false` it stops
 with `FileExistsError` whenever its `COMPLETE.json` exists.
 
-A fit interrupted before it finished resumes from its checkpoint when the
-sampler keeps one: set `fit.sampler.init.filepath: auto` for Nautilus, or
-`fit.sampler.run.resume_state_path: auto` for pocoMC. A checkpoint made with
+A fit interrupted before it finished resumes from its checkpoint with
+Nautilus: set `fit.sampler.init.filepath: auto`. A checkpoint made with
 different data, priors or sampler settings is refused rather than resumed.
-Dynesty keeps no checkpoint, and neither does a fast fit.
+Three settings may change, because the result does not depend on them:
+`fit.sampler.execution.progress`, `fit.sampler.init.resume` and the path of
+the checkpoint, so an interrupted fit goes on after its `outputs.root` was
+moved, while the image stays where it is. A finished fit does not: its
+`COMPLETE.json` covers `outputs.root`, and under another one the run stops with
+`FileExistsError`. The number of processes may not change, because a seed
+repeats a Nautilus fit only with the same number. The other samplers, and the
+fast mode, start again from the beginning. A configuration that sets pocoMC's
+`fit.sampler.run.resume_state_path` is refused: a state that pocoMC saves does
+not say with which data and priors it was made.
 
 `outputs.overwrite: true` rebuilds the preparation and the PSF, but not the
 measured sky correlation of the noise model, `correlated_gaussian_noise.npz`,
