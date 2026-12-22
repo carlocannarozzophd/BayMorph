@@ -148,6 +148,9 @@ and the project follows Semantic Versioning in spirit.
   the other models and the parameters of every fit do not change.
 * The radial profile of a fit whose PSF file is missing now stops with an error
   that names the file.
+* The box of the cutout on the original image, in the figure of the data, the
+  model and the residuals, lies on the edges of its pixels. It was drawn half a
+  pixel too far in x and in y.
 * A joint fit in the sky frame no longer resumes a checkpoint made under
   another astrometry. The signature of the checkpoint left out the WCS of the
   images: with pixels of 0.2 arcsec, a WCS moved by one arcsecond, which moves

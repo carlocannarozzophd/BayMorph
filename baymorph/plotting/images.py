@@ -721,7 +721,8 @@ def plot_pipeline_fit_maps(
         if None not in (xmin, xmax, ymin, ymax):
             axes[0, 0].add_patch(
                 Rectangle(
-                    (xmin, ymin),
+                    # The edges of a pixel lie half a pixel from its index.
+                    (xmin - 0.5, ymin - 0.5),
                     xmax - xmin,
                     ymax - ymin,
                     fill=False,

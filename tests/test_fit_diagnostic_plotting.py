@@ -390,3 +390,27 @@ def test_radial_legend_describes_pixel_range_and_posterior_interval():
     plt.close(
         fig
     )
+
+
+@pytest.mark.parametrize(
+    "region", [None, {"xmin": 5, "xmax": 55, "ymin": 4, "ymax": 54}]
+)
+def test_the_cutout_box_lies_on_the_edges_of_its_pixels(region):
+    """Columns 20 to 39 and rows 10 to 29 span 19.5 to 39.5 and 9.5 to 29.5."""
+    image = np.random.default_rng(1).normal(1.0, 0.1, (60, 60))
+    cutout = image[10:30, 20:40]
+    fig, axes = plot_pipeline_fit_maps(
+        original_cutout=cutout,
+        prepared_cutout=cutout,
+        model=cutout,
+        norm_residual=np.zeros_like(cutout),
+        original_image=image if region is None else image[4:54, 5:55],
+        cutout_bounds={"xmin": 20, "xmax": 40, "ymin": 10, "ymax": 30},
+        working_region=region,
+    )
+
+    try:
+        (box,) = axes[0, 0].patches
+        assert box.get_bbox().extents.tolist() == [19.5, 9.5, 39.5, 29.5]
+    finally:
+        plt.close(fig)
