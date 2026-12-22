@@ -76,6 +76,7 @@ from baymorph.results import (
 from baymorph.results.prior_boundaries import (
     audit_posterior_prior_boundaries,
     prior_boundary_warning_messages,
+    prior_bounds,
 )
 
 
@@ -284,7 +285,8 @@ def _audit_multi_observation_prior_boundaries(
     its declared prior, with the period of its parameter in the frame of the
     fit (:func:`multi_observation_posterior_priors`). The diagnostics are
     stored under ``prior_boundary_diagnostics`` in the diagnostics of the
-    joint posterior, and the warnings of the fit of one image are raised.
+    joint posterior, with the bounds of the same priors under
+    ``prior_bounds``, and the warnings of the fit of one image are raised.
     """
     layout = context.problem.parameter_layout
     priors, periods = multi_observation_posterior_priors(raw_config, layout)
@@ -296,6 +298,7 @@ def _audit_multi_observation_prior_boundaries(
     )
 
     products.posterior.diagnostics["prior_boundary_diagnostics"] = diagnostics
+    products.posterior.diagnostics["prior_bounds"] = prior_bounds(priors)
 
     for message in prior_boundary_warning_messages(diagnostics):
         warnings.warn(message, RuntimeWarning, stacklevel=2)

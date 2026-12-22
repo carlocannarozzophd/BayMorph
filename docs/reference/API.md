@@ -121,7 +121,7 @@ From `baymorph.plotting`; see [Plotting](../guide/PLOTTING.md).
 | --- | --- |
 | `plot_log_image(image, title="", ...)` | One image on a logarithmic scale. |
 | `plot_log_data_model_residual(data, model, noise=None, ..., *, norm_residual=None)` | Data, model and residuals. |
-| `corner_plot(parameters, sigma=None, parameter_labels=None, ..., truths=None, ...)` | A corner plot. |
+| `corner_plot(parameters, sigma=None, parameter_labels=None, ..., truths=None, ..., periods=None, bounds=None, weights=None)` | A corner plot. |
 | `plot_radial_profile_diagnostics(radius, profile_data, profile_model, ...)` | A radial profile with its residuals. |
 | `make_plot(nrows=1, ncols=1, ...)` | A figure in the BayMorph style. |
 | `set_plot_style()`, `style_axes(ax)` | Apply the BayMorph style. |

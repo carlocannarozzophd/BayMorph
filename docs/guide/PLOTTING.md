@@ -31,7 +31,9 @@ diagnostics:
 
 `runner.corner()`, `runner.residual_maps()` and `runner.radial_profile()`
 draw one figure each. All of them need a fit run in the same session; a
-fit loaded from disk is plotted with the functions below. `build_psf()`
+fit loaded from disk is plotted with the functions below. Every call draws
+the figures again from the fit that it is given and replaces the earlier
+files, whatever `outputs.overwrite` says. `build_psf()`
 draws the diagnostics of the PSF by itself, in `psf/diagnostics/`, when it
 builds a PSF rather than loading an accepted one, and `simulate()` draws
 there the profile of the Gaussian PSF of a simulation.
@@ -78,17 +80,60 @@ or, from any posterior, including one loaded from disk:
 ```python
 from baymorph.plotting import corner_plot
 
+bounds = posterior.diagnostics["prior_bounds"]
+
 fig, axes, _ = corner_plot(
     posterior.equal_weight_samples.T,
     parameter_labels=posterior.parameter_names,
+    bounds=[bounds.get(name) for name in posterior.parameter_names],
     truths=None,          # or a list of true values, for a simulation
     title="galaxy",
 )
 ```
 
-The limits of every panel are set by the samples: a true value outside
-them is clipped and does not widen the panels, so each marginal lines up
-with the contours below it. `write_medians=True` writes the median and the
+The contours of a two-dimensional panel bound highest-density regions: the
+regions of highest density that hold 68.27, 95.45 and 99.73 per cent of the
+samples, from the darkest to the lightest. These are the probabilities of a
+Gaussian within one, two and three standard deviations, and `sigma` chooses
+others. The 68.27 per cent region of two parameters is wider than their two
+intervals: for a Gaussian posterior it reaches 1.52 standard deviations along
+each parameter, and the ellipse of one standard deviation holds 39.35 per
+cent. The shaded intervals of the diagonal panels hold the same probabilities
+in one dimension, but between two quantiles: with two separate modes they
+shade the gap between them, which the contours leave out. State both
+definitions in the caption of the figure.
+
+The share is counted on the samples, so it is right whatever the shape of the
+posterior. The probability of the posterior itself inside a contour is as good
+as the samples are many: on simulated posteriors it was up to 3 points below
+the stated one with 400 independent samples, and within 1 point from 1000.
+
+The shape of the regions is that of a histogram smoothed over three bins along
+each parameter (`smooth_2d`). The smoothing follows the correlation of the two
+parameters, so that the narrow ridge of two correlated ones, such as the flux
+and the effective radius, is not widened: for Gaussian posteriors of any
+correlation up to 0.98 the regions had the right area within 3 per cent, from
+4000 samples. Two kinds of posterior are still drawn too wide. A curved ridge:
+the first two regions of a simulated one had 1.3 and 2.0 times their true
+area. And a mode narrower than about three bins, as when another mode lies far
+away, which is drawn as wide as the smoothing: raise `bins` to see its width.
+The curve of a diagonal panel has the same limit, set by `kde_bw_method`.
+Without any smoothing the shares are only approximate.
+
+A contour closes inside the panel, unless the posterior presses on a bound of
+its prior: it then ends on the edge of the panel, which is that bound, and
+there the curve of the diagonal panel keeps its height. `fit.corner()` and
+the corner plot of `diagnostics()` take the bounds that the fit records in its
+diagnostics; `corner_plot` takes them as `bounds`, a pair or None for each
+parameter. Without them, as for a fit saved by an earlier version, the
+contours go on a little beyond a bound.
+
+Samples that have weights, as those of another code, are drawn with
+`corner_plot(samples.T, weights=weights)`, one sample in each row of `samples`.
+
+The limits of every panel hold the samples and the contours: a true value
+outside them is clipped and does not widen the panels, so each marginal lines
+up with the contours below it. `write_medians=True` writes the median and the
 one-sigma interval of each parameter in the title of its diagonal panel,
 and keeps the label given by `title`. For a periodic parameter, one whose
 prior is uniform over the period that the model declares (see

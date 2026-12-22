@@ -6,8 +6,8 @@ from typing import Any
 import numpy as np
 from matplotlib.axes import Axes
 
-from baymorph.models.labels import latex_parameter_label
 from baymorph.plotting import corner_plot
+from baymorph.plotting.corner import recorded_ranges
 from baymorph.results.inference import InferenceResult
 
 
@@ -126,16 +126,16 @@ class RealFitProducts:
         Parameters
         ----------
         parameter_labels : list of str, optional
-            Labels used for the corner-plot axes. If None, labels are derived
-            from the sampled parameter names, including the residual
-            background parameters.
+            Labels used for the corner-plot axes. If None, the plot derives
+            them from the names of the sampled parameters, including those of
+            the residual background.
         **kwargs
             Additional keyword arguments passed to
-            :func:`baymorph.plotting.corner_plot`. Unless ``periods`` is
-            given, the periods recorded under
-            ``diagnostics["periodic_parameters"]`` of the posterior result
-            are passed, so that the median and the one-sigma interval of a
-            periodic parameter are taken on the branch of its posterior.
+            :func:`baymorph.plotting.corner_plot`. Unless they are given,
+            ``periods`` and ``bounds`` are those recorded in the diagnostics
+            of the posterior result, so that the median and the one-sigma
+            interval of a periodic parameter are taken on the branch of its
+            posterior, and the densities end at the bounds of the priors.
 
         Returns
         -------
@@ -151,28 +151,17 @@ class RealFitProducts:
         posterior = self.posterior.posterior
 
         if parameter_labels is None:
-            parameter_labels = [
-                latex_parameter_label(
-                    name
-                )
-                for name in posterior.parameter_names
-            ]
+            parameter_labels = posterior.parameter_names
 
-        if "periods" not in kwargs:
-            periodic = self.posterior.diagnostics.get(
-                "periodic_parameters"
-            ) or {}
-            kwargs["periods"] = [
-                periodic.get(
-                    name
-                )
-                for name in posterior.parameter_names
-            ]
+        recorded = recorded_ranges(
+            self.posterior.diagnostics,
+            posterior.parameter_names,
+        )
 
         return corner_plot(
             posterior.equal_weight_samples.T,
             parameter_labels=parameter_labels,
-            **kwargs,
+            **{**recorded, **kwargs},
         )
 
     def radial_profile(

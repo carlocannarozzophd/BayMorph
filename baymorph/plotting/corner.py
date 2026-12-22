@@ -9,15 +9,15 @@ from matplotlib import colormaps
 from matplotlib.colors import Colormap
 from matplotlib.ticker import (
     AutoMinorLocator,
-    MaxNLocator,
     NullLocator,
     ScalarFormatter,
 )
-from scipy.interpolate import interp1d
-from scipy.ndimage import gaussian_filter, gaussian_filter1d
+from scipy.interpolate import RegularGridInterpolator, interp1d
+from scipy.ndimage import convolve, gaussian_filter1d
 from scipy.stats import gaussian_kde
 
 from baymorph.models.labels import latex_parameter_label
+from baymorph.plotting.style import InnerLocator
 from baymorph.stats.weighted import periodic_branch_values
 
 
@@ -108,20 +108,71 @@ def _style_corner_axis(
         ax.xaxis.set_major_locator(NullLocator())
         ax.yaxis.set_major_locator(NullLocator())
     else:
-        ax.xaxis.set_major_locator(
-            MaxNLocator(
-                max_n_ticks,
-                prune="lower",
-            )
-        )
-        ax.yaxis.set_major_locator(
-            MaxNLocator(
-                max_n_ticks,
-                prune="lower",
-            )
-        )
+        ax.xaxis.set_major_locator(InnerLocator(max_n_ticks + 1))
+        ax.yaxis.set_major_locator(InnerLocator(max_n_ticks + 1))
         ax.xaxis.set_minor_locator(AutoMinorLocator())
         ax.yaxis.set_minor_locator(AutoMinorLocator())
+
+
+def _bin_edges(
+    values,
+    bins,
+    smooth_sigma,
+    bounds,
+):
+    """Return the edges of the bins on which one parameter is drawn.
+
+    The samples span ``bins`` of them. Beyond the samples lie the bins that
+    the smoothing reaches and one more, where the density falls to zero, so
+    that its contours close. A bound of the prior ends the bins, because the
+    posterior does not go beyond it.
+    """
+    edges = np.histogram_bin_edges(values, bins)
+    width = edges[1] - edges[0]
+    margin = (np.ceil(4.0 * (smooth_sigma or 0.0)) + 1.0) * width
+    lower = max(edges[0] - margin, min(bounds[0], edges[0]))
+    upper = min(edges[-1] + margin, max(bounds[1], edges[-1]))
+
+    return np.linspace(lower, upper, round((upper - lower) / width) + 1)
+
+
+def _smooth_counts(
+    counts,
+    width,
+):
+    """Smooth a histogram with a Gaussian of ``width`` bins along each axis.
+
+    The posterior of two correlated parameters is a narrow ridge, which a
+    round Gaussian would widen, so the Gaussian takes the correlation of the
+    density itself. It is read from the gradient ``(gx, gy)`` of the smoothed
+    density, in a few passes: for a normal density the correlation is
+    ``-sum(gx gy) / sqrt(sum(gx^2) sum(gy^2))``. The correlation of the
+    samples would not do: for a posterior with two modes it is that of the
+    line which joins them, and would stretch both along it.
+
+    Near an end of the range the sum is divided by the share of the Gaussian
+    that lies inside it, so that the density keeps its height at a prior bound
+    and a ridge its direction, which a mirror image of the counts would bend.
+    """
+    reach = int(np.ceil(4.0 * width))
+    x, y = np.mgrid[-reach : reach + 1, -reach : reach + 1] / width
+    correlation = 0.0
+
+    for _ in range(4):
+        kernel = np.exp(
+            -0.5
+            * (x**2 - 2.0 * correlation * x * y + y**2)
+            / (1.0 - correlation**2)
+        )
+        density = convolve(counts, kernel, mode="constant")
+        density /= convolve(np.ones_like(counts), kernel, mode="constant")
+        gx, gy = np.gradient(density)
+        scale = np.sqrt(np.sum(gx**2) * np.sum(gy**2))
+        correlation = -np.sum(gx * gy) / max(scale, np.finfo(float).tiny)
+        # Beyond this value the Gaussian is narrower than a bin.
+        correlation = np.clip(correlation, -0.99, 0.99)
+
+    return density
 
 
 def _hist2d_smoothed(
@@ -130,27 +181,109 @@ def _hist2d_smoothed(
     bins=20,
     smooth_sigma=0.0,
     range_xy=None,
+    bounds=((-np.inf, np.inf), (-np.inf, np.inf)),
 ):
-    """Compute a smoothed two-dimensional histogram."""
-    counts, xedges, yedges = np.histogram2d(
-        x,
-        y,
-        bins=bins,
-        range=range_xy,
-    )
+    """Compute a smoothed two-dimensional histogram.
+
+    Its range is ``range_xy`` when it is given; otherwise it holds the samples
+    and the margin of :func:`_bin_edges`, up to the ``bounds`` of the prior of
+    each parameter.
+
+    Returns
+    -------
+    x_grid, y_grid : ndarray
+        Where the density is given: the centres of the bins and the two ends
+        of the range.
+    density : ndarray
+        Smoothed counts, with shape ``(x_grid.size, y_grid.size)``; at an end
+        of the range, those of the nearest bin.
+    """
+    if range_xy is None:
+        edges = [
+            _bin_edges(values, bins, smooth_sigma, ends)
+            for values, ends in zip((x, y), bounds, strict=True)
+        ]
+    else:
+        edges = [np.linspace(*ends, bins + 1) for ends in range_xy]
+
+    counts, _, _ = np.histogram2d(x, y, bins=edges)
 
     if smooth_sigma and smooth_sigma > 0:
-        counts = gaussian_filter(
+        counts = _smooth_counts(
             counts,
             smooth_sigma,
         )
 
-    counts[:, 0] = 0
-    counts[:, -1] = 0
-    counts[0, :] = 0
-    counts[-1, :] = 0
+    x_grid, y_grid = (
+        np.concatenate((one[:1], 0.5 * (one[:-1] + one[1:]), one[-1:]))
+        for one in edges
+    )
 
-    return counts, xedges, yedges
+    return x_grid, y_grid, np.pad(counts, 1, mode="edge")
+
+
+def _highest_density_levels(
+    x,
+    y,
+    x_grid,
+    y_grid,
+    density,
+    sigma,
+):
+    """Return the densities whose contours hold stated shares of the samples.
+
+    The density is read at every sample, on the grid on which it is drawn. The
+    level of a share ``P`` is the value that a fraction ``P`` of the samples
+    exceeds, so its contour holds that fraction whatever the smoothing does to
+    the density.
+
+    Parameters
+    ----------
+    x, y : ndarray
+        Samples of equal weight.
+    x_grid, y_grid, density : ndarray
+        Density drawn, from :func:`_hist2d_smoothed`.
+    sigma : ndarray
+        Gaussian-equivalent levels, increasing: ``P = erf(sigma / sqrt(2))``.
+
+    Returns
+    -------
+    ndarray
+        Level of each ``sigma``, from the last to the first: increasing, as
+        Matplotlib wants them, so the largest region comes first.
+    """
+    at_samples = RegularGridInterpolator(
+        (x_grid, y_grid),
+        density,
+        bounds_error=False,
+        fill_value=0.0,
+    )((x, y))
+    tail, _ = erf_sigma_to_percentiles(sigma[::-1])
+    levels = np.quantile(at_samples, 2.0 * tail)
+
+    # Few distinct samples can give equal levels, which Matplotlib refuses.
+    for i in range(1, levels.size):
+        levels[i] = max(levels[i], np.nextafter(levels[i - 1], np.inf))
+
+    return levels
+
+
+def _widened(
+    limits,
+    grid,
+    inside,
+):
+    """Return the limits of a panel widened to hold its outermost contour.
+
+    ``inside`` tells which points of ``grid`` lie in the outermost region; its
+    contour lies before the next point on each side.
+    """
+    reached = np.flatnonzero(inside)
+
+    return (
+        min(limits[0], grid[max(reached[0] - 1, 0)]),
+        max(limits[1], grid[min(reached[-1] + 1, grid.size - 1)]),
+    )
 
 
 def _resolve_corner_grid(
@@ -264,6 +397,43 @@ def _resolve_periods(
     return resolved
 
 
+def _resolve_bounds(
+    bounds,
+    n_params,
+    column_periods,
+):
+    """Return the two prior bounds of each column, infinite where it has none.
+
+    The range of a periodic column is the support of its prior, so its ends
+    are the bounds when none are given.
+    """
+    bounds = [None] * n_params if bounds is None else list(bounds)
+
+    if len(bounds) != n_params:
+        raise ValueError(
+            "`bounds` length must match "
+            "the number of parameters."
+        )
+
+    resolved = []
+
+    for entry, period in zip(bounds, column_periods, strict=True):
+        if entry is None and period is not None:
+            entry = (period[1], period[1] + period[0])
+
+        lower, upper = (-np.inf, np.inf) if entry is None else map(float, entry)
+
+        if not lower < upper:
+            raise ValueError(
+                "Each entry of `bounds` must be None or a lower and an "
+                f"upper bound, in this order; got {entry}."
+            )
+
+        resolved.append((lower, upper))
+
+    return resolved
+
+
 def _band_selection(
     xgrid,
     low,
@@ -306,6 +476,51 @@ def _summary_samples(
     )
 
 
+def _equal_weight_params(
+    params,
+    weights,
+):
+    """Return every sample set in its representation of equal weight."""
+    # Imported here: the results import this module.
+    from baymorph.results.samples import PosteriorSamples
+
+    names = [str(i) for i in range(params.shape[1])]
+
+    return np.stack(
+        [
+            PosteriorSamples(samples.T, weight, names).equal_weight_samples.T
+            for samples, weight in zip(
+                params, np.atleast_2d(weights), strict=True
+            )
+        ]
+    )
+
+
+def recorded_ranges(
+    diagnostics,
+    parameter_names,
+):
+    """Return the ``periods`` and the ``bounds`` that a fit records for its plot.
+
+    ``diagnostics`` are those of the result of the fit. An option of
+    :func:`corner_plot` is left out when the fit records it for none of the
+    parameters.
+    """
+    options = {}
+
+    for option, record in (
+        ("periods", "periodic_parameters"),
+        ("bounds", "prior_bounds"),
+    ):
+        recorded = (diagnostics or {}).get(record) or {}
+        values = [recorded.get(name) for name in parameter_names]
+
+        if any(value is not None for value in values):
+            options[option] = values
+
+    return options
+
+
 def corner_plot(
     parameters,
     sigma=None,
@@ -334,6 +549,8 @@ def corner_plot(
     truth_color="darkorange",
     truth_linewidth=3.0,
     periods=None,
+    bounds=None,
+    weights=None,
 ):
     """Create a publication-style corner plot.
 
@@ -343,14 +560,17 @@ def corner_plot(
         Posterior samples with shape ``(n_params, n_samples)`` or
         ``(n_sets, n_params, n_samples)``.
     sigma : sequence of float, optional
-        Gaussian-equivalent sigma levels used for contours and one-dimensional
-        credible intervals. If None, ``[1, 2, 3]`` is used.
+        Gaussian-equivalent levels: ``sigma`` stands for the probability
+        ``erf(sigma / sqrt(2))``, 68.27, 95.45 and 99.73 per cent for 1, 2
+        and 3. In the two-dimensional panels it is the share of the samples
+        inside a contour; in the one-dimensional panels it is the probability
+        of a central credible interval. If None, ``[1, 2, 3]`` is used.
     parameter_labels : sequence of str, optional
         Labels displayed on the plot axes.
     title : str, optional
         Object label displayed in the unused upper-right corner region.
     bins : int, default=50
-        Number of histogram bins.
+        Number of histogram bins across the range of the samples.
     fill_contours : bool, default=True
         If True, draw filled two-dimensional contour regions.
     cmap : str or matplotlib.colors.Colormap, default="bone_r"
@@ -362,7 +582,11 @@ def corner_plot(
     smooth_1d : float, default=0.0
         Gaussian smoothing scale applied to one-dimensional histograms.
     smooth_2d : float, default=3.0
-        Gaussian smoothing scale applied to two-dimensional histograms.
+        Gaussian smoothing scale applied to two-dimensional histograms, in
+        bins along each axis. A mode narrower than about three bins is drawn
+        as wide as the smoothing: raise ``bins`` to see its width. Without
+        smoothing the contours cut through a rough histogram, and the share of
+        the samples inside them is only approximate.
     show_medians : bool, default=True
         If True, draw median markers and median lines.
     write_medians : bool, default=False
@@ -406,12 +630,40 @@ def corner_plot(
         :func:`baymorph.fitting.parameters.periodic_parameter_ranges`, for a
         periodic parameter whose prior is uniform over
         ``[lower, lower + period)``. If None, every parameter is linear.
+    bounds : sequence, optional
+        For each parameter, ordered as ``parameter_labels``, the lower and the
+        upper bound of its prior, or None for a prior without bounds. The
+        densities end at a bound and keep their height there, and the contours
+        of a posterior pressed on it end on it. If None, only the ends of the
+        range of a periodic parameter are bounds.
+    weights : array-like, optional
+        Weight of each sample, with shape ``(n_samples,)`` or
+        ``(n_sets, n_samples)``. The plot is then drawn from the samples of
+        equal weight that a :class:`~baymorph.results.samples.PosteriorSamples`
+        derives from them. If None, the samples have equal weights.
 
     Notes
     -----
-    Smoothing affects only the displayed density estimates. Posterior
-    summaries, median markers, credible-interval boundaries, and Bayesian
-    evidence remain defined by the unsmoothed posterior samples.
+    Each contour bounds a highest-density region: the region of highest
+    smoothed density that holds the stated share of the samples. Its level is
+    read on the samples, so the share is right whatever the smoothing does to
+    the density. The 68.27 per cent region of two parameters is wider than
+    their one-dimensional intervals: for a Gaussian posterior it reaches 1.52
+    standard deviations along each parameter, and the ellipse of one standard
+    deviation holds 39.35 per cent.
+
+    The smoothing follows the correlation of the two parameters, so that the
+    narrow ridge of two correlated ones is not widened: for a Gaussian
+    posterior of any correlation up to 0.98 the area of the region is right
+    within 3 per cent, from 4000 samples. It still widens a curved ridge. It
+    affects only the displayed density estimates and the shape of the
+    contours. Posterior summaries, median markers, credible-interval
+    boundaries, and Bayesian evidence remain defined by the unsmoothed
+    posterior samples.
+
+    Contours close inside the panel, except at a bound given in ``bounds``: a
+    contour that ends on the edge of the panel belongs to a posterior pressed
+    on that bound.
 
     The median of a periodic parameter, its median lines and marker, and the
     median and one-sigma interval written by ``write_medians`` are taken on
@@ -430,8 +682,8 @@ def corner_plot(
     They do not enter any posterior summary, credible interval, median marker,
     or Bayesian evidence value, and they do not alter the displayed density.
 
-    Axis limits are set by the posterior samples and are not expanded to
-    include truth values. A truth value lying outside the plotted range is
+    Axis limits hold the posterior samples and the contours, and are not
+    expanded to include truth values. A truth value outside them is
     therefore clipped and not visible, which is the case where the posterior
     fails to recover it. Compare truth against the reported credible interval
     numerically rather than relying on the plot alone.
@@ -451,8 +703,10 @@ def corner_plot(
     ValueError
         If the input parameter array has an invalid shape, if the number of
         labels does not match the number of parameters, if ``periods`` does
-        not give one valid entry per parameter, or if incompatible
-        figure/axis arguments are supplied.
+        not give one valid entry per parameter, if ``bounds`` does not give
+        None or an increasing pair per parameter, if ``weights`` does not give
+        one valid weight per sample, or if incompatible figure/axis arguments
+        are supplied.
     """
     from .style import computer_modern_text, set_plot_style
 
@@ -478,6 +732,9 @@ def corner_plot(
 
     n_sets, n_params, _ = params.shape
 
+    if weights is not None:
+        params = _equal_weight_params(params, weights)
+
     if sigma is None:
         sigma = [1, 2, 3]
 
@@ -488,19 +745,11 @@ def corner_plot(
         )
     )
 
-    base_levels = list(
-        np.exp(
-            -(sigma_sorted**2) / 2.0
-        )
-    )
-    base_levels.sort()
-    levels_filled = base_levels + [1.0]
-
     cmap = _as_cmap(cmap)
 
     band_colors = _sigma_colors(
         cmap,
-        len(base_levels),
+        len(sigma_sorted),
         vmin=cmap_min,
         vmax=cmap_max,
     )
@@ -541,6 +790,11 @@ def corner_plot(
         periods,
         n_params,
     )
+    column_bounds = _resolve_bounds(
+        bounds,
+        n_params,
+        column_periods,
+    )
 
     summary_params = [
         [
@@ -568,6 +822,12 @@ def corner_plot(
         fig=fig,
         ax=ax,
     )
+
+    # The limits of each parameter: its samples, and the contours as they come.
+    limits = [
+        (np.min(params[:, j]), np.max(params[:, j]))
+        for j in range(n_params)
+    ]
 
     for i in range(n_params):
         for j in range(n_params):
@@ -620,41 +880,42 @@ def corner_plot(
                     x = params[s, j]
                     y = params[s, i]
 
-                    counts, xedges, yedges = _hist2d_smoothed(
+                    x_grid, y_grid, density = _hist2d_smoothed(
                         x,
                         y,
                         bins=bins,
                         smooth_sigma=smooth_2d,
                         range_xy=range_xy,
+                        bounds=(column_bounds[j], column_bounds[i]),
                     )
-
-                    norm = counts / (
-                        counts.max()
-                        if counts.max() > 0
-                        else 1.0
+                    levels = _highest_density_levels(
+                        x,
+                        y,
+                        x_grid,
+                        y_grid,
+                        density,
+                        sigma_sorted,
                     )
-
-                    extent = [
-                        xedges[0],
-                        xedges[-1],
-                        yedges[0],
-                        yedges[-1],
-                    ]
+                    inside = density >= levels[0]
+                    limits[j] = _widened(limits[j], x_grid, inside.any(axis=1))
+                    limits[i] = _widened(limits[i], y_grid, inside.any(axis=0))
 
                     if fill_contours:
                         axis.contourf(
-                            norm.T,
-                            extent=extent,
-                            levels=levels_filled,
+                            x_grid,
+                            y_grid,
+                            density.T,
+                            levels=[*levels, density.max() + 1.0],
                             colors=band_colors,
                             alpha=alpha_2d,
                             antialiased=True,
                         )
 
                     axis.contour(
-                        norm.T,
-                        extent=extent,
-                        levels=base_levels,
+                        x_grid,
+                        y_grid,
+                        density.T,
+                        levels=levels,
                         colors=[inner_color],
                         linewidths=3,
                         alpha=alpha_lines,
@@ -685,37 +946,20 @@ def corner_plot(
                             zorder=5,
                         )
 
-                if (
-                    truth_values[j] is not None
-                    or truth_values[i] is not None
-                ):
-                    # The limits stay those set by the posterior samples: a
-                    # truth line outside them would otherwise widen this panel
-                    # but not the diagonal panel of the same column.
-                    sample_xlim = axis.get_xlim()
-                    sample_ylim = axis.get_ylim()
-
-                    if truth_values[j] is not None:
-                        axis.axvline(
-                            truth_values[j],
-                            color=truth_color,
-                            lw=truth_linewidth,
-                            zorder=6,
-                        )
-
-                    if truth_values[i] is not None:
-                        axis.axhline(
-                            truth_values[i],
-                            color=truth_color,
-                            lw=truth_linewidth,
-                            zorder=6,
-                        )
-
-                    axis.set_xlim(
-                        sample_xlim
+                if truth_values[j] is not None:
+                    axis.axvline(
+                        truth_values[j],
+                        color=truth_color,
+                        lw=truth_linewidth,
+                        zorder=6,
                     )
-                    axis.set_ylim(
-                        sample_ylim
+
+                if truth_values[i] is not None:
+                    axis.axhline(
+                        truth_values[i],
+                        color=truth_color,
+                        lw=truth_linewidth,
+                        zorder=6,
                     )
 
                 if j == 0:
@@ -746,12 +990,23 @@ def corner_plot(
                             x,
                             bw_method=kde_bw_method,
                         )
+                        edges = _bin_edges(
+                            x,
+                            bins,
+                            smooth_2d,
+                            column_bounds[j],
+                        )
                         xgrid = np.linspace(
-                            xmin,
-                            xmax,
+                            edges[0],
+                            edges[-1],
                             1200,
                         )
                         ygrid = kde.evaluate(xgrid)
+
+                        # Reflected at a bound, where the posterior ends.
+                        for bound in column_bounds[j]:
+                            if edges[0] <= bound <= edges[-1]:
+                                ygrid += kde.evaluate(2.0 * bound - xgrid)
 
                         axis.plot(
                             xgrid,
@@ -920,17 +1175,25 @@ def corner_plot(
                     )
 
                 axis.set_ylim(bottom=0)
-                axis.set_xlim(
-                    left=xmin,
-                    right=xmax,
-                )
                 ax_grid[-1, j].set_xlabel(
                     parameter_labels[j],
                     fontsize=35,
                 )
 
+    # Every panel of a parameter has its limits, whatever a marker line does.
+    for i in range(n_params):
+        for j in range(i):
+            x_limits, y_limits = (
+                (limits[j], limits[i])
+                if range_xy is None
+                else range_xy
+            )
+            ax_grid[i, j].set_xlim(x_limits)
+            ax_grid[i, j].set_ylim(y_limits)
+
     for k in range(n_params):
         axis = ax_grid[k, k]
+        axis.set_xlim(limits[k])
         axis.set_yticks([])
         axis.set_yticklabels([])
         axis.yaxis.set_visible(False)

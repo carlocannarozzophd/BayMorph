@@ -267,6 +267,17 @@ def test_a_hierarchical_value_at_a_bound_is_flagged_in_its_image(joint_fit):
     assert joint_fit.diagnostics["flagged_parameters"] == ["n__g", "q"]
 
 
+def test_the_bounds_of_the_drawn_parameters_are_recorded(joint_fit):
+    """The corner plot takes them, one entry for each column that it draws."""
+    bounds = joint_fit.products.posterior.diagnostics["prior_bounds"]
+
+    assert bounds["q"] == [0.4, 1.0]
+    assert bounds["position_angle"] == [-0.5 * np.pi, 0.5 * np.pi]
+    assert bounds["n__g"] == bounds["n__r"] == [0.5, 6.0]
+    # Neither a normal prior nor a sampled coordinate of n is a drawn bound.
+    assert not {"background_level__g", "n__rho", "n__z__g"} & set(bounds)
+
+
 def test_a_position_angle_uniform_over_one_period_is_not_evaluated(joint_fit):
     assert "position_angle" not in joint_fit.diagnostics["parameters"]
     assert (

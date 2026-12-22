@@ -5,10 +5,50 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from baymorph.pipeline.real_fit import run_real_fit_from_config
+from baymorph.results.inference import InferenceResult
 from baymorph.results.prior_boundaries import (
     audit_posterior_prior_boundaries,
+    prior_bounds,
 )
 from baymorph.results.samples import PosteriorSamples
+
+from stand_in_fit import configuration, install
+
+
+def test_the_bounds_are_those_of_the_priors_that_have_them() -> None:
+    """A normal prior has none, and a relative one is not resolved here."""
+    uniform = {"type": "uniform", "lower": "5e-1", "upper": 6}
+    priors = {
+        "n": uniform,
+        "flux": {"type": "log_uniform", "lower": 10.0, "upper": 1.0e5},
+        "theta": {"type": "uniform", "lower": "-pi/2", "upper": "pi/2"},
+        "q": {"type": "beta", "alpha": 2.0, "beta": 2.0},
+        "background_level": {"type": "normal", "mean": 0.0, "sigma": 1.0},
+        "x0": {**uniform, "relative_to": "target_x"},
+    }
+
+    assert prior_bounds(priors) == {
+        "n": [0.5, 6.0],
+        "flux": [10.0, 1.0e5],
+        "theta": [-0.5 * np.pi, 0.5 * np.pi],
+        "q": [0.0, 1.0],
+    }
+
+
+def test_a_fit_records_the_bounds_of_its_priors(tmp_path, monkeypatch) -> None:
+    """The corner plot takes them; the centre is in pixels of the cutout."""
+    install(monkeypatch)
+    fit = run_real_fit_from_config(configuration(tmp_path, "single_sersic"))
+    bounds = fit.posterior.diagnostics["prior_bounds"]
+
+    # The target lies at (10, 10), and the prior extends 8 pixels about it.
+    assert bounds["x0"] == bounds["y0"] == [2.0, 18.0]
+    assert bounds["n"] == [0.5, 6.0]
+    assert sorted(bounds) == sorted(fit.posterior.parameter_names)
+
+    path = tmp_path / "galaxy" / "fits" / "single_sersic" / "posterior.npz"
+    assert InferenceResult.load(path).diagnostics["prior_bounds"] == bounds
 
 
 def test_flux_contact_uses_logarithmic_prior_measure() -> None:

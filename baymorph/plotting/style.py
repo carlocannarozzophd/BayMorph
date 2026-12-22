@@ -9,7 +9,7 @@ import shutil
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.ticker import AutoMinorLocator
+from matplotlib.ticker import AutoMinorLocator, MaxNLocator
 
 
 PANEL_SIZE = 15.0
@@ -292,6 +292,23 @@ def style_axes(
         _style_single_axis(
             single_ax
         )
+
+
+class InnerLocator(MaxNLocator):
+    """Round major ticks that leave out a tenth of the axis at each end.
+
+    Where panels touch, the label of a tick near the end of an axis runs into
+    a label of the next panel. The ``prune`` of ``MaxNLocator`` removes only a
+    tick that falls exactly on the end. Of at least five intervals asked, two
+    ticks always remain, which the minor ticks need.
+    """
+
+    def tick_values(self, vmin, vmax):
+        """Return the ticks between ``vmin`` and ``vmax`` away from both."""
+        ticks = super().tick_values(vmin, vmax)
+        margin = 0.1 * (vmax - vmin)
+
+        return ticks[(ticks >= vmin + margin) & (ticks <= vmax - margin)]
 
 
 def style_colorbar(

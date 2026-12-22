@@ -70,13 +70,20 @@ def test_the_columns_share_the_range_of_the_diagonal_with_a_missed_truth() -> No
         figure.canvas.draw()
 
         for column in range(len(LABELS)):
-            lower, upper = samples[0, column].min(), samples[0, column].max()
+            values = samples[0, column]
+            limits = axes[column, column].get_xlim()
+
+            # The limits hold the samples and the contours, and nothing more: a
+            # contour goes beyond the samples by less than a tenth of their range.
+            room = 0.1 * np.ptp(values)
+            assert values.min() - room < limits[0] <= values.min()
+            assert values.max() <= limits[1] < values.max() + room
 
             for row in range(column, len(LABELS)):
-                assert axes[row, column].get_xlim() == pytest.approx((lower, upper))
+                assert axes[row, column].get_xlim() == limits
 
             for left in range(column):
-                assert axes[column, left].get_ylim() == pytest.approx((lower, upper))
+                assert axes[column, left].get_ylim() == limits
 
         # The markers are still drawn, clipped by the limits of the samples.
         drawn = [

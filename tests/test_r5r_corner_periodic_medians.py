@@ -116,14 +116,20 @@ def test_a_linear_column_is_unchanged_bit_for_bit() -> None:
 
     drawn = {}
 
-    for key, periods in (
-        ("none", None),
-        ("all_linear", [None, None]),
-        ("angle", [None, PERIOD]),
+    # The ends of the range of a periodic parameter are the bounds of its prior.
+    for key, periods, bounds in (
+        ("none", None, [None, (-HALF, HALF)]),
+        ("all_linear", [None, None], [None, (-HALF, HALF)]),
+        ("angle", [None, PERIOD], None),
     ):
         figure, axes, _ = corner_plot(
-            samples, parameter_labels=LABELS, write_medians=True, periods=periods
+            samples,
+            parameter_labels=LABELS,
+            write_medians=True,
+            periods=periods,
+            bounds=bounds,
         )
+        assert axes[1, 1].get_xlim() == (-HALF, HALF)
         drawn[key] = (
             axes[0, 0].get_title(),
             [line.get_xydata().tolist() for line in axes[0, 0].lines],

@@ -28,6 +28,13 @@ and the project follows Semantic Versioning in spirit.
 * `load_real_fit_products` and `load_prepared_fit_products` take
   `allow_other_configuration=True`, which reads a fit made with another
   configuration than the one given, without a look at the preparation.
+* `corner_plot` takes the bounds of the priors in `bounds`: the densities
+  keep their height at a bound that the posterior presses on, and the contours
+  end on it. A fit records the bounds in its diagnostics under `prior_bounds`,
+  and `fit.corner()` and the figures of `diagnostics()` pass them.
+  `corner_plot` also takes the weights of its samples in `weights`, and draws
+  the samples of equal weight derived from them, as the corner plot of a fit
+  does.
 
 ### Changed
 
@@ -69,6 +76,10 @@ and the project follows Semantic Versioning in spirit.
 * `PosteriorSamples` refuses a log-likelihood that is NaN or plus infinity and
   a log-prior density that is NaN. A sample with such a likelihood was taken
   as the one of highest likelihood, and so as the best parameters of the fit.
+* The panels of the corner plot hold its contours as well as the samples, so
+  every contour closes unless it ends on a bound of the prior, and their ticks
+  stay clear of the next panel. `fit.corner()` writes the ticks of `x0` and
+  `y0` without an offset, as the saved figure does.
 
 ### Removed
 
@@ -104,6 +115,20 @@ and the project follows Semantic Versioning in spirit.
   of an angle 25 widths away 0.87 instead of 25.2; near the end of the range an
   angle 5 widths away could have a distance of 153. Distances without a
   position angle, or with one far from the ends of its range, do not change.
+* The contours of the corner plot now hold 68.27, 95.45 and 99.73 per cent of
+  the samples for the levels 1, 2 and 3, in the region of highest density. They
+  were drawn at exp(−1/2), exp(−2) and exp(−9/2) of the peak of a smoothed
+  histogram, which for a Gaussian posterior hold 39, 86 and 99 per cent even
+  without the smoothing: on four simulated posteriors the first contour held
+  between 38 and 61 per cent of the samples and the second between 87 and 97.
+  The smoothing now follows the correlation of the two parameters, so it no
+  longer widens the narrow ridge of two correlated ones, such as the flux and
+  the index of a galaxy. The histogram also lost its outer rows and columns, so
+  the contours of a posterior pressed on a prior bound left out the bins at the
+  bound, where it is densest, and the contours were stretched about the middle
+  of the panel by up to half a bin. The curve of a diagonal panel no longer
+  falls to about half its height at such a bound. Colours, fills and fonts do
+  not change.
 * A joint fit in the sky frame no longer resumes a checkpoint made under
   another astrometry. The signature of the checkpoint left out the WCS of the
   images: with pixels of 0.2 arcsec, a WCS moved by one arcsecond, which moves

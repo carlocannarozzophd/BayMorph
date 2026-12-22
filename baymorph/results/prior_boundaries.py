@@ -320,6 +320,38 @@ def _edge_density_ratios(
     )
 
 
+def prior_bounds(
+    priors: Mapping[str, Mapping[str, Any]],
+) -> dict[str, list[float]]:
+    """Return the lower and the upper bound of every prior that has them.
+
+    Parameters
+    ----------
+    priors : mapping
+        Prior configurations keyed by parameter name, those of
+        :func:`audit_posterior_prior_boundaries`.
+
+    Returns
+    -------
+    dict
+        ``[lower, upper]`` of each parameter, as the fit reads them. A normal
+        prior has no bounds, and those of a prior relative to an unresolved
+        reference are not known: neither has an entry.
+    """
+    bounds = {}
+
+    for name, prior in priors.items():
+        if prior.get("relative_to") is not None:
+            continue
+
+        parsed = _parsed_prior(name, prior)
+
+        if hasattr(parsed, "lower"):
+            bounds[name] = [parsed.lower, parsed.upper]
+
+    return bounds
+
+
 def audit_posterior_prior_boundaries(
     posterior: PosteriorSamples,
     priors: Mapping[str, Mapping[str, Any]],

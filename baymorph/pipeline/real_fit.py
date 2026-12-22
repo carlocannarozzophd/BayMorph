@@ -2143,6 +2143,7 @@ def save_real_fit_products(
         from baymorph.results.prior_boundaries import (
             audit_posterior_prior_boundaries,
             prior_boundary_warning_messages,
+            prior_bounds,
         )
 
         model_priors = (
@@ -2160,6 +2161,7 @@ def save_real_fit_products(
         products.posterior.diagnostics["prior_boundary_diagnostics"] = (
             prior_boundary_diagnostics
         )
+        products.posterior.diagnostics["prior_bounds"] = prior_bounds(model_priors)
 
         for message in prior_boundary_warning_messages(prior_boundary_diagnostics):
             warnings.warn(message, RuntimeWarning, stacklevel=2)
