@@ -1303,6 +1303,7 @@ def load_prepared_fit_products(
     *,
     project_root: str | Path,
     allow_unreliable: bool = False,
+    allow_other_configuration: bool = False,
     allow_without_field_widths: bool = False,
 ) -> RealFitProducts:
     """Load the saved fit of one model made on the products of the new preparation.
@@ -1310,16 +1311,18 @@ def load_prepared_fit_products(
     The sibling of :func:`load_real_fit_products` for the fits of
     :func:`run_real_fit_from_preparation`: it reads the products of the fit
     from the output tree of the configuration, resolved against the project
-    folder, and never reads the products of the preparation. A fast fit whose
-    completion marker records the status ``"unreliable"`` is refused unless
-    ``allow_unreliable`` is true, and a fit whose mandatory widths of the
-    large-scale sky field could not be computed unless
+    folder, and never reads the products of the preparation. It refuses the
+    same fits, unless the same arguments are true, and a fit whose mandatory
+    widths of the large-scale sky field could not be computed unless
     ``allow_without_field_widths`` is true.
     """
     from baymorph.preparation.fit_inputs import preparation_namespace
     from baymorph.preparation.schema import read_preparation_settings
 
     raw = load_config(config) if isinstance(config, (str, Path)) else deepcopy(config)
+    # The section that a fit adds to the config_resolved.yaml beside it, which
+    # is a configuration of that fit too.
+    raw.pop("preparation_products", None)
     settings = read_preparation_settings(raw)
     fit = resolve_fit_section(raw)
 
@@ -1332,28 +1335,18 @@ def load_prepared_fit_products(
         fast=str(fit.get("mode", "evidence")) == "fast",
         plot_format=diagnostic_format({}),
     )[model_name]
+    marker = _finished_fit_marker(paths, model_name, allow_unreliable=allow_unreliable)
 
-    try:
-        marker = json.loads(paths["complete"].read_text())
-    except (OSError, ValueError) as exc:
-        raise ValueError(
-            f"The fit of {model_name!r} in {paths['dir']} has no readable "
-            f"completion marker ({exc}): it was not completed, so it is not read."
-        ) from exc
-
-    if not isinstance(marker, dict) or not isinstance(marker.get("preparation"), dict):
+    if not isinstance(marker.get("preparation"), dict):
         raise ValueError(
             f"The completion marker of the fit of {model_name!r} in {paths['dir']} "
             "names no products of the new preparation: it is not a fit of "
             "run_real_fit_from_preparation."
         )
 
-    if marker.get("status") == FIT_STATUS_UNRELIABLE and not allow_unreliable:
-        raise ValueError(
-            f"The fast fit of {model_name!r} in {paths['dir']} is marked "
-            "unreliable: its posterior approximation failed its checks. Run the "
-            "evidence mode for this target, or pass allow_unreliable=True to read "
-            "it anyway."
+    if not allow_other_configuration:
+        _require_fit_of_configuration(
+            paths, model_name, {**settings.as_dict(), "fit": fit}
         )
 
     if not allow_without_field_widths:
@@ -1369,20 +1362,118 @@ def load_prepared_fit_products(
     return _read_fit_products(paths, model_name)
 
 
-def _refuse_unreliable(
+def _finished_fit_marker(
     paths: Mapping[str, Path], model_name: str, *, allow_unreliable: bool
-) -> None:
-    """Stop on a fast fit whose completion marker records it unreliable."""
-    if paths["complete"].exists() and not allow_unreliable:
+) -> dict[str, Any]:
+    """Return the completion marker of a saved fit, or refuse to read the fit.
+
+    A fit without a readable marker was not completed. A fast fit that its
+    marker records as unreliable is read only when ``allow_unreliable`` is
+    true.
+    """
+    try:
         marker = json.loads(paths["complete"].read_text())
 
-        if marker.get("status") == FIT_STATUS_UNRELIABLE:
-            raise ValueError(
-                f"The fast fit of {model_name!r} in {paths['dir']} is marked "
-                "unreliable: its posterior approximation failed its checks. "
-                "Run the evidence mode for this target, or pass "
-                "allow_unreliable=True to read it anyway."
-            )
+        if not isinstance(marker, dict):
+            raise ValueError("it is not a JSON object")
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"The fit of {model_name!r} in {paths['dir']} has no readable "
+            f"completion marker ({exc}): it was not completed, so it is not read."
+        ) from exc
+
+    if marker.get("status") == FIT_STATUS_UNRELIABLE and not allow_unreliable:
+        raise ValueError(
+            f"The fast fit of {model_name!r} in {paths['dir']} is marked "
+            "unreliable: its posterior approximation failed its checks. Run the "
+            "evidence mode for this target, or pass allow_unreliable=True to read "
+            "it anyway."
+        )
+
+    return marker
+
+
+def _compared_configuration(
+    config: Mapping[str, Any], model_name: str
+) -> dict[str, Any]:
+    """Return the part of a configuration that tells the fit of a model from another.
+
+    It is the part that the completion marker digests, without the list of
+    the models and their comparison, the settings of the inference mode that
+    the fit does not use, the places where the analysis writes, and whether a
+    checkpoint is resumed.
+    """
+    compared = _completion_digest_config(_plain(config), model_name)
+    compared.pop("outputs", None)
+    fit = compared["fit"]
+    unused = "sampler" if fit["mode"] == "fast" else "fast"
+
+    for name in ("models", "comparison", unused):
+        fit.pop(name, None)
+
+    for name in ("filepath", "resume"):
+        fit.get("sampler", {}).get("init", {}).pop(name, None)
+
+    return compared
+
+
+def _same_file(first: Any, second: Any) -> bool:
+    """Return whether two paths, or two missing ones, lead to the same file."""
+    if first is None or second is None:
+        return first is second
+
+    return Path(first).expanduser().resolve() == Path(second).expanduser().resolve()
+
+
+def _require_fit_of_configuration(
+    paths: Mapping[str, Path], model_name: str, config: Mapping[str, Any]
+) -> None:
+    """Stop when a saved fit was made with another configuration than ``config``.
+
+    The configuration saved beside the fit is compared, rather than the
+    digest of its completion marker, which another version of BayMorph takes
+    of other entries. The image and the mask are the same when their paths
+    lead to the same file, through a link or not.
+    """
+    from baymorph.pipeline.advisor import _differences
+
+    remedy = (
+        f"Give the configuration of the fit, which {paths['config_resolved']} "
+        "records. If you changed it on purpose, or moved the project, pass "
+        "allow_other_configuration=True to read the fit anyway."
+    )
+
+    try:
+        saved = load_config(paths["config_resolved"])
+
+        if saved.pop("preparation_products", None) is None:
+            # An earlier version may have saved fewer entries.
+            saved = resolve_config(saved)
+        else:
+            # A fit of the new preparation builds its likelihood section.
+            saved["fit"]["likelihood"] = config["fit"]["likelihood"]
+
+        saved = _compared_configuration(saved, model_name)
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"The configuration saved with the fit of {model_name!r} in "
+            f"{paths['dir']} cannot be read ({exc}). {remedy}"
+        ) from exc
+
+    given = _compared_configuration(config, model_name)
+
+    for name in ("image_path", "mask_path"):
+        if _same_file(saved["data"].get(name), given["data"].get(name)):
+            given["data"][name] = saved["data"].get(name)
+
+    differing = _differences(saved, given, limit=6)
+
+    if differing:
+        listed = ", ".join(differing[:5]) + (" and more" if len(differing) > 5 else "")
+        raise ValueError(
+            f"The fit of {model_name!r} in {paths['dir']} was made with another "
+            f"configuration, which differs in {listed}. {remedy}"
+        )
 
 
 def _read_fit_products(
@@ -1490,7 +1581,8 @@ def _load_completed_model_fit(
     ):
         raise FileExistsError(
             f"{exists} It was made with another BayMorph source or other "
-            f"library versions, so it is not reused. {advice}"
+            "library versions, so it is not reused. To draw its figures again, "
+            f"load it with load_real_fit_products. {advice}"
         )
 
     expected = _canonical_json_sha256(
@@ -1504,7 +1596,13 @@ def _load_completed_model_fit(
         )
 
     try:
-        return load_real_fit_products(config, model_name, allow_unreliable=True)
+        # The digest has just told that the configuration is that of the fit.
+        return load_real_fit_products(
+            config,
+            model_name,
+            allow_unreliable=True,
+            allow_other_configuration=True,
+        )
     except (OSError, ValueError, KeyError) as exc:
         raise ValueError(
             f"The complete fit of model {model_name!r} in "
@@ -2290,11 +2388,41 @@ def load_real_fit_products(
     model_name: str,
     *,
     allow_unreliable: bool = False,
+    allow_other_configuration: bool = False,
 ) -> RealFitProducts:
-    """Load saved real-galaxy fit products from disk.
+    """Load the saved fit of one model.
 
-    A fast fit whose completion marker records the status ``"unreliable"``
-    (AD-057) is refused unless ``allow_unreliable`` is true.
+    Parameters
+    ----------
+    config : str, pathlib.Path or dict
+        The configuration of the fit, a YAML file or its mapping. The fit is
+        read from its output tree; the relative paths of a file in ``configs/``
+        are read from its project, as the runner reads them.
+    model_name : str
+        The model, one of ``fit.models``.
+    allow_unreliable : bool, default=False
+        Whether to read a fast fit whose completion marker records the status
+        ``"unreliable"``.
+    allow_other_configuration : bool, default=False
+        Whether to read a fit that was made with another configuration, or
+        whose configuration cannot be compared with this one, or whose project
+        was moved since. Compared are the entries that can change the fit of
+        this model.
+
+    Returns
+    -------
+    RealFitProducts
+        The products of the fit.
+
+    Raises
+    ------
+    ValueError
+        If the fit was not completed, or is one of those that the two
+        arguments allow.
+    RuntimeError
+        If the preparation is no longer that of this configuration, for
+        example because the image changed; ``allow_other_configuration`` reads
+        the fit without it.
     """
     if isinstance(config, (str, Path)):
         resolved = load_resolved_config(config)
@@ -2302,11 +2430,17 @@ def load_real_fit_products(
         resolved = resolve_config(config)
 
     paths = pipeline_paths(resolved)["fits"][model_name]
-    _refuse_unreliable(paths, model_name, allow_unreliable=allow_unreliable)
-    image_products = load_image_preparation_products(resolved)
+    _finished_fit_marker(paths, model_name, allow_unreliable=allow_unreliable)
+
+    if not allow_other_configuration:
+        _require_fit_of_configuration(paths, model_name, resolved)
+        # The image and the mask must still be those of the preparation.
+        load_image_preparation_products(resolved)
 
     return _read_fit_products(
-        paths, model_name, fallback_noise=lambda: image_products.noise
+        paths,
+        model_name,
+        fallback_noise=lambda: load_image_preparation_products(resolved).noise,
     )
 
 

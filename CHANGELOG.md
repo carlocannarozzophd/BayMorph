@@ -25,9 +25,19 @@ and the project follows Semantic Versioning in spirit.
   `inputs`, the digests of the data, the mask, the noise, the likelihood and
   the PSF it was made with, and of the products of the new preparation that it
   read.
+* `load_real_fit_products` and `load_prepared_fit_products` take
+  `allow_other_configuration=True`, which reads a fit made with another
+  configuration than the one given, without a look at the preparation.
 
 ### Changed
 
+* `load_real_fit_products` and `load_prepared_fit_products` read a fit only for
+  the configuration it was made with: when an entry that can change the fit of
+  the model differs from the `config_resolved.yaml` saved with it, they stop
+  and name the entry. They returned the earlier fit for a configuration whose
+  priors had been changed since. `load_real_fit_products` also refuses a fit
+  without its `COMPLETE.json`, one interrupted while its products were being
+  written.
 * Every function that takes the path of a configuration reads the relative
   paths of a file in a `configs/` directory, its `outputs.root`,
   `data.image_path` and `data.mask_path`, from the project directory, the
@@ -137,6 +147,12 @@ and the project follows Semantic Versioning in spirit.
 
 ### Upgrading
 
+* A script that reads a fit with a configuration changed after the fit, or
+  the fit of a project moved to another directory, passes
+  `allow_other_configuration=True`. A fit of an earlier version is read as
+  before when its configuration, completed with the present defaults, is the
+  same. Products written by `save_real_fit_products` alone, without the run of
+  a fit, are no longer read: they have no `COMPLETE.json`.
 * `save_bayesian_model_comparison`, in `baymorph.pipeline.real_fit`, is
   replaced by `save_model_comparison`, in `baymorph.pipeline.outputs`, which
   takes the path of the file and `overwrite`.

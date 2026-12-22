@@ -32,6 +32,8 @@ from baymorph.pipeline.real_fit import (
     save_real_fit_products,
 )
 
+from stand_in_fit import mark_saved_fit
+
 
 def _prior_config_with_explicit_fluxes(
     model_name: str,
@@ -252,6 +254,7 @@ def test_real_fit_products_preserve_posterior_round_trip(
         "single_sersic",
         products,
     )
+    mark_saved_fit(config, "single_sersic", products)
 
     loaded = load_real_fit_products(
         config,

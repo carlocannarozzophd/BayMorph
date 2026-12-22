@@ -153,7 +153,7 @@ def stages(monkeypatch):
         calls["fitted"].append(kwargs["model_name"])
         return _products(kwargs["model_name"])
 
-    def reload(config, model_name, *, allow_unreliable=False):
+    def reload(config, model_name, **allowed):
         calls["reloaded"].append(model_name)
         return _products(model_name)
 

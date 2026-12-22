@@ -82,8 +82,10 @@ def stages(monkeypatch):
         calls["fitted"].append(kwargs["model_name"])
         return _products(kwargs["model_name"])
 
-    def reload(config, model_name, *, allow_unreliable=False):
-        calls["reloaded"].append((model_name, allow_unreliable))
+    def reload(config, model_name, **allowed):
+        # The digest of the marker has told that the configuration is the same.
+        assert allowed.pop("allow_other_configuration") is True
+        calls["reloaded"].append((model_name, allowed["allow_unreliable"]))
         return _products(model_name)
 
     monkeypatch.setattr(real_fit, "_execute_single_model_fit", execute)
@@ -145,7 +147,7 @@ def test_a_finished_fit_of_another_configuration_is_refused(tmp_path, stages):
     [
         (
             {"baymorph_source": {"algorithm": "sha256", "digest": "0" * 64}},
-            "another BayMorph source",
+            "another BayMorph source .* load it with load_real_fit_products",
         ),
         ({"runtime_versions": {"numpy": "0.0"}}, "another BayMorph source"),
         ({"baymorph_source": None, "runtime_versions": None}, "records no BayMorph"),
@@ -185,7 +187,7 @@ def test_products_that_cannot_be_reloaded_are_reported(tmp_path, stages, monkeyp
     config = _config(tmp_path)
     real_fit.run_real_fit_from_config(config)
 
-    def missing(config, model_name, *, allow_unreliable=False):
+    def missing(config, model_name, **allowed):
         raise FileNotFoundError("best_model_image.npy")
 
     monkeypatch.setattr(real_fit, "load_real_fit_products", missing)

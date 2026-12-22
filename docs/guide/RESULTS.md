@@ -205,6 +205,29 @@ path. A name without `.npz` gets the suffix, and the returned path
 includes it: `posterior.save("galaxy_fit")` writes and returns
 `galaxy_fit.npz`.
 
+To read back all that `fit()` returned, give the configuration of the fit and
+the name of the model:
+
+```python
+from baymorph.pipeline import load_real_fit_products
+
+fit = load_real_fit_products("configs/galaxy.yaml", "single_sersic")
+```
+
+It reads only a fit that was completed, one with its `COMPLETE.json`, and made
+with this configuration: when the configuration was changed after the fit, it
+stops and names the entries that differ from the `config_resolved.yaml` saved
+with the fit. What cannot change the fit of the model is not compared: the
+other models and their priors, the figures, the output directory and the
+settings of the other inference mode. The image and the mask must be the same
+files, reached through a link or not, and the preparation still that of the
+image.
+
+`allow_other_configuration=True` reads the fit anyway, without a look at the
+preparation. The fit of a project that was moved to another directory needs it,
+because its files are no longer those that the fit names, and so may a fit of
+an earlier version, when a default has changed since.
+
 The images are NumPy files in the same directory, read with `numpy.load`,
 and `fit_summary.json` holds the statistics and the evidence. Every file is
 described in [Output Files](../reference/OUTPUT_FILES.md).

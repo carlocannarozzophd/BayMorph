@@ -434,6 +434,28 @@ def test_the_loader_reads_only_a_completed_fit_of_this_path(project):
         )
 
 
+def test_the_loader_reads_the_fit_of_another_configuration_only_when_told_to(fitted):
+    project, products = fitted
+    config = _config()
+    config["fit"]["priors"]["single_sersic"]["n"]["upper"] = 4.0
+    keywords = {"project_root": project, "allow_unreliable": True}
+
+    with pytest.raises(
+        ValueError, match=r"differs in fit\.priors\.single_sersic\.n\.upper\. Give"
+    ):
+        real_fit.load_prepared_fit_products(config, "single_sersic", **keywords)
+
+    # The error names the saved configuration, which reads its own fit back.
+    saved = _fit_folder(project) / "config_resolved.yaml"
+
+    for given, allowed in ((config, True), (saved, False)):
+        loaded = real_fit.load_prepared_fit_products(
+            given, "single_sersic", allow_other_configuration=allowed, **keywords
+        )
+
+        assert np.array_equal(loaded.best_model_image, products.best_model_image)
+
+
 def test_a_finished_fit_is_reused_only_on_the_same_products(project, monkeypatch):
     def no_fit(**kwargs):
         raise AssertionError("the finished fit was fitted again")

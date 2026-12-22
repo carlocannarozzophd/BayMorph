@@ -548,7 +548,9 @@ same products into `<outputs.root>/<object.name>/fits/`, with a section
 it read, the sky, the noise, the gain and the PSF. A sampler checkpoint and the
 completion marker carry those identities: a fit is never resumed or reused on
 other products. `load_prepared_fit_products(config, model, project_root=...)`
-reads a fit back, only when its completion marker names the products it read.
+reads a fit back, only when its completion marker names the products it read
+and, unless `allow_other_configuration=True`, when `config` is the
+configuration it was made with.
 
 What the fit takes from the products: the pixels of the cutout less the level
 of the sky at the target position; the fitting mask; the sky scale; the

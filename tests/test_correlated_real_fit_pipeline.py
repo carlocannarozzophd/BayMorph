@@ -23,6 +23,8 @@ from baymorph.pipeline.real_fit import (
 )
 from baymorph.results import RealFitProducts
 
+from stand_in_fit import mark_saved_fit
+
 
 def test_build_image_problem_passes_correlated_kernel():
     """Problem builder must pass fixed correlation state to the factory."""
@@ -375,6 +377,7 @@ def test_fit_persistence_preserves_exact_noise_and_likelihood_metadata(
         "single_sersic",
         products,
     )
+    mark_saved_fit(config, "single_sersic", products)
 
     loaded = load_real_fit_products(
         config,

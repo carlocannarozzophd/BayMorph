@@ -11,6 +11,8 @@ from baymorph.pipeline.residual_maps import (
 )
 from baymorph.results import RealFitProducts
 
+from stand_in_fit import mark_saved_fit
+
 
 def _config(
     tmp_path,
@@ -99,6 +101,7 @@ def test_real_fit_round_trip_preserves_prepared_noise(
         "single_sersic",
         products,
     )
+    mark_saved_fit(config, "single_sersic", products)
 
     loaded = real_fit.load_real_fit_products(
         config,
