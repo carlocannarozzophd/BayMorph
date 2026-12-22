@@ -14,31 +14,36 @@ and the project follows Semantic Versioning in spirit.
 ## [0.8.0] - 2026-12-10
 
 This release changes how the fast mode searches the posterior: it makes many
-climbs from different starting points, some of them read from the image, stops
-when enough of them agree on the best solution, and calls a fit unreliable
-when they do not. It also makes a fast fit judge the precision of the ends of
-its credible intervals, and draw again once, with four times the draws, when
-they are not precise or, inside the domain in which this was developed,
-when its first draws are flagged. A Gaussian PSF now includes the response
-of the pixel, as an empirical PSF does, so a fit with a Gaussian PSF gives
-other values than before, and the FWHM read from a FITS header is converted
-to the Gaussian before the pixel. The release gives the widths that a
-large-scale sky field adds to the values of the fit of one image, validated
-so far for one simulated galaxy only, and adds the stages of the new
-preparation that follow the cutout, whose own rules change: the masks, the
-sky, the correlation of the noise, the gain and the PSF, from the stars of
-the image or from a model in a file. A fit now reads the stored products of
+climbs from different starting points, some of them read from the image,
+stops when enough of them agree on the best solution, and calls a fit
+unreliable when they do not. It also makes a fast fit judge the precision of
+the ends of its credible intervals, and draw again once, with four times the
+draws, when they are not precise or, inside the domain in which this was
+developed, when its first draws are flagged. A Gaussian PSF now includes the
+response of the pixel, as an empirical PSF does, so a fit with a Gaussian
+PSF gives other values than before, and the FWHM read from a FITS header is
+converted to the Gaussian before the pixel. The release gives the widths
+that a large-scale sky field adds to the values of the fit of one image,
+validated so far for one simulated galaxy only and, in a test on galaxies
+injected into other skies, too narrow for the radius and, on the real skies,
+for the flux too. It adds the stages of the new preparation that follow the
+cutout: the masks, the sky, the correlation of the noise, the gain and the
+PSF, from the stars of the image or from a model in a file; the rules of the
+cutout change too. One check of the gain failed: on simulated skies the gain
+from the level of the sky was 0.052 per cent too high on average, against a
+limit of 0.050 set before the check. A fit now reads the stored products of
 these stages, in either mode, with the order of the factorization of the
 noise that the noise stage chose, and checks after each fit the widths that
 this factorization reports; the stages and this fit are reached only from a
 script. A fit run from a configuration does not compare the half-maximum
 width of an empirical PSF with the range in which the rendering was
 validated; the PSF stage of the new preparation does, and stops outside it
-unless the limit is declared. A sky without noise stored in double
-precision now has a scale of 0 on every platform, and a star of a PSF made
-from the stars is no longer lost when its centre lies in a pixel next to
-that of its listed position. Some code, configurations and products must be
-updated: see "Upgrading from 0.7.1" below.
+unless the limit is declared. A sky without noise stored in double precision
+now has a scale of 0 on every platform, and a star of a PSF made from the
+stars is no longer lost when its centre lies in a pixel next to that of its
+listed position. BayMorph now requires Astropy 8.0.3 or later, and some
+code, configurations and products must be updated: see "Upgrading from
+0.7.1" below.
 
 ### Added
 
@@ -77,9 +82,9 @@ updated: see "Upgrading from 0.7.1" below.
   and the command line are unchanged.
 * The diagnostics of a fast fit record its search under `search`: the climbs
   and those that converged, those that led to the best maximum (`hits`), the
-  different maxima, the rounds, the challenges, whether the search is sure and
-  why, and `missed_share`, the share of climbs that the best solution, if it was
-  missed, may still have (95 %).
+  distinct maxima, the rounds, the challenges, whether the search is sure and
+  why, and `missed_share`, the 95 % upper limit on the share of climbs that
+  would have found a better solution, if the search missed one.
 * An inference problem can help the search of the fast mode through five new
   methods of `InferenceProblem`, whose defaults say nothing:
   `whitened_residuals`, `signal_to_noise` and `whitened_derivatives`, with
@@ -190,7 +195,9 @@ updated: see "Upgrading from 0.7.1" below.
   every phase within 0.05 px, where an offset that the noise of a kernel
   made from the stars explains warns instead of stopping; and the
   half-maximum width against the domain in which the rendering was
-  validated. A PSF is then compared with the stars of the image
+  validated, 2.50 to 3.61 px, outside which the stage stops unless
+  `accept_outside_domain` is declared, which the record keeps as a
+  limitation. A PSF is then compared with the stars of the image
   (`check_psf_against_stars`) by its size, two shears and the light of its
   wings, each mode passing, failing or inconclusive. Only the size mode
   stops a PSF: when it fails, and, for a PSF from a file, when it is
@@ -398,6 +405,13 @@ updated: see "Upgrading from 0.7.1" below.
     local smooth light still lowers the gain at very high signal to noise, and
     the detector, which is isotropic, misses charge-transfer trails and faint
     unmasked columns, which act along one axis.
+  - One check of the gain failed. On 200 simulated skies about a faint galaxy,
+    the gain from the level of the sky, `sky.level / sky.scale**2`, came out too
+    high by 0.052 per cent on average (standard error 0.013), above the limit of
+    0.050 per cent set before the check; the scale of the sky came out too low
+    by 0.027 per cent, within its limit of 0.030. The limit was not changed, and
+    the gain is not corrected. From one image to another this gain scatters by
+    0.18 per cent.
 
 ### Changed
 
@@ -409,26 +423,31 @@ updated: see "Upgrading from 0.7.1" below.
   4 from the prior, 2 of these from one random point each and 2 from the best
   of 128; for a problem that proposes no starts, all 8 from the prior. With a
   Gaussian likelihood a climb is a least-squares fit on the whitened
-  residuals. Once 24 climbs converged, every different maximum of a model with
-  several components, up to 8, is challenged by climbs from the same solution
-  with two components exchanged and with its faintest component drawn again.
-  The search is sure, and stops, when at least 24 climbs converged, at least 4
-  of them led to the best maximum, its challenge found nothing higher and no
-  point evaluated anywhere is better than that maximum by more than 0.5 in the
-  logarithm of the posterior; it stops in any case after `fit.fast.starts`
-  climbs, whose default goes from 4 to 64. `fit.fast.scan` is now the number
-  of points of the prior examined in every round. Two new flags make a fit
-  unreliable: `search_not_sure`, when the climbs ended before the search was
-  sure, and `better_point_than_modes`, when a point of the search or of the
-  draws is better than the modes kept by more than 0.5. The priors, the
+  residuals. Once 24 climbs have converged, every distinct maximum of a model
+  with several components, up to 8, is challenged by climbs from the same
+  solution with two components exchanged and with its faintest component drawn
+  again. The search is sure, and stops, when at least 24 climbs converged, at
+  least 4 of them led to the best maximum, its challenge found nothing higher
+  and no point evaluated anywhere is better than that maximum by more than 0.5
+  in the logarithm of the posterior; it stops in any case after
+  `fit.fast.starts` climbs, whose default goes from 4 to 64. `fit.fast.scan` is
+  now the number of points of the prior examined in every round. Two new flags
+  make a fit unreliable: `search_not_sure`, when the climbs ended before the
+  search was sure, and `better_point_than_modes`, when a point of the search or
+  of the draws is better than the modes kept by more than 0.5. The priors, the
   likelihood and the precision rule do not change with the search. On 37
   simulated galaxies of several components kept out of its development, every
-  search was sure and ended on the right solution. On the 19 of them that the
-  former search also fitted, it took 0.37 times the evaluations (median), and
-  the former one was wrong once. Being sure is evidence and not proof: the
-  Fitting guide gives the chance that a better solution is missed, and says
-  why the best solution of a model that does not describe the galaxy may not
-  be the galaxy.
+  search was sure and ended on the right solution, although 28 of the 37 fits
+  were unreliable, because their draws failed a check or because they had a
+  second solution. On the 19 of them that the former search also fitted, the
+  new one took 0.37 times the evaluations of the likelihood (median; the
+  approximate renders of its derivatives are not counted), and the former one
+  was wrong once. Being sure is evidence and not proof: the Fitting guide gives
+  the chance that a better solution is missed, and says why the best solution
+  of a model that does not describe the galaxy may not be the galaxy. On a
+  large image a climb needs more memory than the former search, about 100 bytes
+  for each pixel and each parameter in every worker process: lower
+  `fit.fast.execution.processes` when the memory is short.
 * A fast fit whose approximation was adapted to fewer than 10 effective draws
   per parameter is unreliable, with the new flag `adapted_from_few_draws`: its
   draws can miss a part of the posterior while their Pareto shape looks good.
@@ -484,7 +503,6 @@ updated: see "Upgrading from 0.7.1" below.
   include the pixel, is refused. A FWHM given with `--gaussian-fwhm-pixels`
   or `gaussian_fwhm_pixels` is the Gaussian before the pixel and is written
   as given.
-
 * The cutout stage of the new preparation, `resolve_cutout`, reached only from
   a script like the rest of `baymorph.preparation`, is now at version 4
   (`CUTOUT_VERSION`). It detects the sources in one pass, as version 3 did,

@@ -179,9 +179,9 @@ BayMorph seen through a PSF with sub-pixel kernels, under the correlated
 likelihood with the nearest-neighbour factorization, and None otherwise. A
 model of your own that adds up several galaxies, each about its own centre,
 gets them too when a method `observed_sources()` returns the sources that its
-`render(shape)` adds up. They
-come from an approximate render and only direct the steps of a climb: every
-value of the likelihood comes from the exact one.
+`render(shape)` adds up. The derivatives come from an approximate render and
+only direct the steps of a climb: every value of the likelihood comes from the
+exact one.
 
 Which parameter is the flux, a size, the axis ratio, the position angle, the
 index or the centre of which component is declared by the model, in
@@ -345,6 +345,15 @@ fainter galaxies imaged from the ground and on the default path, where the
 pixels of the target are left out, it will often not vote: pass the route
 of the product or declare the gain.
 
+The gain from the level of the sky, `sky.level / sky.scale**2`, is the gain of
+the fit when a declaration names its route, `measured_sky`. It has a small bias,
+for which one check of this version failed: on 200 simulated skies about a faint
+galaxy it came out too high by 0.052 per cent on average (standard error 0.013),
+above the limit of 0.050 per cent set before the check. The scale of the sky came
+out too low by 0.027 per cent (standard error 0.006), within its limit of 0.030.
+The limit was not changed, and the gain is not corrected. The bias is less than a
+third of the scatter of this gain from one image to another, 0.18 per cent.
+
 The `record` of each stage's result says what it measured and decided, and
 `product()` returns it for the product store; the `warnings` of every stage
 say what to check before a fit.
@@ -356,9 +365,9 @@ of high Sérsic index and of low surface brightness against the noise of the
 sky, that radius can lie inside its effective radius, and the cutout then
 leaves out much of its outer light. On simulated skies with the PSF and a
 model of the noise of a DECam coadd, and a large-scale field of 1 or 10
-percent of the sky variance, three galaxies of index 4.3 to 5.8 whose light
+per cent of the sky variance, three galaxies of index 4.3 to 5.8 whose light
 fell below one sky scale within 0.8 to 0.9 effective radii came out of a fit
-in the fast mode with an effective radius 29 to 51 percent too small, their
+in the fast mode with an effective radius 29 to 51 per cent too small, their
 flux and index too small with it, and the fast mode called all three fits
 reliable. A fixed cutout reaching three effective radii made two of these
 errors smaller without removing them, and left the third unchanged. For a
@@ -433,7 +442,7 @@ the floor of the stars. The package exports 39 names:
 
 | Name | Description |
 | --- | --- |
-| `psf_from_file(declarations, *, project_root, image_pixel_scale, resampling, ...)` | The PSF from a model in a FITS file, whose content `PSFFile` declares: what the file holds besides the optics (`PIXEL_RESPONSES`), its sampling (`SAMPLINGS`), its normalisation (`NORMALISATIONS`), its centre, its orientation (`ROTATIONS`) and where its wings come from (`WINGS`). `image_resampling(opened)` reads from the opening whether the image was resampled, and returns `"unknown"` when its header does not tell, which `psf_from_file` refuses until `resampling` is declared (`RESAMPLINGS`). `wings_from_stars` rescales the wings of a PSF to the profile of the stars that `star_profile` measures, out to the `reach` of the file, the radius out to which a file padded with zeros holds the PSF, and blends that profile in beyond it, on every support when the reach is declared, per unit flux of the kernel itself in the window of the stars, so that the file enters only within its reach; the profile of the stars, which sit at random sub-pixel phases, is compared with the file's mean over the annulus of each of its rings, from the 121 phases of the kernel, not with its zero phase alone; a file that holds a sample exactly equal to zero within its reach, or, without a declared reach, where the stars are compared with it or the kernel takes it, stops the stage, which names the largest reach that leaves those zeros out. The route warns when setting the negative rings of that profile to zero adds more than 1e-3 of the flux, as the way from the stars does. A declared `far_wing` continues the PSF beyond the reach of the stars, on a support that may be larger than their profile, such as 257 px, from a published encircled energy that the caller gives with its source and its effective wavelength, or the reason none is given, for example a table of Sirianni et al. (2005, PASP 117, 1049); its amplitude is set so that the kernel holds the encircled energy at its start, and the route warns when the far wing and the kernel inside it differ there by more than a quarter in surface brightness. Every product records its flux convention, `flux_convention`, with the same keys in every case: with a far wing, the share `factor` of the flux in the reference aperture of the table that falls within the support, by which the fitted flux is divided in the reporting; with a declared `flux_reference`, its declared share as `factor`; otherwise `factor` None, and the fitted flux is the flux within the support, as for the way from the stars. |
+| `psf_from_file(declarations, *, project_root, image_pixel_scale, resampling, ...)` | The PSF from a model in a FITS file, whose content `PSFFile` declares: what the file holds besides the optics (`PIXEL_RESPONSES`), its sampling (`SAMPLINGS`), its normalisation (`NORMALISATIONS`), its centre, its orientation (`ROTATIONS`) and where its wings come from (`WINGS`). `image_resampling`, `wings_from_stars` and the declarations of the wings and of the flux are explained [below](#a-psf-from-a-file). |
 | `select_psf_stars(image, *, labels, excluded, sky_level, sky_scale, target, saturation_limit, settings, ...)` | The stars of the image for its PSF, with `StarSelectionSettings`, as a `StarSelection` that records the fate of every candidate; `SCREENS` names the point-source screens. |
 | `build_psf_from_stars(image, selection, *, labels, excluded, settings)` | The PSF from the stars, with `StarsBuildSettings`, which declare the gain and the correlation of the noise, as a `StarsBuild`: its `psf` and the state of its `fit`, which the checks read. |
 | `check_structure`, `check_centring`, `half_maximum_width`, `check_domain` | The checks that end both ways: the structure of the kernel; the centring of every phase within 0.05 px, an offset that the noise of a kernel made from the stars explains giving a warning; and the half-maximum width within the domain where the rendering was validated, `DOMAIN_LOW` to `DOMAIN_HIGH` px give or take `DOMAIN_TOLERANCE`, outside which the stage stops unless the limit is declared. A stop raises `PSFStageError`, with its cause, its numbers, its remedy and the record built so far. |
@@ -441,6 +450,42 @@ the floor of the stars. The package exports 39 names:
 | `psf_at_target(check, *, target, ...)` | The uncertainty of the size of the PSF at the target, from the scatter of the sizes of the stars, carried as its one-sided 80 per cent upper bound, and the mean size mode, with its standard error for a PSF from a file and without it for a PSF made from the stars, since that standard error holds the scatter already carried; for a PSF made from the stars, also the variance at the target of a plane through the sizes across the field and the change of that plane from the effective position of its kernel to the target. Each mode that does not pass is marked with whether that uncertainty holds it and whether the uncertainties of a result must still carry it; those uncertainties read these kept modes alone. |
 | `psf_variants(source, *, check=None, seed=None, splits=50)`, `jackknife_sd(values, kind, n, d=None)` | The variants of a PSF, and the standard deviation that the PSF carries into a result measured with each of them. |
 | `ImagePSF`, `StarProfile`, `as_empirical_psf`, `psf_from_product`, `PSF_STAGE`, `PSF_VERSION`, `DEFAULT_SUPPORT` | The product; the azimuthal profile of the stars; the empirical PSF of a fit; the product rebuilt from the store and checked again; the name and the version of the stage; and the side of the kernel, 129 px by default. |
+
+### A PSF from a file
+
+`image_resampling(opened)` reads from the opening whether the image was
+resampled, and returns `"unknown"` when its header does not tell, which
+`psf_from_file` refuses until `resampling` is declared (`RESAMPLINGS`).
+
+`wings_from_stars` rescales the wings of a PSF to the profile of the stars that
+`star_profile` measures, out to the `reach` of the file, the radius out to
+which a file padded with zeros holds the PSF, and blends that profile in beyond
+it, on every support when the reach is declared, per unit flux of the kernel
+itself in the window of the stars, so that the file enters only within its
+reach; the profile of the stars, which sit at random sub-pixel phases, is
+compared with the file's mean over the annulus of each of its rings, from the
+121 phases of the kernel, not with its zero phase alone; a file that holds a
+sample exactly equal to zero within its reach, or, without a declared reach,
+where the stars are compared with it or the kernel takes it, stops the stage,
+which names the largest reach that leaves those zeros out.
+
+The route warns when setting the negative rings of that profile to zero adds
+more than 1e-3 of the flux, as the way from the stars does.
+
+A declared `far_wing` continues the PSF beyond the reach of the stars, on a
+support that may be larger than their profile, such as 257 px, from a published
+encircled energy that the caller gives with its source and its effective
+wavelength, or the reason none is given, for example a table of Sirianni et al.
+(2005, PASP 117, 1049); its amplitude is set so that the kernel holds the
+encircled energy at its start, and the route warns when the far wing and the
+kernel inside it differ there by more than a quarter in surface brightness.
+
+Every product records its flux convention, `flux_convention`, with the same
+keys in every case: with a far wing, the share `factor` of the flux in the
+reference aperture of the table that falls within the support, by which the
+fitted flux is divided in the reporting; with a declared `flux_reference`, its
+declared share as `factor`; otherwise `factor` None, and the fitted flux is the
+flux within the support, as for the way from the stars.
 
 ## Fitting the products of the new preparation
 

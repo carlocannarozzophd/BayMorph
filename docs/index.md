@@ -124,6 +124,9 @@ ones, and why they serve that aim.
   `evidence` samples the posterior and computes the evidence. `fast` gives
   an approximate posterior in minutes, without evidence, and flags it when
   it fails its checks ([Fitting](guide/FITTING.md#the-inference-mode)).
+  Since version 0.8.0 `fast` looks for the best solution from many starting
+  points, and flags a fit in which [too few of them
+  agree](guide/FITTING.md#the-search-of-the-fast-mode).
   *Why:* a posterior should be quick to get, while the choice between models
   still rests on the evidence.
 
@@ -132,10 +135,12 @@ ones, and why they serve that aim.
 - **A new preparation of the image**, from the FITS file to the image that
   the fit reads: the cutout, the masks of the other sources, the sky and the
   inputs of the noise model, and the PSF from the stars or from a model of
-  the PSF in a file. Its stages, and a fit of their stored products in
-  either mode, are in the package and run from a script
-  ([API](reference/API.md#the-stages-of-the-new-preparation)); the runner
-  and the command line do not use them yet. *Why:* ideally, any image should
+  the PSF in a file. [Its
+  stages](reference/API.md#the-stages-of-the-new-preparation), and [a fit of
+  their stored
+  products](reference/API.md#fitting-the-products-of-the-new-preparation) in
+  either mode, are in the package and run from a script; the runner and the
+  command line do not use them yet. *Why:* ideally, any image should
   reach the final result. The observation advisor is there to make that
   work, so that the fit itself can stay strict.
 - **A trained proposal for the fast mode** (simulation-based inference), a

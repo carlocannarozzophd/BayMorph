@@ -125,12 +125,14 @@ LaTeX unless `BAYMORPH_USETEX=0` is set (see
 
 - One kernel describes the whole image: a PSF that changes across the field
   is not modelled.
-- A fit run from a configuration does not compare the half-maximum width of
-  the empirical PSF with the range in which the rendering of BayMorph was
-  validated, 2.50 to 3.61 pixels, and a Gaussian PSF whose FWHM lies outside
-  2 to 6 pixels only raises a warning. The PSF stage of the new preparation
-  checks that width and stops outside the range unless the limit is
-  declared (`accept_outside_domain`).
+- A fit run from a configuration does not check the half-maximum width of the
+  empirical PSF against the range in which the rendering of BayMorph was
+  validated, 2.50 to 3.61 pixels. This width is the diameter of the circle with
+  the area of the region where the effective PSF lies above half its peak; the
+  two widths in `psf_metadata.json` are measured in other ways. The PSF stage of
+  the new preparation checks the half-maximum width, and stops outside the range
+  unless the limit is declared (`accept_outside_domain`).
+- A Gaussian PSF whose FWHM lies outside 2 to 6 pixels only raises a warning.
 - The screen needs at least six stars with a peak signal-to-noise of 30,
   and they must stand out from the sources just larger than them. Barely
   resolved galaxies, 5 to 16 per cent larger than the stars, stop it in

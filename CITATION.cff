@@ -22,7 +22,8 @@ abstract: >-
   BayMorph is a Python package for Bayesian morphological modelling of
   astronomical images. It provides configuration-driven workflows for image
   preparation, empirical PSF construction, Sérsic profile fitting, Bayesian
-  inference using nested sampling, and diagnostic visualization.
+  inference by nested sampling or by a fast approximation of the posterior,
+  and diagnostic visualization.
 
 keywords:
   - astronomy
