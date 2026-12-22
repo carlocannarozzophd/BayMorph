@@ -14,13 +14,13 @@ from baymorph.analysis import (
     radial_bins,
     radial_profile_from_image,
 )
+from baymorph.analysis.posterior_profiles import equal_weight_samples
 from baymorph.analysis.radial_profiles import (
     radial_profile_statistics_from_image,
 )
 from baymorph.pipeline.diagnostics_common import (
     diagnostic_title as _diagnostic_title,
     object_label as _object_label,
-    posterior_samples as _posterior_samples,
     resolve_diagnostic_config,
 )
 from baymorph.pipeline.image_preparation import (
@@ -230,7 +230,7 @@ def _compute_posterior_profiles(
     )
 
     return compute_posterior_profile_bands(
-        posterior=_posterior_samples(
+        posterior=equal_weight_samples(
             fit.posterior,
         ),
         model_factory=sample_model_factory,
@@ -911,7 +911,7 @@ def _run_multi_observation_radial_profiles(
                 )
 
                 profile_bands = compute_posterior_profile_bands(
-                    posterior=_posterior_samples(
+                    posterior=equal_weight_samples(
                         fit.posterior
                     ),
                     model_factory=sample_model_factory,

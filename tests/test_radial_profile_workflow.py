@@ -1,32 +1,30 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
-from baymorph.pipeline.radial_profile import _posterior_samples
+from baymorph.pipeline.radial_profile import equal_weight_samples
 
 
 def test_posterior_samples_prefers_equal_weight_samples():
     posterior = SimpleNamespace(
-        posterior_samples=np.array([[1.0, 2.0]]),
+        equal_weight_samples=np.array([[1.0, 2.0]]),
         samples=np.array([[9.0, 9.0]]),
     )
 
-    result = _posterior_samples(posterior)
+    result = equal_weight_samples(posterior)
 
     assert np.array_equal(
         result,
-        posterior.posterior_samples,
+        posterior.equal_weight_samples,
     )
 
 
-def test_posterior_samples_falls_back_to_raw_samples():
+def test_posterior_samples_refuses_raw_samples():
+    # Their weights, if the object holds any, would be ignored.
     posterior = SimpleNamespace(
         samples=np.array([[3.0, 4.0]]),
     )
 
-    result = _posterior_samples(posterior)
-
-    assert np.array_equal(
-        result,
-        posterior.samples,
-    )
+    with pytest.raises(TypeError, match="equal weight"):
+        equal_weight_samples(posterior)

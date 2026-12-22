@@ -9,6 +9,7 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 
+from baymorph.analysis.posterior_profiles import equal_weight_samples
 from baymorph.models.geometry import parameter_periods
 from baymorph.pipeline.image_preparation import (
     load_image_preparation_products,
@@ -25,7 +26,6 @@ from baymorph.pipeline.outputs import (
 )
 from baymorph.pipeline.diagnostics_common import (
     fit_diagnostic_title as _fit_diagnostic_title,
-    posterior_samples,
     resolve_diagnostic_config,
 )
 from baymorph.pipeline.prior_config import (
@@ -35,8 +35,6 @@ from baymorph.pipeline.prior_config import (
 from baymorph.plotting import corner_plot
 from baymorph.results.samples import PosteriorSamples
 
-
-_posterior_samples = posterior_samples
 
 _DEPENDENT_COUPLINGS = (
     "hierarchical",
@@ -352,7 +350,7 @@ def run_corner_diagnostics(
         if fit.posterior is None:
             continue
 
-        samples = _posterior_samples(
+        samples = equal_weight_samples(
             fit.posterior
         )
         parameter_names = fit.posterior.parameter_names

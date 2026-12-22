@@ -232,7 +232,7 @@ def test_multi_observation_radial_profiles_use_detector_geometries(
         },
         observations=observation_fits,
         posterior=SimpleNamespace(
-            posterior_samples=np.asarray(
+            equal_weight_samples=np.asarray(
                 [
                     [
                         2.5,

@@ -9,6 +9,23 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
+### Changed
+
+* `compute_posterior_profile_bands`, the corner plot and the radial profiles
+  refuse an object that holds samples without saying that they have equal
+  weights, such as the result of a sampler. They read its weighted samples as
+  if they had equal weights: for a posterior of 1.00 ± 0.07 in a prior from 0
+  to 8 the three percentiles of the profile were 1.3, 4.0 and 6.7. An
+  `InferenceResult`, a `PosteriorSamples`, any object with
+  `equal_weight_samples` and an array of samples of equal weight are read as
+  before.
+
+### Upgrading
+
+* In code that calls `compute_posterior_profile_bands` with the result of a
+  sampler, pass its samples of equal weight, for example `samples_equal()` of
+  a Dynesty result, or a `PosteriorSamples` with the samples and the weights.
+
 ---
 
 ## [0.8.0] - 2026-12-22

@@ -31,47 +31,46 @@ class PosteriorProfileResult:
     components: dict[str, ProfileBand]
 
 
-def _as_samples_array(
-    posterior,
-) -> np.ndarray:
-    """Return a two-dimensional equal-weight posterior sample array.
+def equal_weight_samples(posterior) -> np.ndarray:
+    """Return the samples of equal weight of a posterior, one row per sample.
 
-    Posterior containers exposing an equal-weight representation are
-    preferred over backend-native weighted samples. Raw arrays remain
-    supported and are interpreted as already equal-weight samples.
+    Parameters
+    ----------
+    posterior : InferenceResult, PosteriorSamples, object or array-like
+        A fit or its posterior, or any object with an ``equal_weight_samples``
+        attribute. An array is read as samples that have equal weights already.
+
+    Returns
+    -------
+    ndarray
+        Samples with shape ``(n_samples, n_parameters)``.
+
+    Raises
+    ------
+    TypeError
+        If the object neither has ``equal_weight_samples`` nor is an array.
+        The result of a sampler, for instance, holds weighted samples, whose
+        percentiles would be wrong without the weights.
+    ValueError
+        If the samples are not a non-empty two-dimensional array of finite
+        values.
     """
-    nested_posterior = getattr(
-        posterior,
-        "posterior",
-        None,
-    )
+    nested = getattr(posterior, "posterior", None)
 
-    if (
-        nested_posterior is not None
-        and hasattr(
-            nested_posterior,
-            "equal_weight_samples",
-        )
-    ):
-        posterior = nested_posterior.equal_weight_samples
-
-    elif hasattr(
-        posterior,
-        "equal_weight_samples",
-    ):
+    if hasattr(nested, "equal_weight_samples"):
+        posterior = nested.equal_weight_samples
+    elif hasattr(posterior, "equal_weight_samples"):
         posterior = posterior.equal_weight_samples
-
-    elif hasattr(
-        posterior,
-        "posterior_samples",
+    elif not (
+        hasattr(posterior, "__array__") or isinstance(posterior, (list, tuple))
     ):
-        posterior = posterior.posterior_samples
-
-    elif hasattr(
-        posterior,
-        "samples",
-    ):
-        posterior = posterior.samples
+        raise TypeError(
+            f"A {type(posterior).__name__} object does not give samples of equal "
+            "weight, and the weights of its samples would be ignored. Pass an "
+            "InferenceResult, a PosteriorSamples, an object with an "
+            "equal_weight_samples attribute, or a two-dimensional array of "
+            "samples of equal weight."
+        )
 
     samples = np.asarray(
         posterior,
@@ -98,6 +97,7 @@ def _as_samples_array(
         )
 
     return samples
+
 
 def _select_sample_indices(
     n_samples: int,
@@ -208,8 +208,11 @@ def compute_posterior_profile_bands(
 
     Parameters
     ----------
-    posterior : object or array-like
-        Posterior samples or a posterior container exposing ``samples``.
+    posterior : InferenceResult, PosteriorSamples, object or array-like
+        The posterior, read by :func:`equal_weight_samples`: a fit, its
+        posterior, any object with an ``equal_weight_samples`` attribute, or a
+        two-dimensional array of samples of equal weight. Any other object is
+        refused.
     model_factory : callable
         Callable accepting one posterior sample and returning a model exposing
         ``render_components``.
@@ -237,7 +240,7 @@ def compute_posterior_profile_bands(
         Posterior percentile bands for the total galaxy profile and each
         named component.
     """
-    samples = _as_samples_array(
+    samples = equal_weight_samples(
         posterior
     )
 

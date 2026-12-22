@@ -175,7 +175,7 @@ def test_a_dependent_parameter_needs_the_weighted_posterior(
     config = _config(tmp_path, "hierarchical")
     posterior = _posterior(build_multi_observation_parameter_layout(config))
     stub = SimpleNamespace(
-        posterior_samples=posterior.equal_weight_samples,
+        equal_weight_samples=posterior.equal_weight_samples,
         parameter_names=posterior.parameter_names,
     )
     monkeypatch.setattr(

@@ -98,7 +98,7 @@ def test_multi_observation_corner_uses_joint_posterior_and_joint_path(
     ]
 
     posterior = SimpleNamespace(
-        posterior_samples=np.asarray(
+        equal_weight_samples=np.asarray(
             [
                 [
                     10.0,
@@ -186,7 +186,7 @@ def test_multi_observation_corner_uses_joint_posterior_and_joint_path(
         captured[
             "parameters"
         ],
-        posterior.posterior_samples.T,
+        posterior.equal_weight_samples.T,
     )
 
     assert captured[
@@ -226,7 +226,7 @@ def test_multi_observation_corner_accepts_mapping_of_joint_results(
     monkeypatch,
 ):
     posterior = SimpleNamespace(
-        posterior_samples=np.asarray(
+        equal_weight_samples=np.asarray(
             [
                 [
                     1.0,

@@ -134,50 +134,6 @@ def resolve_diagnostic_config(
     )
 
 
-def posterior_samples(posterior):
-    """Return equal-weight posterior samples from a result-like object.
-
-    Accepts an ``InferenceResult`` (through its ``posterior`` attribute), a
-    ``PosteriorSamples`` container, or a plain array-like of samples. The
-    equal-weight samples are a derived visualization product; the weighted
-    samples remain the statistical source of truth.
-    """
-    nested_posterior = getattr(
-        posterior,
-        "posterior",
-        None,
-    )
-
-    if (
-        nested_posterior is not None
-        and hasattr(
-            nested_posterior,
-            "equal_weight_samples",
-        )
-    ):
-        return nested_posterior.equal_weight_samples
-
-    if hasattr(
-        posterior,
-        "equal_weight_samples",
-    ):
-        return posterior.equal_weight_samples
-
-    if hasattr(
-        posterior,
-        "posterior_samples",
-    ):
-        return posterior.posterior_samples
-
-    if hasattr(
-        posterior,
-        "samples",
-    ):
-        return posterior.samples
-
-    return posterior
-
-
 def object_label(
     config: Mapping[str, Any],
 ) -> str | None:

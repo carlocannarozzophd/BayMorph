@@ -198,7 +198,7 @@ def _joint_fit() -> SimpleNamespace:
     return SimpleNamespace(
         model_name="single_sersic",
         posterior=SimpleNamespace(
-            posterior_samples=np.asarray(
+            equal_weight_samples=np.asarray(
                 [
                     [2.0, 0.5],
                     [2.5, 0.6],
