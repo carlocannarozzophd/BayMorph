@@ -30,8 +30,9 @@ class ParameterCalibration:
     mean and median errors use the truth moved by whole periods next to the
     median, ``truth_on_branch``, and both coverages treat the interval as an
     arc of the circle, which contains the truth when one of its
-    representatives lies in it. The rank is unchanged: on the declared range
-    it is a valid calibration statistic for any fixed cut.
+    representatives lies in it. The rank is taken on the declared range, where
+    it is a valid calibration statistic for any fixed cut, with the truth moved
+    by whole periods onto that range.
     """
 
     parameter: str
@@ -138,8 +139,10 @@ def calibration_from_inference_result(
         )
 
         entry = periodic.get(name)
-        # The samples of the mean and of the 95 % interval.
+        # The samples of the mean and of the 95 % interval, and the truth of
+        # the rank.
         located = samples
+        ranked_truth = float(truth_value)
 
         if entry is None:
             posterior_median = weighted_quantile(
@@ -160,13 +163,17 @@ def calibration_from_inference_result(
             interval_68 = (float(summary["q16"]), float(summary["q84"]))
             period = float(entry["period"])
             constrained = bool(summary["constrained"])
+            lower = float(entry["lower"])
             # The mean and the 95 % interval on the branch of the summary.
             located = periodic_branch_values(
                 samples,
                 weights,
                 period=period,
-                lower=float(entry["lower"]),
+                lower=lower,
             )
+            # The samples lie on the declared range, and so must the truth,
+            # whichever turn it is written on.
+            ranked_truth -= period * np.floor((ranked_truth - lower) / period)
 
         posterior_mean = float(
             np.sum(weights * located)
@@ -180,7 +187,7 @@ def calibration_from_inference_result(
             posterior_rank=weighted_posterior_rank(
                 samples,
                 weights,
-                float(truth_value),
+                ranked_truth,
             ),
             interval_68=interval_68,
             interval_95=weighted_credible_interval(

@@ -9,7 +9,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import yaml
+from scipy.stats import norm
 
+from baymorph.fitting.parameters import ParameterSet
 from baymorph.results import InferenceResult, PosteriorSamples
 from baymorph.validation import (
     MultiObservationGroundTruth,
@@ -262,7 +264,9 @@ def test_preparation_free_campaign_uses_direct_problem_and_pocomc(
     monkeypatch,
 ):
     campaign = _campaign(tmp_path)
-    problem = object()
+    problem = SimpleNamespace(
+        parameter_layout=SimpleNamespace(parameter_set=ParameterSet([]))
+    )
     captured = {}
 
     class FakeCase:
@@ -325,6 +329,54 @@ def test_preparation_free_campaign_uses_direct_problem_and_pocomc(
     case_dir = tmp_path / "preparation_free" / "noise-000"
     assert (case_dir / "preparation_free_inputs.npz").exists()
     assert (case_dir / "joint_inference_result.npz").exists()
+
+
+def test_preparation_free_campaign_compares_an_angle_on_the_circle(
+    tmp_path,
+    monkeypatch,
+):
+    """A posterior and its truth on the two sides of the end of the range.
+
+    The truth lies 0.02 rad above -pi/2, and the posterior, 0.05 rad wide, is
+    centred 0.04 rad below it, that is 0.02 rad below pi/2. Read on a line,
+    its median would lie 3.05 rad away from the truth.
+    """
+    angle = -0.5 * np.pi + 0.02
+    truth = replace(
+        _truth(), parameters={**_truth().parameters, "position_angle": angle}
+    )
+    campaign = replace(_campaign(tmp_path), truth=truth, n_cases=1)
+
+    def fake_make_sampler(config, *, problem):
+        def fit(**kwargs):
+            names = list(problem.parameter_names)
+            offsets = norm.ppf((np.arange(4001) + 0.5) / 4001)
+            samples = np.array([truth.parameter(name) for name in names])
+            samples = samples + 1.0e-6 * offsets[:, None]
+            samples[:, names.index("position_angle")] = (
+                np.mod(angle - 0.04 + 0.05 * offsets + 0.5 * np.pi, np.pi)
+                - 0.5 * np.pi
+            )
+            return InferenceResult(
+                posterior=PosteriorSamples(
+                    samples=samples, weights=np.ones(4001), parameter_names=names
+                ),
+                diagnostics={"calls": 1},
+            )
+
+        return SimpleNamespace(fit=fit)
+
+    monkeypatch.setattr(
+        multi_observation_preparation_free, "make_sampler", fake_make_sampler
+    )
+
+    # The case as it is run, and as it is read back from its files.
+    for result in (campaign.run_case(0), campaign.load_case(0)):
+        recovery = result.parameter("position_angle")
+
+        assert result.metadata["periods"] == {"position_angle": np.pi}
+        assert recovery.bias == pytest.approx(-0.04, abs=1.0e-3)
+        assert recovery.covered is True
 
 
 def test_preparation_free_campaign_records_construction_failures(

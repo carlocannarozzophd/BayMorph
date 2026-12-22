@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
+import pytest
 import yaml
 
 from baymorph.validation import (
@@ -229,3 +232,60 @@ def test_workspace_preserves_explicit_sampler_contract(
         "mode"
         not in joint["fit"]["sampler"]
     )
+
+
+@pytest.mark.parametrize(
+    "name", ["position_angle__g", "position_angle__h", "re_arcsecs", "flux"]
+)
+def test_a_truth_parameter_outside_the_contract_is_refused(tmp_path, name):
+    """It changed one image, or was ignored, depending on the name and the order.
+
+    The angle is shared in the contract, so a value for the image ``g`` alone
+    has no place in it, and neither has one for an image that does not exist,
+    a misspelt name or a shared flux beside those of the images.
+    """
+    truth = make_truth()
+    truth = replace(truth, parameters={name: 1.2, **truth.parameters})
+
+    with pytest.raises(ValueError, match=f"The truth holds {name}, which"):
+        MultiObservationValidationWorkspace(tmp_path / "cases").write_case("a", truth)
+
+    assert not (tmp_path / "cases").exists()
+
+
+def test_an_image_whose_name_ends_like_another_keeps_its_own_parameters(tmp_path):
+    from astropy.io import fits
+
+    truth = make_truth()
+    # The same image twice, without noise, with another flux.
+    image = replace(truth.observations["g"], noise_metadata={"sigma": 0.0})
+    other = replace(image, metadata={**image.metadata, "seed": 33})
+    truth = replace(
+        truth,
+        observations={**truth.observations, "g": image, "hst__g": other},
+        parameters={
+            **truth.parameters,
+            "flux__hst__g": 2.0 * truth.parameter("flux__g"),
+            "background_level__hst__g": 0.0,
+        },
+    )
+    MultiObservationValidationWorkspace(tmp_path).write_case("a", truth)
+
+    galaxy, brighter = (
+        fits.getdata(tmp_path / "a" / "input" / f"{name}.fits") - 100.0
+        for name in ("g", "hst__g")
+    )
+
+    assert galaxy.max() > 1.0
+    np.testing.assert_allclose(brighter, 2.0 * galaxy, atol=1.0e-9)
+
+
+def test_a_relative_root_gives_files_with_absolute_paths(tmp_path, monkeypatch):
+    """The files of the images live in ``configs``, whose paths have an anchor."""
+    monkeypatch.chdir(tmp_path)
+    joint = MultiObservationValidationWorkspace("cases").write_case("a", make_truth())
+    observation = yaml.safe_load((joint.parent / "configs" / "g.yaml").read_text())
+
+    assert joint == tmp_path / "cases" / "a" / "joint.yaml"
+    assert observation["data"]["image_path"] == str(joint.parent / "input" / "g.fits")
+    assert observation["outputs"]["root"] == str(joint.parent / "runs" / "g")

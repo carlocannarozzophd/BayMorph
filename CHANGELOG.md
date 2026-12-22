@@ -89,6 +89,18 @@ and the project follows Semantic Versioning in spirit.
   the total flux. Over 300 profiles the largest error of a pixel is 4.7e-5,
   for a compact and flat profile, and 1.6e-6 for an axis ratio of at least 0.5
   and an effective radius of at least 1 px.
+* The preparation-free validation campaigns, that of the simulation-based
+  calibration included, record the period of the position angle, so its error
+  is taken on the circle: over 60 simulated cases with posteriors 0.05 rad
+  wide the scatter of the error was 0.39 rad instead of 0.04. The rank of a
+  true angle no longer depends on the half turn on which it is written. Results
+  saved by earlier versions keep the linear error.
+* The workspace of the joint validation cases takes the owner of each
+  parameter from the parameter layout, as the fit does, instead of reading it
+  from the end of its name, and refuses a truth that holds a parameter outside
+  the recovery contract. A value of the shared position angle for one image
+  alone changed that image or not, depending on the order of the entries, and
+  one for an image that does not exist was ignored.
 
 ### Upgrading
 

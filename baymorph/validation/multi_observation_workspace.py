@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,14 +14,51 @@ from astropy.wcs import WCS
 
 from baymorph.validation.workspace import validate_case_id
 from baymorph.fitting.model_factories import ObservedModelFactory
+from baymorph.fitting.multi_observation import (
+    MultiObservationParameterLayout,
+)
 from baymorph.models.geometry import get_model_geometry
 from baymorph.observation.model_parameter_transforms import (
     SkyModelParameterTransform,
+)
+from baymorph.pipeline.multi_observation_config import (
+    build_multi_observation_parameter_layout,
 )
 from baymorph.simulation.psf import GaussianPSF
 from baymorph.validation.multi_observation_truth import (
     MultiObservationGroundTruth,
 )
+
+
+def layout_config(
+    truth: MultiObservationGroundTruth,
+    *,
+    parameter_config: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return the configuration of the parameter layout of one joint case.
+
+    ``parameter_config`` is its ``fit.multi_observation.parameters``, by default
+    the recovery contract of :class:`MultiObservationValidationWorkspace`.
+    """
+    parameters = (
+        MultiObservationValidationWorkspace._parameter_config(truth)
+        if parameter_config is None
+        else dict(parameter_config)
+    )
+
+    return {
+        "observations": {
+            observation_name: {"config_path": f"{observation_name}.yaml"}
+            for observation_name in truth.observations
+        },
+        "fit": {
+            "models": [truth.model_name],
+            "multi_observation": {
+                "parameter_frame": "sky",
+                "parameters": parameters,
+            },
+        },
+    }
 
 
 @dataclass(frozen=True)
@@ -61,8 +99,8 @@ class MultiObservationValidationWorkspace:
         of the truth plus the position of the observation among the
         observations, as the noise campaign numbers the seeds of one case.
         A case whose seeds are missing or repeated, or whose truth lies
-        outside the priors of the recovery contract, is refused before any
-        file is written.
+        outside the priors of the recovery contract or holds a parameter that
+        the contract does not have, is refused before any file is written.
         """
         case_id = self._validate_case_id(
             case_id
@@ -96,6 +134,29 @@ class MultiObservationValidationWorkspace:
         )
         parameter_config = self._parameter_config(
             truth
+        )
+        layout = build_multi_observation_parameter_layout(
+            layout_config(
+                truth,
+                parameter_config=parameter_config,
+            )
+        )
+        names = layout.parameter_set.names
+        unknown = sorted(
+            set(truth.parameters).difference(
+                names
+            )
+        )
+
+        if unknown:
+            raise ValueError(
+                f"The truth holds {', '.join(unknown)}, which the recovery "
+                "contract does not have and the images would ignore. Its "
+                f"parameters are {', '.join(names)}."
+            )
+
+        routed_parameters = layout.route(
+            truth.parameters
         )
 
         input_dir.mkdir(
@@ -175,13 +236,8 @@ class MultiObservationValidationWorkspace:
                 geometry=geometry,
             )
 
-            local_parameters = self._observation_parameters(
-                truth,
-                name,
-            )
-
             detector_parameters = transform(
-                local_parameters
+                routed_parameters[name]
             )
 
             psf_fwhm = float(
@@ -449,36 +505,6 @@ class MultiObservationValidationWorkspace:
         return seeds
 
     @staticmethod
-    def _observation_parameters(
-        truth: MultiObservationGroundTruth,
-        observation: str,
-    ) -> dict[str, float]:
-        """Return local sky-frame parameters for one observation."""
-        parameters = {}
-
-        for name, value in truth.parameters.items():
-            suffix = (
-                f"__{observation}"
-            )
-
-            if name.endswith(
-                suffix
-            ):
-                parameters[
-                    name[: -len(suffix)]
-                ] = float(
-                    value
-                )
-            elif "__" not in name:
-                parameters[
-                    name
-                ] = float(
-                    value
-                )
-
-        return parameters
-
-    @staticmethod
     def _parameter_config(
         truth: MultiObservationGroundTruth,
     ) -> dict[str, Any]:
@@ -492,6 +518,7 @@ class MultiObservationValidationWorkspace:
         observations = tuple(
             truth.observations
         )
+        global_name = MultiObservationParameterLayout.global_name
 
         def uniform(
             lower,
@@ -510,11 +537,11 @@ class MultiObservationValidationWorkspace:
                     name: uniform(
                         0.5
                         * truth.parameter(
-                            f"flux__{name}"
+                            global_name("flux", name)
                         ),
                         1.5
                         * truth.parameter(
-                            f"flux__{name}"
+                            global_name("flux", name)
                         ),
                     )
                     for name in observations
@@ -585,11 +612,11 @@ class MultiObservationValidationWorkspace:
                 "priors": {
                     name: uniform(
                         truth.parameter(
-                            f"background_level__{name}"
+                            global_name("background_level", name)
                         )
                         - 20.0,
                         truth.parameter(
-                            f"background_level__{name}"
+                            global_name("background_level", name)
                         )
                         + 20.0,
                     )
@@ -619,7 +646,9 @@ class MultiObservationValidationWorkspace:
         for name, specification in parameters.items():
             if specification["coupling"] == "independent":
                 priors = {
-                    f"{name}__{observation}": prior
+                    MultiObservationParameterLayout.global_name(
+                        name, observation
+                    ): prior
                     for observation, prior in specification["priors"].items()
                 }
             else:

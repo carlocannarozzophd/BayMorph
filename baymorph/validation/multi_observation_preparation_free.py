@@ -13,6 +13,7 @@ from astropy.wcs import WCS
 
 from baymorph.fitting import ObservedModelFactory, make_sampler
 from baymorph.fitting.multi_observation_problem import MultiObservationInferenceProblem
+from baymorph.fitting.parameters import periodic_parameter_ranges
 from baymorph.fitting.representations import RepresentationFactory
 from baymorph.likelihood import GaussianImageLikelihood
 from baymorph.likelihood.multi_observation import MultiObservationLikelihood
@@ -32,6 +33,7 @@ from baymorph.validation.multi_observation_truth import (
 )
 from baymorph.validation.multi_observation_workspace import (
     MultiObservationValidationWorkspace,
+    layout_config,
 )
 from baymorph.validation.recovery import RecoveryResult
 
@@ -110,7 +112,7 @@ def build_preparation_free_multi_observation_case(
         )
 
     parameter_layout = build_multi_observation_parameter_layout(
-        _layout_config(
+        layout_config(
             truth,
             parameter_config=parameter_config,
         )
@@ -285,6 +287,14 @@ class PreparationFreeMultiObservationNoiseCampaign(MultiObservationNoiseCampaign
 
         runtime_seconds = perf_counter() - start
 
+        # The statistics of a periodic parameter need its period and range,
+        # which the fits of a configuration record in the same way.
+        parameters = case.problem.parameter_layout.parameter_set
+        periodic = periodic_parameter_ranges(parameters)
+
+        if periodic:
+            inference_result.diagnostics["periodic_parameters"] = periodic
+
         try:
             self._save_result(index, inference_result, identity)
         except Exception as exc:
@@ -410,30 +420,3 @@ def _noise_seed(
             f"noise seed for observation {observation!r}."
         )
     return int(seed)
-
-
-def _layout_config(
-    truth: MultiObservationGroundTruth,
-    *,
-    parameter_config: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Return the minimal production layout config for direct validation."""
-    parameters = (
-        MultiObservationValidationWorkspace._parameter_config(truth)
-        if parameter_config is None
-        else dict(parameter_config)
-    )
-
-    return {
-        "observations": {
-            observation_name: {"config_path": f"{observation_name}.yaml"}
-            for observation_name in truth.observations
-        },
-        "fit": {
-            "models": [truth.model_name],
-            "multi_observation": {
-                "parameter_frame": "sky",
-                "parameters": parameters,
-            },
-        },
-    }

@@ -230,6 +230,18 @@ def test_the_calibration_compares_a_periodic_truth_on_the_branch() -> None:
     assert abs(summarize_calibration([case])["theta"]["median_error_mean"]) < 0.05
 
 
+@pytest.mark.parametrize("turns", [0, 1, -2])
+def test_the_rank_does_not_depend_on_the_turn_of_the_truth(turns: int) -> None:
+    """A posterior on the truth has it at its median, however it is written."""
+    centre = 2.0 - np.pi
+    result = _result(_wrapped(centre, 0.05))
+    truth = {"theta": centre + turns * np.pi}
+    case = calibration_from_inference_result(case_id="c", result=result, truth=truth)
+
+    assert case.parameters["theta"].posterior_rank == pytest.approx(0.5, abs=1.0e-3)
+    assert case.parameters["theta"].truth == truth["theta"]
+
+
 def test_the_representative_lies_within_half_a_period_of_the_reference() -> None:
     rng = np.random.default_rng(5)
 
