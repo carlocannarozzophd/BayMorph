@@ -533,7 +533,8 @@ def load_config(path: str | Path) -> dict[str, Any]:
     FileNotFoundError
         If the YAML file does not exist.
     ValueError
-        If the YAML file is empty.
+        If the file is empty or is not valid YAML. The message names the file
+        and the line at which the reading stopped.
     TypeError
         If the YAML top level is not a mapping.
     """
@@ -542,8 +543,15 @@ def load_config(path: str | Path) -> dict[str, Any]:
     if not path.exists():
         raise FileNotFoundError(f"Config file not found: {path}")
 
-    with path.open("r") as f:
-        config = yaml.safe_load(f)
+    with path.open("r", encoding="utf-8") as f:
+        try:
+            config = yaml.safe_load(f)
+        except (yaml.YAMLError, UnicodeDecodeError) as exc:
+            # The message of PyYAML, with its lines and columns, on one line.
+            reason = " ".join(str(exc).split())
+            raise ValueError(
+                f"Config file {path} is not valid YAML: {reason}"
+            ) from exc
 
     if config is None:
         raise ValueError(f"Config file is empty: {path}")
@@ -552,6 +560,58 @@ def load_config(path: str | Path) -> dict[str, Any]:
         raise TypeError("Config file must define a YAML mapping at top level.")
 
     return config
+
+
+def anchor_project_paths(
+    config: Mapping[str, Any], config_path: str | Path
+) -> dict[str, Any]:
+    """Return a configuration whose relative paths are read from its project.
+
+    A configuration file in a directory called ``configs`` belongs to the
+    project that holds this directory. Its output root, its image and its
+    curated mask, which defines the likelihood support, are then read from the
+    project directory, so that the same configuration works from any folder of
+    the project. :func:`load_resolved_config` applies this rule to every file
+    of one image; the joint configuration and the configuration of each of its
+    observations follow it too.
+
+    Parameters
+    ----------
+    config : mapping
+        Configuration loaded from ``config_path``.
+    config_path : str or pathlib.Path
+        File of the configuration.
+
+    Returns
+    -------
+    dict
+        The configuration with these relative paths made absolute; that of a
+        file in any other directory is returned with its paths as they are,
+        which are read from the working directory.
+    """
+    anchored = dict(config)
+    directory = Path(config_path).expanduser().resolve().parent
+
+    if directory.name != "configs":
+        return anchored
+
+    for section_name, key in (
+        ("outputs", "root"),
+        ("data", "image_path"),
+        ("data", "mask_path"),
+    ):
+        section = anchored.get(section_name)
+        value = section.get(key) if isinstance(section, Mapping) else None
+
+        if (
+            isinstance(value, (str, Path))
+            and str(value).strip()
+            and not Path(value).expanduser().is_absolute()
+        ):
+            path = (directory.parent / value).resolve()
+            anchored[section_name] = {**section, key: str(path)}
+
+    return anchored
 
 
 def _validate_psf_builder_radii(construction: dict[str, Any]) -> None:
@@ -2158,6 +2218,10 @@ def resolve_runtime_config(
 def load_resolved_config(path: str | Path) -> dict[str, Any]:
     """Load, validate, and resolve a BayMorph YAML configuration.
 
+    The relative paths of a file in a directory called ``configs`` are read
+    from its project (:func:`anchor_project_paths`), so every function that
+    takes the path of a configuration finds the same files.
+
     Parameters
     ----------
     path : str or pathlib.Path
@@ -2168,7 +2232,7 @@ def load_resolved_config(path: str | Path) -> dict[str, Any]:
     dict
         Resolved configuration dictionary.
     """
-    return resolve_config(load_config(path))
+    return resolve_config(anchor_project_paths(load_config(path), path))
 
 
 def deep_update(base: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:

@@ -156,6 +156,32 @@ def test_a_corrupt_fits_file_is_a_runtime_error(
     assert capsys.readouterr().err.startswith("baymorph: error: ")
 
 
+@pytest.mark.parametrize(
+    ("content", "place"),
+    [
+        (b"object:\n  name: x\n data: [1, 2\n", "line 3, column 2"),
+        ("object:\n  name: S\u00e9rsic\n".encode("latin-1"), "position 17"),
+    ],
+)
+def test_a_configuration_that_is_not_yaml_is_a_runtime_error(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes,
+    place: str,
+) -> None:
+    """The error names the file and the place, on one line."""
+    config_path = tmp_path / "analysis.yaml"
+    config_path.write_bytes(content)
+
+    assert main(["run", str(config_path)]) == 1
+
+    error = capsys.readouterr().err
+
+    assert error.startswith(f"baymorph: error: Config file {config_path} is not")
+    assert place in error
+    assert error.count("\n") == 1
+
+
 def test_a_usage_error_shows_the_usage_of_its_command(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

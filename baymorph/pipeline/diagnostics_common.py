@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from baymorph.pipeline.config import (
+    anchor_project_paths,
     load_config,
     load_resolved_config,
     resolve_config,
@@ -46,7 +47,9 @@ def resolve_diagnostic_config(
         ``base_dir`` for a mapping. A single-observation mapping returns
         the given ``base_dir``, or None. Single-observation configurations
         are resolved against BayMorph defaults; joint configurations are
-        returned raw.
+        returned raw. The relative paths of a file in a directory called
+        ``configs`` are read from its project
+        (:func:`baymorph.pipeline.config.anchor_project_paths`).
 
     Raises
     ------
@@ -77,7 +80,10 @@ def resolve_diagnostic_config(
 
         if "observations" in raw_config:
             return (
-                raw_config,
+                anchor_project_paths(
+                    raw_config,
+                    path,
+                ),
                 True,
                 path.parent,
             )

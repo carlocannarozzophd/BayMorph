@@ -11,6 +11,21 @@ and the project follows Semantic Versioning in spirit.
 
 ### Changed
 
+* Every function that takes the path of a configuration reads the relative
+  paths of a file in a `configs/` directory, its `outputs.root`,
+  `data.image_path` and `data.mask_path`, from the project directory, the
+  parent of `configs/`, as the runner and `baymorph run` do. They were read
+  from the working directory by the functions of `baymorph.pipeline`, such as
+  `run_real_fit_from_config`, and by a joint fit, for its own file and for
+  those of its images: a joint fit started from a notebook looked for its
+  images and wrote its products in another place than the fit of one of them
+  alone. `~` at the start of a joint `outputs.root` is now the home directory.
+  `make_multi_observation_config` writes absolute paths, as the files made for
+  one image already hold.
+* An entry of the joint `fit.likelihood` that differs from that of an
+  observation is refused, with both values. The likelihood of an observation,
+  where its effective gain is declared, takes the place of the joint one, so
+  the joint entry had no effect and nothing said so.
 * `compute_posterior_profile_bands`, the corner plot and the radial profiles
   refuse an object that holds samples without saying that they have equal
   weights, such as the result of a sampler. They read its weighted samples as
@@ -33,6 +48,9 @@ and the project follows Semantic Versioning in spirit.
   of an angle 25 widths away 0.87 instead of 25.2; near the end of the range an
   angle 5 widths away could have a distance of 153. Distances without a
   position angle, or with one far from the ends of its range, do not change.
+* A configuration file that is not valid YAML, of one image or of a joint fit,
+  gives an error on one line with the file, the line and the column.
+  `baymorph run` ended with a Python traceback.
 * A Sérsic profile whose centre lies 16 pixels or more outside the image is
   drawn. `SersicModel.render` and `make_observation` stopped with "did not
   converge", although nothing in such an image needs the refinement that had
@@ -45,6 +63,13 @@ and the project follows Semantic Versioning in spirit.
 
 ### Upgrading
 
+* A configuration in a `configs/` directory whose relative paths were written
+  for another working directory than the project, for a joint fit or for a
+  function of `baymorph.pipeline`, must be corrected, or made again; the
+  products of a fit that was started from another directory lie under that
+  directory.
+* Remove from the `fit.likelihood` of a joint configuration every entry that an
+  observation declares with another value.
 * In code that calls `compute_posterior_profile_bands` with the result of a
   sampler, pass its samples of equal weight, for example `samples_equal()` of
   a Dynesty result, or a `PosteriorSamples` with the samples and the weights.

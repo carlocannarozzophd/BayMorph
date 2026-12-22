@@ -39,10 +39,12 @@ class MultiObservationValidationWorkspace:
                 "Validation workspace root must be a directory."
             )
 
+        # The files of a case hold absolute paths: a relative one, in a file of
+        # its configs folder, would be read from the folder of the case.
         object.__setattr__(
             self,
             "root",
-            root,
+            root.resolve(),
         )
 
     def write_case(

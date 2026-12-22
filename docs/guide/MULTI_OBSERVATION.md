@@ -91,8 +91,12 @@ Parameters not listed in `shared` are `independent`. `prior_bounds` gives
 uniform priors; parameters without one keep their defaults, and a parameter
 with no default, such as the flux, must have one, as must a shared
 `re_arcsec`. The function writes `configs/joint/g.yaml`,
-`configs/joint/r.yaml` and `configs/joint/joint.yaml`. `joint_output_path`
-names another joint file. The joint file must not be the file of an image,
+`configs/joint/r.yaml` and `configs/joint/joint.yaml`, with absolute paths of
+the images and of the output root, so that the fit runs from any directory.
+In files written by hand a relative path is read as in the configuration of
+one image: from the project directory when the file lives in `configs/`, and
+otherwise from the working directory. `joint_output_path` names another joint
+file. The joint file must not be the file of an image,
 as it would be for an image named `joint` with the default joint file: such
 a call is refused before any file is written. A prior that the fit would
 refuse, such as an axis ratio below 0.25 in an image with an empirical PSF
@@ -143,7 +147,10 @@ a native sampler option, is refused before any work too, and so is an
 unknown entry of its `fit.sampler` or `fit.likelihood`, by the rules of the
 fit of one image (see the [configuration reference](../reference/CONFIGURATION.md)):
 a native sampler option goes under `fit.sampler.init` or
-`fit.sampler.run`.
+`fit.sampler.run`. The `fit.likelihood` of an image, where its effective gain
+is declared, takes the place of that of the joint file, so an entry of the
+joint one that differs from the one of an image is refused rather than
+ignored.
 
 To make a parameter hierarchical, write `coupling: hierarchical` with one
 `prior`, the prior of each image's value. For `coupling: wavelength`, also

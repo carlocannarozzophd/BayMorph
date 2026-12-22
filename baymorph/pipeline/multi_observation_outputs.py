@@ -44,7 +44,7 @@ def multi_observation_output_dir(
     )
 
     return (
-        Path(root)
+        Path(root).expanduser()
         / str(analysis_name)
     )
 

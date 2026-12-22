@@ -1257,6 +1257,69 @@ def test_joint_likelihood_rejects_estimator_settings():
         )
 
 
+def _write_observations_with_a_gain(tmp_path: Path) -> None:
+    """Write two images whose likelihood declares only their effective gain."""
+    for band in ("g", "r"):
+        (tmp_path / f"{band}.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "object": {"name": f"target_{band}"},
+                    "data": {"image_path": f"data/{band}.fits"},
+                    "outputs": {"root": "runs"},
+                    "fit": {
+                        "likelihood": {
+                            "type": "correlated_gaussian",
+                            "effective_gain": {"source": "absent"},
+                        }
+                    },
+                }
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"include_normalization": False}, "include_normalization is False.* is True"),
+        (
+            {"factorization": {"type": "nearest_neighbor", "max_neighbors": 48}},
+            "factorization.max_neighbors is 48.* is 24",
+        ),
+        (
+            {"factorization": {"min_conditional_variance": 1.0e-6}},
+            "min_conditional_variance is 1e-06.* is not declared",
+        ),
+        ({"type": "cash"}, "type is 'cash'.* is 'correlated_gaussian'"),
+    ],
+)
+def test_a_joint_likelihood_entry_without_effect_is_refused(
+    tmp_path: Path, entry: dict, message: str
+):
+    """The block of an observation, with its gain, replaces the joint one."""
+    _write_observations_with_a_gain(tmp_path)
+    config = _multi_observation_config()
+    config["fit"]["likelihood"] = {"type": "correlated_gaussian", **entry}
+
+    with pytest.raises(ValueError, match=f"{message}.*observation 'g'"):
+        resolve_multi_observation_observation_configs(config, base_dir=tmp_path)
+
+
+def test_a_joint_likelihood_that_agrees_with_the_observations_is_kept(tmp_path: Path):
+    _write_observations_with_a_gain(tmp_path)
+    config = _multi_observation_config()
+    config["fit"]["likelihood"] = {
+        "type": "correlated-gaussian",
+        "include_normalization": True,
+        "factorization": {"type": "nearest_neighbor", "max_neighbors": 24},
+    }
+
+    resolved = resolve_multi_observation_observation_configs(
+        config, base_dir=tmp_path
+    )
+
+    assert resolved["g"]["fit"]["likelihood"]["effective_gain"] == {"source": "absent"}
+
+
 def test_joint_likelihood_cannot_declare_a_common_gain():
     """AD-047 requires each observation to declare its own gain."""
     config = _multi_observation_config()

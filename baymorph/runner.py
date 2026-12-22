@@ -15,6 +15,7 @@ from baymorph.pipeline import (
     run_simulation_from_config,
 )
 from baymorph.pipeline.config import (
+    anchor_project_paths,
     load_config,
     load_resolved_config,
     normalize_inference_mode,
@@ -217,7 +218,10 @@ class BayMorphRunner:
             if self.workflow_mode == "single":
                 self.config = load_resolved_config(self.config_path)
             else:
-                self.config = dict(raw_config)
+                self.config = anchor_project_paths(raw_config, self.config_path)
+
+            if self.config_path.parent.name == "configs":
+                self.project_root = self.config_path.parent.parent
         else:
             raw_config = dict(config)
             self.workflow_mode = _workflow_mode_from_config(raw_config)
@@ -226,14 +230,6 @@ class BayMorphRunner:
                 self.config = resolve_config(raw_config)
             else:
                 self.config = raw_config
-
-        if (
-            self.workflow_mode == "single"
-            and self.config_path is not None
-            and self.config_path.parent.name == "configs"
-        ):
-            self.project_root = self.config_path.parent.parent
-            self._anchor_project_paths()
 
         self.verbose = bool(verbose)
 
@@ -263,38 +259,6 @@ class BayMorphRunner:
             Initialized workflow runner.
         """
         return cls(config, verbose=verbose)
-
-    def _anchor_project_paths(self) -> None:
-        """Anchor primary relative paths to the discovered project root.
-
-        The output root, the image and the curated mask, which defines the
-        likelihood support, are read from the project directory, so that the
-        same configuration works from any folder of the project.
-        """
-        if self.project_root is None:
-            return
-
-        for section_name, key in (
-            ("outputs", "root"),
-            ("data", "image_path"),
-            ("data", "mask_path"),
-        ):
-            section = self.config.get(section_name)
-
-            if not isinstance(section, dict):
-                continue
-
-            value = section.get(key)
-
-            if value is None:
-                continue
-
-            path_value = Path(value).expanduser()
-
-            if path_value.is_absolute():
-                continue
-
-            section[key] = str((self.project_root / path_value).resolve())
 
     @property
     def is_multi_observation(self) -> bool:

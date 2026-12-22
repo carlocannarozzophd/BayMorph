@@ -692,7 +692,10 @@ def test_multi_observation_config_accepts_sampler_name(
 def test_multi_observation_config_resolves_likelihood_per_observation(
     tmp_path: Path,
 ) -> None:
-    """Global likelihood applies unless an observation overrides it."""
+    """The joint likelihood applies to an observation that declares none.
+
+    An observation that declares its own must agree with every joint entry.
+    """
     first_fits = tmp_path / "g.fits"
     second_fits = tmp_path / "r.fits"
 
@@ -712,31 +715,45 @@ def test_multi_observation_config_resolves_likelihood_per_observation(
         "type": "correlated_gaussian",
         "include_normalization": False,
     }
-    observation_override = {
-        "type": "cash",
-        "include_data_term": True,
+    observation_block = {
+        **global_likelihood,
+        "effective_gain": {"source": "absent"},
     }
 
     output_dir = tmp_path / "configs"
 
-    joint = make_multi_observation_config(
-        observations,
-        target_positions={
-            "g": "center",
-            "r": "center",
-        },
-        parameters=_sky_parameters(
-            observations
-        ),
-        output_dir=output_dir,
-        likelihood=global_likelihood,
-        outputs_root=tmp_path / "runs",
-        observation_options={
-            "r": {
-                "likelihood": observation_override,
+    def make(observation_likelihood):
+        return make_multi_observation_config(
+            observations,
+            target_positions={
+                "g": "center",
+                "r": "center",
             },
-        },
-    )
+            parameters=_sky_parameters(
+                observations
+            ),
+            output_dir=output_dir,
+            likelihood=global_likelihood,
+            outputs_root=tmp_path / "runs",
+            observation_options={
+                "r": {
+                    "likelihood": observation_likelihood,
+                },
+            },
+        )
+
+    # A value of the joint block that an observation would not use is refused,
+    # before any file is written.
+    for conflicting in (
+        {"type": "cash", "include_data_term": True},
+        {"type": "correlated_gaussian", "effective_gain": {"source": "absent"}},
+    ):
+        with pytest.raises(ValueError, match="fit.likelihood.*observation 'r'"):
+            make(conflicting)
+
+    assert not output_dir.exists()
+
+    joint = make(observation_block)
 
     assert joint["fit"]["likelihood"] == global_likelihood
 
@@ -746,14 +763,18 @@ def test_multi_observation_config_resolves_likelihood_per_observation(
     )
 
     # A correlated block takes the fixed factorization of AD-047.
+    factorization = {
+        "type": "nearest_neighbor",
+        "max_neighbors": 24,
+    }
     assert resolved["g"]["fit"]["likelihood"] == {
         **global_likelihood,
-        "factorization": {
-            "type": "nearest_neighbor",
-            "max_neighbors": 24,
-        },
+        "factorization": factorization,
     }
-    assert resolved["r"]["fit"]["likelihood"] == observation_override
+    assert resolved["r"]["fit"]["likelihood"] == {
+        **observation_block,
+        "factorization": factorization,
+    }
 
 
 def test_multi_observation_config_forwards_the_point_source_screen(

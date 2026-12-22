@@ -38,6 +38,7 @@ from baymorph.pipeline.psf_candidate_screen import (
     POINT_SOURCE_SCREEN_RULES,
 )
 from baymorph.pipeline.multi_observation_config import (
+    _require_joint_likelihood_used,
     _warn_untested_gaussian_fwhms,
     build_multi_observation_parameter_layout,
     resolve_multi_observation_observation_configs,
@@ -1083,8 +1084,10 @@ def make_multi_observation_config(
         Explicit inference-backend configuration. If omitted, the standard
         resolved BayMorph sampler configuration is reused.
     likelihood : mapping, optional
-        Joint image-likelihood configuration. The default is a normalized
-        Gaussian image likelihood.
+        Joint image-likelihood configuration, which holds no effective gain.
+        The default is the normalized correlated Gaussian likelihood. Only an
+        observation without a likelihood of its own takes it; an entry that
+        differs from the one an observation uses is refused.
     outputs_root : str or pathlib.Path, default="runs"
         Shared output root for observation preparation and joint products.
     overwrite : bool, default=False
@@ -1147,6 +1150,9 @@ def make_multi_observation_config(
     if parameter_frame == "sky":
         _validate_sky_frame_wcs(normalized_observations)
 
+    # The paths written are absolute, as in the file of one image, so that the
+    # fit finds the images wherever it is run from.
+    outputs_root = Path(outputs_root).expanduser().resolve()
     output_dir = Path(output_dir)
 
     joint_path = (
@@ -1183,6 +1189,9 @@ def make_multi_observation_config(
             psf_type=str(options.get("psf_type", "empirical")),
             gaussian_fwhm_pixels=options.get("gaussian_fwhm_pixels"),
             psf_point_source_screen=options.get("psf_point_source_screen"),
+        )
+        observation_configs[name]["data"]["image_path"] = str(
+            normalized_observations[name].resolve()
         )
         psf_notes[name] = notes[0] if notes else None
 
@@ -1227,7 +1236,7 @@ def make_multi_observation_config(
             }
             for name in observation_names
         },
-        "outputs": {"root": str(Path(outputs_root)), "analysis_name": analysis_name},
+        "outputs": {"root": str(outputs_root), "analysis_name": analysis_name},
         "fit": {
             "models": [str(model_name)],
             "likelihood": likelihood_config,
@@ -1244,6 +1253,14 @@ def make_multi_observation_config(
 
     # Validate the complete statistical contract before creating any YAML file.
     layout = build_multi_observation_parameter_layout(joint_config)
+
+    for name, observation_config in observation_configs.items():
+        if "likelihood" in observation_config["fit"]:
+            _require_joint_likelihood_used(
+                likelihood_config,
+                resolve_config(observation_config)["fit"]["likelihood"],
+                observation=name,
+            )
 
     # The priors must keep the validated domains of the PSF of each
     # observation, as when the joint configuration is read.

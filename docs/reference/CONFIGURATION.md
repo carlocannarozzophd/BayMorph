@@ -191,7 +191,9 @@ never fitted:
 Both sky sources require the sky level to be at least ten times the prepared
 sky scale; a smaller ratio means that the level is not a sky or was already
 subtracted, and the gain must then be declared. In a joint fit each
-observation declares its own gain in its own `fit.likelihood`.
+observation declares its own gain in its own `fit.likelihood`, which takes the
+place of that of the joint configuration: an entry of the joint one that
+differs from it is refused.
 
 Every fit requires a completely normalized likelihood and is rejected before
 any product of the fit is written otherwise: `include_normalization: false`

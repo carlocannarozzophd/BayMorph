@@ -13,6 +13,7 @@ from baymorph.fitting.multi_observation import (
 )
 from baymorph.fitting.observation_covariates import wavelength_covariate
 from baymorph.fitting.parameters import Parameter
+from baymorph.likelihood.factory import normalize_likelihood_type
 from baymorph.models import get_model
 from baymorph.models.geometry import (
     parameter_periods,
@@ -26,6 +27,7 @@ from baymorph.pipeline.config import (
     _refuse_unknown_likelihood_entries,
     _require_psf_validated_support,
     _warn_untested_gaussian_fwhm,
+    anchor_project_paths,
     load_config,
     resolve_config,
     validate_sampler_config,
@@ -124,7 +126,9 @@ def resolve_multi_observation_observation_configs(
             config_path, observation, config_owners, "child configuration paths"
         )
 
-        raw_observation_config = load_config(config_path)
+        raw_observation_config = anchor_project_paths(
+            load_config(config_path), config_path
+        )
         observation_fit = raw_observation_config.get("fit", {})
 
         if not isinstance(observation_fit, Mapping):
@@ -176,6 +180,12 @@ def resolve_multi_observation_observation_configs(
             item["fit"]["likelihood"],
             f"Observation '{observation}' resolved fit.likelihood",
         )
+
+        if global_likelihood is not None:
+            _require_joint_likelihood_used(
+                global_likelihood, item["fit"]["likelihood"], observation=observation
+            )
+
         resolved[observation] = item
 
     _unique_resources(resolved)
@@ -193,6 +203,44 @@ def _joint_likelihood(value, context):
             f"{context} cannot define 'calibration': BayMorph fixes the "
             "sky-correlation estimator."
         )
+
+
+def _require_joint_likelihood_used(
+    joint: Mapping[str, Any],
+    used: Mapping[str, Any],
+    *,
+    observation: str,
+    section: str = "fit.likelihood",
+) -> None:
+    """Refuse an entry of the joint likelihood that an observation does not use.
+
+    The ``fit.likelihood`` of an observation, which declares its effective
+    gain, takes the place of the joint one, so an entry of ``joint`` that
+    differs from that of ``used``, the resolved block of the observation, would
+    have no effect, without a word. ``section`` names the block in the message.
+    """
+    for name, value in joint.items():
+        own = used.get(name)
+
+        if isinstance(value, Mapping) and isinstance(own, Mapping):
+            _require_joint_likelihood_used(
+                value, own, observation=observation, section=f"{section}.{name}"
+            )
+            continue
+
+        if section == "fit.likelihood" and name == "type":
+            value = normalize_likelihood_type(value)
+            own = normalize_likelihood_type(own)
+
+        if value != own:
+            found = f"is {own!r}" if name in used else "is not declared"
+            raise ValueError(
+                f"{section}.{name} is {value!r} in the joint configuration and "
+                f"{found} in that of observation {observation!r}, whose own "
+                "fit.likelihood is the one that the fit uses: the joint value "
+                "would have no effect. Declare it in the configuration of the "
+                "observation, or remove it from the joint configuration."
+            )
 
 
 def multi_observation_background_model(config: Mapping[str, Any]) -> str:

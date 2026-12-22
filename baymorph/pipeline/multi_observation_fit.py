@@ -34,7 +34,11 @@ from baymorph.pipeline.checkpoint_signing import (
     runtime_psf_checkpoint_signature as _runtime_psf_checkpoint_signature,
     write_json_atomic as _write_json_atomic,
 )
-from baymorph.pipeline.config import resolve_likelihood_config
+from baymorph.pipeline.config import (
+    anchor_project_paths,
+    load_config,
+    resolve_likelihood_config,
+)
 from baymorph.pipeline.image_preparation import load_image_preparation_products
 from baymorph.pipeline.likelihood_state import (
     RealFitLikelihoodState,
@@ -989,20 +993,16 @@ def _refuse_fast_mode(raw_config: Mapping[str, Any]) -> None:
 def _load_multi_observation_config(
     config: str | Path | Mapping[str, Any],
 ) -> tuple[dict[str, Any], Path]:
-    """Load a raw joint configuration and its path-resolution directory."""
+    """Load a raw joint configuration and its path-resolution directory.
+
+    The relative output root of a file in a directory called ``configs`` is
+    read from the project directory
+    (:func:`baymorph.pipeline.config.anchor_project_paths`).
+    """
     if isinstance(config, (str, Path)):
         path = Path(config)
 
-        if not path.exists():
-            raise FileNotFoundError(f"Multi-observation config file not found: {path}")
-
-        with path.open("r") as stream:
-            loaded = yaml.safe_load(stream)
-
-        if not isinstance(loaded, dict):
-            raise TypeError("Multi-observation YAML top level must be a mapping.")
-
-        return (loaded, path.parent)
+        return (anchor_project_paths(load_config(path), path), path.parent)
 
     if isinstance(config, Mapping):
         return (dict(config), Path.cwd())
