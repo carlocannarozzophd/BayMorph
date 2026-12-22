@@ -99,9 +99,11 @@ others. The 68.27 per cent region of two parameters is wider than their two
 intervals: for a Gaussian posterior it reaches 1.52 standard deviations along
 each parameter, and the ellipse of one standard deviation holds 39.35 per
 cent. The shaded intervals of the diagonal panels hold the same probabilities
-in one dimension, but between two quantiles: with two separate modes they
-shade the gap between them, which the contours leave out. State both
-definitions in the caption of the figure.
+in one dimension, but they are the central intervals of the tables, between two
+quantiles, also when the posterior has several solutions: they may then shade
+the empty gap between two of them, which the contours leave out. State both
+definitions in the caption of the figure, and say there that a gap is shaded
+when one is.
 
 The share is counted on the samples, so it is right whatever the shape of the
 posterior. The probability of the posterior itself inside a contour is as good

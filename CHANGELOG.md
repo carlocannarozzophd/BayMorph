@@ -81,7 +81,10 @@ and the project follows Semantic Versioning in spirit.
 * The panels of the corner plot hold its contours as well as the samples, so
   every contour closes unless it ends on a bound of the prior, and their ticks
   stay clear of the next panel. `fit.corner()` writes the ticks of `x0` and
-  `y0` without an offset, as the saved figure does.
+  `y0` without an offset, as the saved figure does. The documentation says
+  that the diagonal panels shade the central intervals of the tables also when
+  the posterior has several solutions, so they may shade the empty gap between
+  two of them.
 * In the figure of the radial profile each component keeps its colour, red,
   purple and olive in the order of the model: the colours moved when a median
   was zero or negative. The upper panel ends one dex below the faintest median

@@ -652,6 +652,11 @@ def corner_plot(
     standard deviations along each parameter, and the ellipse of one standard
     deviation holds 39.35 per cent.
 
+    The shaded intervals of the one-dimensional panels are central, between
+    two quantiles, as those of the tables, also when the posterior has several
+    solutions. They may then shade the empty gap between two of them, which
+    the contours leave out.
+
     The smoothing follows the correlation of the two parameters, so that the
     narrow ridge of two correlated ones is not widened: for a Gaussian
     posterior of any correlation up to 0.98 the area of the region is right
