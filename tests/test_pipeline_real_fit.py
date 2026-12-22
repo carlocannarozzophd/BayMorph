@@ -672,7 +672,10 @@ def _run_two_model_fit_for_comparison_test(
                 "single_sersic",
                 "double_sersic",
             ],
-            "priors": {},
+            "priors": {
+                model: _prior_config_with_explicit_fluxes(model)[model]
+                for model in ("single_sersic", "double_sersic")
+            },
             # The likelihood state is stubbed below as complete, so the test
             # stays on the comparison; the noise model has its own tests.
             "likelihood": {
@@ -755,7 +758,10 @@ def _run_two_model_fit_for_comparison_test(
                     "single_sersic",
                     "double_sersic",
                 )
-            }
+            },
+            "model_comparison": {
+                "bayes_factor": output_root / "bayes_factor.json",
+            },
         },
     )
     monkeypatch.setattr(
@@ -778,10 +784,7 @@ def _run_two_model_fit_for_comparison_test(
         "baymorph.pipeline.real_fit._execute_single_model_fit",
         lambda **kwargs: RealFitProducts(
             model_name=kwargs["model_name"],
-            posterior=SimpleNamespace(
-                logz=1.0,
-                logz_error=0.1,
-            ),
+            posterior=DummyPosterior(1.0, 0.1),
             best_parameters={},
             best_model_image=np.zeros((2, 2)),
             residual=np.zeros((2, 2)),
@@ -809,8 +812,8 @@ def _run_two_model_fit_for_comparison_test(
         lambda *args, **kwargs: None,
     )
     monkeypatch.setattr(
-        "baymorph.pipeline.real_fit.save_bayesian_model_comparison",
-        lambda config, comparison: saved_comparisons.append(comparison),
+        "baymorph.pipeline.real_fit.save_model_comparison",
+        lambda path, comparison, *, overwrite: saved_comparisons.append(comparison),
     )
 
     products = run_real_fit_from_config({})

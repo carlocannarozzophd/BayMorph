@@ -9,6 +9,23 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
+### Added
+
+* `fit.comparison.enabled: true` compares any two or more models of
+  `fit.models`; it accepted only `single_sersic` with `double_sersic`.
+  `model_comparison/bayes_factor.json` holds the Bayes factor of every pair of
+  them with its error, as `<model>_over_<model>` in alphabetical order, so the
+  entries of `double_sersic` over `single_sersic` keep their names, and
+  `ranking` lists the models against the one of largest evidence. The file also
+  holds the prior of every parameter of each model with its volume, the digests
+  of the inputs that the fits share, the digest of the configuration of each
+  fit, as its `COMPLETE.json` records it, the BayMorph source and the versions.
+  The priors of `baymorph.fitting.priors` give their volume in `volume`.
+* The result of every fit of one image records, in its provenance under
+  `inputs`, the digests of the data, the mask, the noise, the likelihood and
+  the PSF it was made with, and of the products of the new preparation that it
+  read.
+
 ### Changed
 
 * Every function that takes the path of a configuration reads the relative
@@ -53,6 +70,22 @@ and the project follows Semantic Versioning in spirit.
 
 ### Fixed
 
+* A finished fit is no longer reused when the preparation or the PSF was built
+  again with another result since it was made. The run returned the fit of the
+  earlier data as that of the present ones, because the completion marker
+  covers the configuration only, and compared its evidence with those of fits
+  made on the new products. It now stops with `FileExistsError`, before it
+  samples any model, and names the input that differs. The fit of the products
+  of the new preparation already refused such a fit.
+* `model_comparison/bayes_factor.json` follows `outputs.overwrite`. With
+  `false`, a saved comparison is replaced only by one that holds all its
+  evidences unchanged, with further models or not; a run that would lose it
+  stops before it samples. A new evidence fit of a model removes the comparison
+  that holds its earlier evidence, which used to stay beside the new fit when
+  that model was fitted alone.
+* A Bayes factor below exp(−700) is written as `null`, as one above exp(700)
+  already was, and its logarithm holds it. Below about exp(−745) it was written
+  as 0.
 * `EvidenceEstimate` refuses an infinite log-evidence; it refused only NaN.
 * `InferenceResult.mahalanobis_distance` measures a position angle, and the
   phase of the spiral arms, on the branch of its posterior and from the nearest
@@ -104,6 +137,9 @@ and the project follows Semantic Versioning in spirit.
 
 ### Upgrading
 
+* `save_bayesian_model_comparison`, in `baymorph.pipeline.real_fit`, is
+  replaced by `save_model_comparison`, in `baymorph.pipeline.outputs`, which
+  takes the path of the file and `overwrite`.
 * A configuration in a `configs/` directory whose relative paths were written
   for another working directory than the project, for a joint fit or for a
   function of `baymorph.pipeline`, must be corrected, or made again; the

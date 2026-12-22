@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+import json
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from baymorph.pipeline.checkpoint_signing import write_json_atomic
 from baymorph.pipeline.config import resolve_config
 
 
@@ -197,6 +199,91 @@ def remove_figures(figures: Iterable[Path]) -> list[Path]:
                 removed.append(figure)
 
     return removed
+
+
+def _compared_evidences(path: Path) -> dict[str, float] | None:
+    """Return the log-evidence of each model of a saved comparison of models.
+
+    None means that the file is not a comparison that can be read.
+    """
+    try:
+        return dict(json.loads(path.read_text(encoding="utf-8"))["logz"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def remove_model_comparison(path: Path, model_name: str) -> None:
+    """Remove a saved comparison of models that holds one of them.
+
+    A new fit replaces the evidence of its model, so a comparison made from
+    the earlier evidence must not stay beside it. A comparison of other models
+    is kept.
+    """
+    if path.exists() and model_name in (_compared_evidences(path) or {}):
+        path.unlink()
+
+
+def require_comparison_kept(
+    path: Path, logz: Mapping[str, float | None], *, overwrite: bool
+) -> None:
+    """Stop when a new comparison of models would lose the one already saved.
+
+    Without ``overwrite`` a saved comparison is replaced only by one that
+    holds each of its evidences unchanged: the same comparison made again, or
+    one with further models.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The file of the comparison.
+    logz : mapping
+        The log-evidence of every model of the new comparison, None for a
+        model whose fit is still to be read or made.
+    overwrite : bool
+        ``outputs.overwrite`` of the configuration.
+
+    Raises
+    ------
+    FileExistsError
+        If the saved comparison would be lost, or cannot be read.
+    """
+    if overwrite or not path.exists():
+        return
+
+    saved = _compared_evidences(path)
+
+    if saved is None:
+        found, remedy = "cannot be read", "Delete it"
+    else:
+        lost = sorted(
+            name
+            for name, value in saved.items()
+            if name not in logz or logz[name] not in (None, value)
+        )
+
+        if not lost:
+            return
+
+        found = f"holds evidences that the new one does not, those of {lost}"
+        remedy = (
+            "List these models in fit.models too, where their finished fits are "
+            "reused, delete the file"
+        )
+
+    raise FileExistsError(
+        f"The comparison of models {path} already exists and {found}: it is not "
+        f"replaced while outputs.overwrite is false. {remedy}, or use a new "
+        "object.name."
+    )
+
+
+def save_model_comparison(
+    path: Path, comparison: Mapping[str, Any], *, overwrite: bool
+) -> None:
+    """Write a comparison of models, as :func:`require_comparison_kept` allows."""
+    require_comparison_kept(path, comparison["logz"], overwrite=overwrite)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(path, comparison)
 
 
 def model_fit_paths(

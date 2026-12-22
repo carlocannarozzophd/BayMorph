@@ -89,7 +89,7 @@ evidence ([Trotta 2008][trotta2008]). The comparison is meaningful only if
 the two fits share
 
 - the same prepared image: the same cutout, mask and sky subtraction;
-- the same noise model, with the same inputs;
+- the same PSF and the same noise model, with the same inputs;
 - priors chosen before looking at the results.
 
 BayMorph requires every likelihood to be completely normalized, so its
@@ -97,6 +97,9 @@ evidences are absolute. Evidences obtained with different masks or cutouts
 are not comparable, and a mask chosen after looking at the residuals of a
 fit makes the comparison depend on that choice. Because the evidence
 depends on the prior volume, a prior must be reported with every evidence.
+The [file of the comparison](../reference/OUTPUT_FILES.md#model_comparison)
+holds the priors of every model and their volumes, and BayMorph writes it only
+for fits that share their data, mask, noise model and PSF.
 
 ## Checking a fit
 

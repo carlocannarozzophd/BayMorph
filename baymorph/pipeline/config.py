@@ -2004,16 +2004,14 @@ def resolve_config(config: dict[str, Any]) -> dict[str, Any]:
             "fit.comparison."
         )
 
-    if resolved["fit"]["comparison"]["enabled"] is True:
-        comparison_models = resolved["fit"]["models"]
-        expected_models = {"single_sersic", "double_sersic"}
-
-        if len(comparison_models) != 2 or set(comparison_models) != expected_models:
-            raise ValueError(
-                "Enabled single-band model comparison requires exactly "
-                "fit.models=['single_sersic', 'double_sersic'] in either "
-                "order."
-            )
+    if (
+        resolved["fit"]["comparison"]["enabled"] is True
+        and len(resolved["fit"]["models"]) < 2
+    ):
+        raise ValueError(
+            "fit.comparison compares the evidences of at least two models: list "
+            "them in fit.models, or set fit.comparison.enabled to false."
+        )
 
     resolved["object"] = dict(resolved["object"])
     resolved["data"] = dict(resolved["data"])

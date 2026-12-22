@@ -15,7 +15,7 @@ runs/galaxy/
 ├── fits/
 │   └── single_sersic/          one directory per fitted model
 │       └── fast/               the fit of the fast mode, when one was run
-└── model_comparison/           the Bayes factor, when enabled
+└── model_comparison/           the Bayes factors of the models, when enabled
 ```
 
 ## Beside the configuration
@@ -61,7 +61,7 @@ The directory also holds intermediate arrays used by the diagnostics.
 
 | File | Content |
 | --- | --- |
-| `posterior.npz` | the weighted posterior samples: the result of the fit; load it with `InferenceResult.load`. Beside the samples it holds their log-likelihood, the evidence when the fit computed one, the diagnostics of the fit and its provenance. The diagnostics include the prior-boundary diagnostics, the range and period of each periodic position angle (see [Results](../guide/RESULTS.md#parameter-estimates)) and, for a fast fit, the record of its search under `search` (see [Fitting](../guide/FITTING.md#the-search-of-the-fast-mode)). The provenance holds the sampler settings and, in the evidence mode, the seed used, its source and whether the fit resumed a checkpoint |
+| `posterior.npz` | the weighted posterior samples: the result of the fit; load it with `InferenceResult.load`. Beside the samples it holds their log-likelihood, the evidence when the fit computed one, the diagnostics of the fit and its provenance. The diagnostics include the prior-boundary diagnostics, the range and period of each periodic position angle (see [Results](../guide/RESULTS.md#parameter-estimates)) and, for a fast fit, the record of its search under `search` (see [Fitting](../guide/FITTING.md#the-search-of-the-fast-mode)). The provenance holds the sampler settings, in the evidence mode the seed used, its source and whether the fit resumed a checkpoint, and, under `inputs`, the digests of the data, the mask, the noise, the likelihood and the PSF of the fit |
 | `best_parameters.json` | the parameters of the sample of highest likelihood |
 | `fit_summary.json` | the observation, the goodness of fit, the evidence and how it was estimated, the noise model used (`likelihood`) and the prior-boundary diagnostics. `sampler` holds the sampler settings and, in the evidence mode, the seed used (`seed`), whether it was configured or drawn (`seed_source`), whether the fit resumed a checkpoint (`resumed_from_checkpoint`) and the number of processes (`execution.processes`). `inference` holds the inference mode and, for a fast fit, whether its approximation is reliable, its flags, the number of draws of the run it returns (`draws_total`), whether they were drawn again with four times the configured number (`extended`) and the largest ratio of its precision rule (`interval_precision`) |
 | `fit_summary.txt` | the same in short, as text: the inference mode and, for a fast fit, whether it is reliable, the likelihood, the goodness of fit, the evidence and the best parameters |
@@ -75,13 +75,14 @@ The directory also holds intermediate arrays used by the diagnostics.
 | `COMPLETE.json` | written when the other products of the fit are saved, before the figures. It records the model, the inference mode, the status of the fit (`complete`, or `unreliable` for a fast fit that failed its checks), the evidence, a digest of the configuration of the model, a hash of the BayMorph source, and the versions of Python, BayMorph, NumPy, SciPy, Astropy and Photutils |
 
 A later run reloads a finished fit, instead of fitting the model again, only
-when its `COMPLETE.json` records the same digest, source and versions; any
-other finished fit stops the run with `FileExistsError` unless
-`outputs.overwrite` is true. When a model is fitted again, its
-`COMPLETE.json` and its figures, in every format, are removed and its
-`config_resolved.yaml` is replaced once every check of the new fit has
-passed, just before the sampling; a fit refused by its checks leaves the
-earlier products as they were.
+when its `COMPLETE.json` records the same digest, source and versions, and its
+`posterior.npz` the digests of the same inputs, which change when the
+preparation or the PSF is built again with another result; any other finished
+fit stops the run with `FileExistsError` unless `outputs.overwrite` is true.
+When a model is fitted again, its `COMPLETE.json` and its figures, in every
+format, are removed and its `config_resolved.yaml` is replaced once every check
+of the new fit has passed, just before the sampling; a fit refused by its
+checks leaves the earlier products as they were.
 
 A fit of the fast mode is written to `fits/<model>/fast/`, so it never
 replaces the fit of the evidence mode of the same model. It writes the same
@@ -90,8 +91,36 @@ again from the beginning. It has no evidence. A fast fit that failed its
 checks is still written, with the status `unreliable` in its
 `COMPLETE.json`; see [Fitting](../guide/FITTING.md#the-inference-mode).
 
-With `fit.comparison.enabled`, `model_comparison/bayes_factor.json` holds the
-Bayes factor of `double_sersic` over `single_sersic`.
+## `model_comparison/`
+
+With `fit.comparison.enabled`, `bayes_factor.json` compares the models of
+`fit.models` by their evidences:
+
+| Entry | Content |
+| --- | --- |
+| `ranking` | the models from the largest evidence to the smallest, each with the logarithm of the Bayes factor of the best model over it, `log_bayes_factor_of_best`, and its error, `log_bayes_factor_error` |
+| `log_bayes_factor`, `bayes_factor` | the Bayes factor of every pair of models, as `<model>_over_<model>`, the two in alphabetical order. A Bayes factor above exp(700) or below exp(−700) is `null`, and its logarithm holds it |
+| `delta_logz`, `delta_logz_error` | the difference of the two log-evidences of every pair, as `<model>_minus_<model>`, which is the logarithm of the Bayes factor, and its error, the two errors added in quadrature |
+| `logz`, `logz_error`, `evidence_method`, `uncertainty_kind` | the log-evidence of each model, its error, the sampler that gave it and what its error is |
+| `priors` | for each model, the prior of every sampled parameter as the fit reads it, with its `volume` |
+| `inputs` | the digests of the inputs that the fits share: the data, the mask, the noise, the likelihood, the PSF and, for the fits of the products of the new preparation, those products |
+| `config_sha256`, `baymorph_source`, `runtime_versions` | the digest of the configuration of each fit, the hash of the BayMorph source and the versions, as in the `COMPLETE.json` of the fits |
+
+The volume of a prior is the inverse of its largest density: the width of a
+uniform prior and √(2π) σ for a normal one, in the units of the parameter, and,
+for a log-uniform one, whose density is that of the logarithm of the
+parameter, the logarithm of the ratio of its bounds; it is `null` for a beta
+prior whose density has no maximum. When the posterior lies well inside a
+uniform or a log-uniform prior, the evidence is inversely proportional to its
+volume, so a volume larger by a factor lowers the log-evidence of the model by
+the logarithm of that factor. The volumes have the units of their parameters,
+so the sums of their logarithms are not to be compared between two models.
+
+With `outputs.overwrite: false`, a saved comparison is replaced only by one
+that holds all its evidences unchanged, the same one or one with further
+models; a run that would lose it stops with `FileExistsError` before it
+samples. A new evidence fit of a model removes the comparison that holds its
+earlier evidence.
 
 ## Simulations
 

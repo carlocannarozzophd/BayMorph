@@ -80,8 +80,8 @@ shape.
   Rₑ of 2 to 5 px reaches it at a peak signal-to-noise of 7e3 to 1.6e4, one
   of n = 6 and Rₑ = 1 px at 1.2e3.
 - **Model comparison.** With `fit.comparison.enabled`, BayMorph computes the
-  Bayes factor of `double_sersic` over `single_sersic` on the same prepared
-  data, mask and likelihood.
+  Bayes factor between `double_sersic` and any other model fitted to the same
+  prepared data, mask, likelihood and PSF.
 - **Recovery and calibration.** No dedicated recovery or calibration
   campaign has been run for this model.
 

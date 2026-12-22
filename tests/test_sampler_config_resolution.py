@@ -265,8 +265,9 @@ def test_sampler_execution_override_is_preserved():
         "progress": False,
     }
 
-def test_enabled_comparison_requires_exact_scientific_model_pair():
-    """Single-band comparison must not silently accept another model set."""
+
+def test_an_enabled_comparison_needs_two_models():
+    """One model has nothing to be compared with."""
     config = _base_config()
     config["fit"] = {
         "models": [
@@ -280,19 +281,24 @@ def test_enabled_comparison_requires_exact_scientific_model_pair():
 
     with pytest.raises(
         ValueError,
-        match="requires exactly",
+        match="at least two models",
     ):
         resolve_config(config)
 
 
-def test_enabled_comparison_accepts_single_and_double_sersic():
-    """The frozen comparison pair must resolve successfully."""
+@pytest.mark.parametrize(
+    "models",
+    [
+        ["single_sersic", "double_sersic"],
+        ["single_sersic", "bulge_disk"],
+        ["bulge_disk", "single_sersic", "core_sersic"],
+    ],
+)
+def test_an_enabled_comparison_accepts_any_two_or_more_models(models):
+    """The fit compares every pair of the models of the configuration."""
     config = _base_config()
     config["fit"] = {
-        "models": [
-            "single_sersic",
-            "double_sersic",
-        ],
+        "models": models,
         "comparison": {
             "enabled": True,
             "metric": "bayes_factor",

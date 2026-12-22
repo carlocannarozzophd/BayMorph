@@ -620,6 +620,21 @@ def test_two_models_are_compared_and_both_fits_are_then_reused(
     assert record["bayes_factor"]["double_sersic_over_single_sersic"] == (
         pytest.approx(np.exp(delta), rel=1e-12)
     )
+    assert [row["model"] for row in record["ranking"]] == [
+        "single_sersic",
+        "double_sersic",
+    ]
+    assert record["config_sha256"] == {
+        name: marker["config_sha256"] for name, marker in markers.items()
+    }
+    assert set(record["inputs"]) == {
+        "data",
+        "likelihood",
+        "mask",
+        "noise",
+        "preparation",
+        "psf",
+    }
 
     written = comparison.read_bytes()
 

@@ -91,7 +91,7 @@ The models to fit are listed in `fit.models`; each is fitted in its own fit
 directory. Every flux needs a declared prior, and the other parameters have
 the default priors of the
 [Configuration reference](../reference/CONFIGURATION.md#priors).
-`fit.comparison.enabled` computes the Bayes factor of `double_sersic` over
-`single_sersic`, and requires that `fit.models` lists exactly these two. It
-needs the evidence, so the fast mode refuses it. BayMorph ranks models; it
+`fit.comparison.enabled` computes the Bayes factor of every pair of the
+models listed (see [Comparing models](../guide/FITTING.md#comparing-models)).
+It needs the evidence, so the fast mode refuses it. BayMorph ranks models; it
 never selects one for the user.

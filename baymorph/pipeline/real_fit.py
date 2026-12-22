@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
+import itertools
 import json
 import math
 import warnings
@@ -26,6 +28,12 @@ from baymorph.fitting import make_sampler
 from baymorph.fitting.image_problem import ImageInferenceProblem
 from baymorph.fitting.model_factories import ObservedModelFactory
 from baymorph.fitting.parameters import Parameter, ParameterSet
+from baymorph.fitting.priors import (
+    BetaPrior,
+    LogUniformPrior,
+    NormalPrior,
+    UniformPrior,
+)
 from baymorph.likelihood import CorrelatedGaussianImageLikelihood, make_likelihood
 from baymorph.likelihood.vecchia_gaussian import (
     VecchiaCorrelatedGaussianImageLikelihood,
@@ -71,7 +79,10 @@ from baymorph.pipeline.outputs import (
     pipeline_paths,
     remove_diagnostic_figures,
     remove_figures,
+    remove_model_comparison,
+    require_comparison_kept,
     save_fit_resolved_config,
+    save_model_comparison,
 )
 from baymorph.pipeline.prior_config import (
     parse_prior_config,
@@ -161,30 +172,71 @@ def _fit_models(
     products of the preparation that the runner makes, and
     :func:`run_real_fit_from_preparation`, on the products of the stages of
     the new preparation. ``outputs`` says where each model's products are,
-    how a finished fit is reused, and how the products, the completion
-    marker and the comparison of the models are written:
+    how a finished fit is reused, how the products and the completion marker
+    are written, and where the comparison of the models goes:
     :class:`_ConfiguredOutputs` or :class:`_PreparedOutputs`.
     """
-    all_products = {}
+    models = resolved["fit"]["models"]
+    comparison_cfg = resolved["fit"]["comparison"]
+    compared = len(models) > 1 and comparison_cfg["enabled"] is True
+    overwrite = bool(resolved["outputs"].get("overwrite", False))
+    inputs = _input_digests(
+        image_products,
+        psf=psf,
+        likelihood_cfg=likelihood_cfg,
+        likelihood_state=likelihood_state,
+        preparation=outputs.preparation,
+    )
+    model_configs = {name: outputs.model_config(resolved, name) for name in models}
+    fitted = {}
 
-    for model_name in resolved["fit"]["models"]:
-        model_config = outputs.model_config(resolved, model_name)
-        model_paths = outputs.paths(model_config, model_name)
-        completion_path = model_paths["complete"]
+    # A finished model is reloaded, not fitted again, so a run of several
+    # models that was interrupted continues with the models not fitted yet.
+    # What cannot be reused, compared or written stops the run here, before
+    # any model is sampled.
+    for model_name, model_config in model_configs.items():
+        completion_path = outputs.paths(model_config, model_name)["complete"]
 
-        if completion_path.exists() and not bool(
-            model_config["outputs"].get("overwrite", False)
-        ):
-            # A finished model is reloaded, not fitted again, so a run of
-            # several models that was interrupted continues with the models
-            # it has not fitted yet.
-            all_products[model_name] = outputs.reuse(
+        if completion_path.exists() and not overwrite:
+            fitted[model_name] = outputs.reuse(
                 model_config,
                 model_name=model_name,
                 completion_path=completion_path,
             )
+            _require_fit_of_inputs(
+                fitted[model_name],
+                inputs,
+                model_name=model_name,
+                completion_path=completion_path,
+            )
+
+    if compared:
+        metric = comparison_cfg["metric"]
+
+        if metric != "bayes_factor":
+            raise ValueError(
+                "Unsupported model-comparison metric "
+                f"{metric!r}. Supported metric: 'bayes_factor'."
+            )
+
+        require_comparison_kept(
+            outputs.comparison_file(resolved),
+            {
+                name: fitted[name].posterior.logz if name in fitted else None
+                for name in models
+            },
+            overwrite=overwrite,
+        )
+        priors = {
+            name: _prior_records(resolved, name, references) for name in models
+        }
+
+    for model_name, model_config in model_configs.items():
+        if model_name in fitted:
             continue
 
+        model_paths = outputs.paths(model_config, model_name)
+        completion_path = model_paths["complete"]
         _require_recordable_fit_config(model_config, model_name)
 
         # The earlier marker, figures and configuration of the model are
@@ -207,11 +259,13 @@ def _fit_models(
             mode=model_config["fit"].get("mode", "evidence"),
             fast_cfg=model_config["fit"].get("fast"),
             before_sampling=partial(
-                outputs.start,
+                _start_model_fit,
+                outputs,
                 model_config,
                 model_name=model_name,
                 completion_path=completion_path,
             ),
+            inputs=inputs,
             **outputs.execution_keywords(model_name),
         )
 
@@ -236,27 +290,125 @@ def _fit_models(
             products=products,
         )
 
-        all_products[model_name] = products
+        fitted[model_name] = products
+
+    all_products = {name: fitted[name] for name in models}
 
     if len(all_products) == 1:
         return next(iter(all_products.values()))
 
-    comparison_cfg = resolved["fit"]["comparison"]
-
-    if comparison_cfg["enabled"] is True:
-        metric = comparison_cfg["metric"]
-
-        if metric != "bayes_factor":
-            raise ValueError(
-                "Unsupported model-comparison metric "
-                f"{metric!r}. Supported metric: 'bayes_factor'."
-            )
-
-        comparison = _compute_bayesian_model_comparison(all_products)
-
-        outputs.save_comparison(resolved, comparison)
+    if compared:
+        comparison = {
+            **_compute_bayesian_model_comparison(all_products),
+            "inputs": inputs,
+            "priors": priors,
+            # The digest that the completion marker of each fit records.
+            "config_sha256": {
+                name: _completion_digest(config, name, outputs.preparation)
+                for name, config in model_configs.items()
+            },
+            "baymorph_source": _baymorph_source_signature(),
+            "runtime_versions": _checkpoint_runtime_versions(),
+        }
+        save_model_comparison(
+            outputs.comparison_file(resolved), comparison, overwrite=overwrite
+        )
 
     return all_products
+
+
+def _input_digests(
+    image_products: Any,
+    *,
+    psf: Any,
+    likelihood_cfg: Any,
+    likelihood_state: RealFitLikelihoodState,
+    preparation: Mapping[str, Any] | None,
+) -> dict[str, str]:
+    """Return the digest of each input that the fits of one run share.
+
+    They are the prepared pixels, the mask, the noise, the rest of the
+    likelihood, which is its configuration with its normalization, the
+    correlation of the noise and the gain, the PSF and, on the path of the new
+    preparation, its products. An evidence is the probability of the data
+    under a model, so the ratio of two is a Bayes factor only when the fits
+    share all of these.
+    """
+    gain = likelihood_state.effective_gain
+    inputs = {
+        "data": _checkpoint_signature_value(image_products.prepared_data),
+        "mask": _checkpoint_signature_value(image_products.fitting_mask),
+        "noise": _checkpoint_signature_value(likelihood_state.noise),
+        "likelihood": _checkpoint_signature_value(
+            {
+                "configuration": likelihood_cfg,
+                "correlation_kernel": likelihood_state.correlation_kernel,
+                "effective_gain": None if gain is None else gain.value,
+            }
+        ),
+        "psf": _runtime_psf_checkpoint_signature(psf),
+    }
+
+    if preparation is not None:
+        inputs["preparation"] = _checkpoint_signature_value(dict(preparation))
+
+    return {name: _canonical_json_sha256(value) for name, value in inputs.items()}
+
+
+def _require_fit_of_inputs(
+    products: RealFitProducts,
+    inputs: Mapping[str, str],
+    *,
+    model_name: str,
+    completion_path: Path,
+) -> None:
+    """Refuse to reuse a finished fit that was made on other inputs.
+
+    Its configuration is the same, but the preparation or the PSF was built
+    again since: the fit is not one of the present data, and its evidence
+    gives no Bayes factor with theirs. A fit whose ``posterior.npz`` is
+    missing does not say what it was made on.
+    """
+    if products.posterior is None:
+        reason = "It holds no posterior.npz, which records the inputs of the fit"
+    else:
+        recorded = products.posterior.provenance.get("inputs", {})
+        differing = [name for name in inputs if recorded.get(name) != inputs[name]]
+
+        if not differing:
+            return
+
+        reason = (
+            "Its posterior.npz does not hold the digest of the present "
+            f"{', '.join(differing)}: the preparation or the PSF was built again "
+            "since, with another result"
+        )
+
+    raise FileExistsError(
+        f"A complete fit already exists for model {model_name!r}: "
+        f"{completion_path}. {reason}, so the fit is neither reused nor compared "
+        "with fits of the present ones. Use a new output namespace, or set "
+        "outputs.overwrite=true explicitly."
+    )
+
+
+def _start_model_fit(
+    outputs: Any,
+    model_config: dict[str, Any],
+    *,
+    model_name: str,
+    completion_path: Path,
+) -> None:
+    """Remove what the new fit of a model replaces, once its checks have passed.
+
+    An evidence fit also removes the saved comparison that holds the earlier
+    evidence of its model. A fast fit gives no evidence and has its own
+    folder, so it leaves the comparison as it is.
+    """
+    if model_config["fit"].get("mode", "evidence") != "fast":
+        remove_model_comparison(outputs.comparison_file(model_config), model_name)
+
+    outputs.start(model_config, model_name=model_name, completion_path=completion_path)
 
 
 @dataclass(frozen=True)
@@ -269,6 +421,7 @@ class _ConfiguredOutputs:
     """
 
     observation: Observation | None = None
+    preparation: Mapping[str, Any] | None = None
 
     def model_config(self, resolved: dict[str, Any], model_name: str) -> dict:
         return _single_model_fit_config(resolved, model_name)
@@ -303,8 +456,8 @@ class _ConfiguredOutputs:
             completion_path, model_name=model_name, config=config, products=products
         )
 
-    def save_comparison(self, resolved, comparison) -> None:
-        save_bayesian_model_comparison(resolved, comparison)
+    def comparison_file(self, config: dict[str, Any]) -> Path:
+        return pipeline_paths(config)["model_comparison"]["bayes_factor"]
 
 
 def run_real_fit_from_preparation(
@@ -1071,9 +1224,8 @@ class _PreparedOutputs:
             sky_field=self.sky_fields.get(model_name),
         )
 
-    def save_comparison(self, resolved, comparison) -> None:
-        with self.comparison_path.open("w") as stream:
-            json.dump(comparison, stream, indent=2)
+    def comparison_file(self, config: dict[str, Any]) -> Path:
+        return self.comparison_path
 
 
 def _load_completed_prepared_fit(
@@ -1728,6 +1880,7 @@ def _execute_single_model_fit(
     mode="evidence",
     fast_cfg=None,
     before_sampling: Callable[[], None] | None = None,
+    inputs: Mapping[str, str] | None = None,
     preparation: Mapping[str, Any] | None = None,
     on_problem: Callable[[ImageInferenceProblem], None] | None = None,
 ):
@@ -1737,8 +1890,9 @@ def _execute_single_model_fit(
     sampler of ``sampler_cfg`` with its signed checkpoint, ``"fast"`` runs the
     fast backend with ``fast_cfg`` and writes no evidence. ``before_sampling``
     is called once the parameters, the problem, the signed checkpoint and the
-    backend are all validated, and before the sampler starts.
-    ``preparation``, the identities of the products of the new preparation
+    backend are all validated, and before the sampler starts. ``inputs``, the
+    digests of :func:`_input_digests`, is recorded in the provenance of the
+    result. ``preparation``, the identities of the products of the new preparation
     and the fingerprint of the factorization, enters the signature of the
     checkpoint; ``on_problem`` receives the inference problem once it is
     built.
@@ -1805,6 +1959,9 @@ def _execute_single_model_fit(
         before_sampling()
 
     result = backend.fit(progress_label=model_name)
+
+    if inputs is not None:
+        result.provenance["inputs"] = dict(inputs)
 
     # The summaries of a periodic parameter need its period and range.
     periodic = periodic_parameter_ranges(problem.parameters)
@@ -2126,18 +2283,6 @@ def save_fit_summary_text(
         lines.append(f"{key} = {float(value):.8g}")
 
     path.write_text("\n".join(lines) + "\n")
-
-
-def save_bayesian_model_comparison(
-    config: dict[str, Any], comparison: dict[str, Any]
-) -> None:
-    """Save Bayesian model-comparison results."""
-    paths = pipeline_paths(config)["model_comparison"]
-
-    paths["dir"].mkdir(parents=True, exist_ok=True)
-
-    with open(paths["bayes_factor"], "w") as f:
-        json.dump(comparison, f, indent=2)
 
 
 def load_real_fit_products(
@@ -2616,78 +2761,108 @@ def _compute_fit_statistics(
     }
 
 
-def _compute_bayesian_model_comparison(products_by_model):
-    """Compute Bayesian model-comparison quantities from model evidences."""
-    logz = {
-        model_name: float(products.posterior.logz)
-        for (model_name, products) in products_by_model.items()
+def _compute_bayesian_model_comparison(
+    products_by_model: Mapping[str, RealFitProducts],
+) -> dict[str, Any]:
+    """Compare the evidences of several models fitted to the same image.
+
+    Every pair of models gets the difference of its log-evidences, the
+    logarithm of its Bayes factor, with the two errors added in quadrature. A
+    pair appears once, its models in alphabetical order, as
+    ``<first>_over_<second>``. ``ranking`` lists the models from the largest
+    evidence to the smallest, with the log Bayes factor of the best one over
+    each and its error. A Bayes factor above ``exp(700)`` or below its inverse
+    is None, and its logarithm holds it. The fits must share their inputs,
+    which :func:`_require_fit_of_inputs` checks when a finished fit is reused.
+    """
+    evidence = {
+        model_name: products.posterior.evidence
+        for model_name, products in products_by_model.items()
     }
-    logz_error = {
-        model_name: (
-            None
-            if getattr(products.posterior, "logz_error", None) is None
-            else float(products.posterior.logz_error)
-        )
-        for (model_name, products) in products_by_model.items()
-    }
-    evidence_method = {}
-    uncertainty_kind = {}
+    logz = {name: estimate.logz for name, estimate in evidence.items()}
+    logz_error = {name: estimate.uncertainty for name, estimate in evidence.items()}
 
-    for model_name, products in products_by_model.items():
-        evidence = getattr(products.posterior, "evidence", None)
-        evidence_method[model_name] = (
-            getattr(products.posterior, "evidence_method", None)
-            if evidence is None
-            else evidence.method
-        )
-        uncertainty_kind[model_name] = (
-            None if evidence is None else evidence.uncertainty_kind
-        )
+    def error_of(first: str, second: str) -> float | None:
+        errors = (logz_error[first], logz_error[second])
 
-    if "single_sersic" not in logz or "double_sersic" not in logz:
-        return {
-            "logz": logz,
-            "logz_error": logz_error,
-            "evidence_method": evidence_method,
-            "uncertainty_kind": uncertainty_kind,
-            "delta_logz": {},
-            "delta_logz_error": {},
-            "log_bayes_factor": {},
-            "bayes_factor": {},
-        }
+        return None if None in errors else math.hypot(*errors)
 
-    delta_logz = logz["double_sersic"] - logz["single_sersic"]
-
-    log_bayes_factor = float(delta_logz)
-    single_error = logz_error["single_sersic"]
-    double_error = logz_error["double_sersic"]
-    delta_logz_error = (
-        None
-        if (single_error is None or double_error is None)
-        else float(np.hypot(single_error, double_error))
-    )
-
-    if log_bayes_factor < 700:
-        bayes_factor = float(np.exp(log_bayes_factor))
-    else:
-        bayes_factor = None
+    pairs = list(itertools.combinations(sorted(logz), 2))
+    delta = {(first, second): logz[first] - logz[second] for first, second in pairs}
+    delta_error = {pair: error_of(*pair) for pair in pairs}
+    ranking = sorted(logz, key=logz.get, reverse=True)
+    best = ranking[0]
 
     return {
         "logz": logz,
         "logz_error": logz_error,
-        "evidence_method": evidence_method,
-        "uncertainty_kind": uncertainty_kind,
-        "delta_logz": {"double_sersic_minus_single_sersic": delta_logz},
+        "evidence_method": {
+            name: estimate.method for name, estimate in evidence.items()
+        },
+        "uncertainty_kind": {
+            name: estimate.uncertainty_kind for name, estimate in evidence.items()
+        },
+        "delta_logz": {"_minus_".join(pair): delta[pair] for pair in pairs},
         "delta_logz_error": {
-            "double_sersic_minus_single_sersic": delta_logz_error,
+            **{"_minus_".join(pair): delta_error[pair] for pair in pairs},
             "combination": (
-                "quadrature_assuming_independent_estimates"
-                if delta_logz_error is not None
-                else None
+                None
+                if all(error is None for error in delta_error.values())
+                else "quadrature_assuming_independent_estimates"
             ),
         },
-        "log_bayes_factor": {"double_sersic_over_single_sersic": log_bayes_factor},
-        "bayes_factor": {"double_sersic_over_single_sersic": bayes_factor},
+        "log_bayes_factor": {"_over_".join(pair): delta[pair] for pair in pairs},
+        "bayes_factor": {
+            "_over_".join(pair): (
+                math.exp(delta[pair]) if abs(delta[pair]) < 700 else None
+            )
+            for pair in pairs
+        },
+        "ranking": [
+            {
+                "model": name,
+                "log_bayes_factor_of_best": logz[best] - logz[name],
+                "log_bayes_factor_error": 0.0 if name == best else error_of(best, name),
+            }
+            for name in ranking
+        ],
+    }
+
+
+_PRIOR_TYPES = {
+    BetaPrior: "beta",
+    LogUniformPrior: "log_uniform",
+    NormalPrior: "normal",
+    UniformPrior: "uniform",
+}
+"""The ``type`` of each prior in a configuration."""
+
+
+def _prior_records(
+    resolved: Mapping[str, Any], model_name: str, references: dict[str, float]
+) -> dict[str, dict[str, Any]]:
+    """Return the prior of every sampled parameter of a model, with its volume.
+
+    The priors are those that the fit reads: the bounds of the centre are in
+    pixels of the cutout. The volume is that of
+    :attr:`baymorph.fitting.priors.Prior.volume`.
+    """
+    _, parameters = _build_parameter_set(
+        model_name,
+        prior_cfg=resolved["fit"]["priors"],
+        background_cfg=resolved["fit"].get(
+            "background", DEFAULT_CONFIG["fit"]["background"]
+        ),
+        references=references,
+    )
+
+    return {
+        parameter.name: {
+            "type": _PRIOR_TYPES[type(parameter.prior)],
+            **dataclasses.asdict(parameter.prior),
+            "volume": parameter.prior.volume,
+        }
+        for parameter in parameters.parameters
     }
 
 

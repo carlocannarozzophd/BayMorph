@@ -55,8 +55,8 @@ the same configuration, all of it except what cannot change the fit:
 `fit.models`, `fit.comparison`, the priors of the other models under
 `fit.priors`, `fit.sampler.execution.progress`,
 `fit.fast.execution.progress`, `outputs.overwrite` and `diagnostics`. After
-any other change the run stops with `FileExistsError` when it reaches that
-fit. With `outputs.overwrite: true` every model is fitted again.
+any other change the run stops with `FileExistsError` before it samples any
+model. With `outputs.overwrite: true` every model is fitted again.
 
 ## `object`
 
@@ -162,7 +162,7 @@ subsections are rejected.
 | `fit.likelihood.factorization.min_conditional_variance` | number | `1e-12` | Smallest variance of a pixel given its neighbours, as a fraction of its marginal variance, that the factorization accepts: a pixel at or below it stops the build of the factorization. It lies between 0 and 1, both excluded. |
 | `fit.likelihood.effective_gain` | mapping | required, no default | Source of the effective gain of the noise model; see below. The fit of the products of the new preparation takes the gain that its gain stage decided, or none when that stage found the source variance negligible, and refuses this key (see [Python API](API.md#fitting-the-products-of-the-new-preparation)). |
 | `fit.sampler.name` | `nautilus`, `dynesty`, `pocomc` | `nautilus` | Nested sampler of the evidence mode. |
-| `fit.comparison.enabled` | boolean | `false` | Compare models by Bayes factor; requires `fit.models` to be exactly `single_sersic` and `double_sersic`, and the evidence mode. Only `true` or `false` is accepted: `1` or a quoted `"true"` is rejected. |
+| `fit.comparison.enabled` | boolean | `false` | Compare the models of `fit.models`, two or more, by the Bayes factor of every pair of them (see [Fitting](../guide/FITTING.md#comparing-models)); needs the evidence mode. Only `true` or `false` is accepted: `1` or a quoted `"true"` is rejected. |
 | `fit.comparison.metric` | string | `bayes_factor` | Comparison metric; only `bayes_factor` is supported. |
 | `fit.background.model` | `constant` or `plane` | `constant` | Residual background fitted with the morphology. |
 | `fit.background.priors` | mapping | | Priors of the background parameters. |

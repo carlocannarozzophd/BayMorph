@@ -513,12 +513,34 @@ The evidence of each fit measures how well its model explains the image,
 penalized by the volume of its prior. Two models fitted to the same
 prepared image, with the same mask, PSF and noise model, can be compared by
 the difference of their log-evidences, the logarithm of the Bayes factor.
-With `fit.comparison.enabled: true`, which requires exactly
-`fit.models: [single_sersic, double_sersic]`, BayMorph computes that Bayes
-factor and writes it to `model_comparison/bayes_factor.json`; other models
-are compared from the log-evidences of their fits. BayMorph ranks models;
-it never picks one for you. [Bayesian Inference](../theory/BAYESIAN_INFERENCE.md#the-evidence-and-model-comparison)
+With `fit.comparison.enabled: true` and two or more models in `fit.models`,
+BayMorph computes the Bayes factor of every pair of them, with its error, and
+ranks the models against the one of largest evidence, in
+`model_comparison/bayes_factor.json` (see
+[Output Files](../reference/OUTPUT_FILES.md#model_comparison)). BayMorph ranks
+models; it never picks one for you. [Bayesian Inference](../theory/BAYESIAN_INFERENCE.md#the-evidence-and-model-comparison)
 explains how to read a Bayes factor.
+
+The same file gives the prior of every parameter of each model and its volume,
+because a Bayes factor depends on them: when the posterior of a parameter lies
+well inside a uniform prior, a prior ten times wider lowers the log-evidence of
+its model by ln 10 = 2.3. Before reading a Bayes factor, check that the
+parameters that two models share have the same priors, and that the priors of
+the others say what you knew before the fit. The default priors differ in one
+such parameter: `n` is uniform from 0.5 to 6 in `single_sersic` and from 1.5
+to 6 in `core_sersic`, which moves the logarithm of their Bayes factor by 0.20.
+
+When the absolute value of the logarithm of a Bayes factor is below about 1, or
+below twice its error, the order of the two models is open.
+The error is that of the samplers alone: it does not hold the uncertainty of
+the fixed inputs, such as the PSF, the gain and the noise.
+
+Only fits of the same inputs are compared. A finished fit made before the
+preparation or the PSF was built again is not reused: the run stops, before it
+samples any model, and names the input that differs. Under
+`outputs.overwrite: false` a run with further models extends a saved
+comparison, and a run that would leave out some of its models stops before it
+samples. A new evidence fit of one of the models removes the comparison.
 
 The fast mode computes no evidence, so a configuration that sets both
 `fit.mode: fast` and `fit.comparison.enabled: true` is refused, as is

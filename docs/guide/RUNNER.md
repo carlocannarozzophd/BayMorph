@@ -112,7 +112,8 @@ a model made with the same configuration and the same BayMorph code and
 libraries, which its `COMPLETE.json` records, instead of fitting it again,
 says so, and goes on with the models not yet fitted: an interrupted run of
 several models continues where it stopped. It raises `FileExistsError`
-when the finished fit was made with another configuration, with other
+when the finished fit was made with another configuration, before the
+preparation or the PSF was built again with another result, with other
 BayMorph source code, or with other versions of Python, NumPy, SciPy,
 Astropy or Photutils, or when its `COMPLETE.json` was written by an
 earlier BayMorph, which did not record them. The configuration it compares

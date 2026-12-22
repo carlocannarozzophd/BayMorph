@@ -31,7 +31,7 @@ def _products(model_name):
     return RealFitProducts(
         model_name=model_name,
         posterior=SimpleNamespace(
-            logz=1.0, logz_error=0.1, evidence=None, diagnostics={}
+            logz=1.0, logz_error=0.1, evidence=None, diagnostics={}, provenance={}
         ),
         best_parameters={},
         best_model_image=np.zeros((2, 2)),
@@ -66,6 +66,7 @@ def stages(monkeypatch):
         },
         "prepare_real_fit_likelihood_state": lambda config, products: None,
         "require_complete_likelihood_normalization": lambda state: None,
+        "_input_digests": lambda *args, **kwargs: {},
         "_require_prepared_centre_within_priors": lambda *args, **kwargs: None,
         "save_real_fit_products": lambda *args, **kwargs: None,
         "_resolved_boundary_priors": lambda **kwargs: {},

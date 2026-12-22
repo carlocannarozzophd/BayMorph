@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -19,6 +20,17 @@ class Prior(ABC):
     def is_fixed(self) -> bool:
         """Return whether the prior defines a deterministic value."""
         return False
+
+    @property
+    def volume(self) -> float | None:
+        """Return the inverse of the largest density of the prior, or None.
+
+        The evidence of a narrow likelihood is its integral divided by this
+        volume, wherever the likelihood lies in a uniform or a log-uniform
+        prior and at the mode of the others. None means that the density has
+        no maximum, as that of a fixed value, or that the class states none.
+        """
+        return None
 
     @abstractmethod
     def transform(self, unit_value: float) -> float:
@@ -77,6 +89,11 @@ class UniformPrior(Prior):
         object.__setattr__(self, "lower", lower)
         object.__setattr__(self, "upper", upper)
 
+    @property
+    def volume(self) -> float:
+        """Return the width of the interval, in the units of the parameter."""
+        return self.upper - self.lower
+
     def transform(self, unit_value: float) -> float:
         """Map one unit-cube coordinate to the uniform interval."""
         value = _validate_unit_value(unit_value)
@@ -118,6 +135,14 @@ class LogUniformPrior(Prior):
 
         object.__setattr__(self, "lower", lower)
         object.__setattr__(self, "upper", upper)
+
+    @property
+    def volume(self) -> float:
+        """Return the width of the interval of the logarithm of the parameter.
+
+        The density taken is that of the logarithm, which is uniform.
+        """
+        return math.log(self.upper / self.lower)
 
     def transform(self, unit_value: float) -> float:
         """Map one unit-cube coordinate uniformly in logarithmic space."""
@@ -201,6 +226,11 @@ class NormalPrior(Prior):
         object.__setattr__(self, "mean", mean)
         object.__setattr__(self, "sigma", sigma)
 
+    @property
+    def volume(self) -> float:
+        """Return ``sqrt(2 pi) sigma``, in the units of the parameter."""
+        return math.sqrt(2.0 * math.pi) * self.sigma
+
     def transform(self, unit_value: float) -> float:
         """Map one unit-cube coordinate through the normal quantile."""
         value = _validate_unit_value(unit_value)
@@ -261,6 +291,23 @@ class BetaPrior(Prior):
         object.__setattr__(self, "beta", beta)
         object.__setattr__(self, "lower", lower)
         object.__setattr__(self, "upper", upper)
+
+    @property
+    def volume(self) -> float | None:
+        """Return the width of the interval over the density at the mode.
+
+        None when ``alpha`` or ``beta`` is below 1: the density then grows
+        without limit towards a bound.
+        """
+        above, below = self.alpha - 1.0, self.beta - 1.0
+
+        if min(above, below) < 0.0:
+            return None
+
+        mode = above / (above + below) if above + below > 0.0 else 0.5
+        peak = float(beta_distribution.pdf(mode, self.alpha, self.beta))
+
+        return (self.upper - self.lower) / peak
 
     def transform(self, unit_value: float) -> float:
         """Map one unit-cube coordinate through the scaled beta quantile."""
