@@ -16,34 +16,23 @@ and the project follows Semantic Versioning in spirit.
 This release changes how the fast mode searches the posterior: it makes many
 climbs from different starting points, some of them read from the image,
 stops when enough of them agree on the best solution, and calls a fit
-unreliable when they do not. It also makes a fast fit judge the precision of
-the ends of its credible intervals, and draw again once, with four times the
-draws, when they are not precise or, inside the domain in which this was
-developed, when its first draws are flagged. A Gaussian PSF now includes the
-response of the pixel, as an empirical PSF does, so a fit with a Gaussian
-PSF gives other values than before, and the FWHM read from a FITS header is
-converted to the Gaussian before the pixel. The release gives the widths
-that a large-scale sky field adds to the values of the fit of one image,
-validated so far for one simulated galaxy only and, in a test on galaxies
-injected into other skies, too narrow for the radius and, on the real skies,
-for the flux too. It adds the stages of the new preparation that follow the
+unreliable when they do not. A fast fit also judges the precision of the
+ends of its credible intervals, and draws again once when they are not
+precise. A Gaussian PSF now includes the response of the pixel, as an
+empirical PSF does, so a fit with a Gaussian PSF gives other values than
+before. The release adds the stages of the new preparation that follow the
 cutout: the masks, the sky, the correlation of the noise, the gain and the
-PSF, from the stars of the image or from a model in a file; the rules of the
-cutout change too. One check of the gain failed: on simulated skies the gain
-from the level of the sky was 0.052 per cent too high on average, against a
-limit of 0.050 set before the check. A fit now reads the stored products of
-these stages, in either mode, with the order of the factorization of the
-noise that the noise stage chose, and checks after each fit the widths that
-this factorization reports; the stages and this fit are reached only from a
-script. A fit run from a configuration does not compare the half-maximum
-width of an empirical PSF with the range in which the rendering was
-validated; the PSF stage of the new preparation does, and stops outside it
-unless the limit is declared. A sky without noise stored in double precision
-now has a scale of 0 on every platform, and a star of a PSF made from the
-stars is no longer lost when its centre lies in a pixel next to that of its
-listed position. BayMorph now requires Astropy 8.0.3 or later, and some
-code, configurations and products must be updated: see "Upgrading from
-0.7.1" below.
+PSF, from the stars of the image or from a model in a file. A fit can read
+their stored products, in either mode; the stages and this fit are reached
+only from a script. One check of the gain failed: on simulated skies the
+gain from the level of the sky was 0.052 per cent too high on average,
+against a limit of 0.050 set before the check. The release also gives the
+widths that a large-scale sky field adds to the values of the fit of one
+image. They are validated for one simulated galaxy only: in a test on
+galaxies injected into other skies they were too narrow for the radius and,
+on the real skies, for the flux too. BayMorph now requires Astropy 8.0.3 or
+later, and some code, configurations and products must be updated: see
+"Upgrading from 0.7.1" below.
 
 ### Added
 
