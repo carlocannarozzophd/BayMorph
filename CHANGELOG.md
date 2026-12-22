@@ -71,6 +71,12 @@ and the project follows Semantic Versioning in spirit.
   blocks the next one. The signature that it left behind refused every run
   with another prior or another setting, although there was no checkpoint to
   protect.
+* An analysis of a simulated galaxy that was interrupted continues when it is
+  run again with `outputs.overwrite: false`. It stopped at its first stage,
+  because the simulated image existed. The simulation is now made again and
+  compared with the saved one: when every pixel and the truth are the same,
+  which needs a `simulation.seed`, the files are kept; any other saved
+  simulation is still refused.
 * A configuration file that is not valid YAML, of one image or of a joint fit,
   gives an error on one line with the file, the line and the column.
   `baymorph run` ended with a Python traceback.

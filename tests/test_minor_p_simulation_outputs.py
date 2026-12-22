@@ -5,7 +5,8 @@ only after the image and a truth naming the other PSF were on disk. The truth
 and the resolved configuration were also rewritten whatever
 outputs.overwrite said, so a second realization under the same object name
 replaced the truth of the first. Every check now runs before the first file
-is written, and the truth is written last.
+is written, and the truth is written last. The same realization, made again,
+is kept, so that an analysis that was interrupted can be run again.
 """
 
 from __future__ import annotations
@@ -14,9 +15,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
+from astropy.io import fits
 
 import baymorph.pipeline.simulation as simulation
+from baymorph import BayMorphRunner
 from baymorph.pipeline.config import load_config
 from baymorph.pipeline.simulation import run_simulation_from_config
 
@@ -115,3 +119,70 @@ def test_a_run_stopped_on_the_way_leaves_no_truth(
         run_simulation_from_config(_config(tmp_path, overwrite=True, seed=2))
 
     assert not truth.exists()
+
+
+def _files(folder: Path) -> dict[Path, tuple[int, bytes]]:
+    """Return the time and the bytes of every file under a folder."""
+    return {
+        path: (path.stat().st_mtime_ns, path.read_bytes())
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_the_same_realization_is_kept_when_it_is_made_again(tmp_path: Path) -> None:
+    first = run_simulation_from_config(_config(tmp_path, overwrite=False))
+    before = _files(tmp_path)
+
+    again = run_simulation_from_config(_config(tmp_path, overwrite=False))
+
+    np.testing.assert_array_equal(again.image, first.image)
+    assert _files(tmp_path) == before
+
+
+def test_another_realization_of_the_same_image_is_refused(tmp_path: Path) -> None:
+    """Another seed, no seed, another galaxy and another image on disk."""
+    run_simulation_from_config(_config(tmp_path, overwrite=False))
+    before = _files(tmp_path)
+
+    unseeded = _config(tmp_path, overwrite=False)
+    del unseeded["simulation"]["seed"]
+    brighter = _config(tmp_path, overwrite=False)
+    brighter["simulation"]["truth"]["flux"] *= 1.0 + 1.0e-9
+
+    for config in (_config(tmp_path, overwrite=False, seed=2), unseeded, brighter):
+        with pytest.raises(FileExistsError, match="would replace existing products"):
+            run_simulation_from_config(config)
+
+    assert _files(tmp_path) == before
+
+    # One pixel changed on disk: the image is no longer the one simulated.
+    image = tmp_path / "input" / "first.fits"
+    pixels = fits.getdata(image).astype(float)
+    pixels[0, 0] += 1.0e-9
+    fits.writeto(image, pixels, overwrite=True)
+
+    with pytest.raises(FileExistsError, match="would replace existing products"):
+        run_simulation_from_config(_config(tmp_path, overwrite=False))
+
+
+def test_an_interrupted_simulated_analysis_continues_when_it_is_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Interrupted(Exception):
+        pass
+
+    def stop(runner: BayMorphRunner) -> None:
+        raise Interrupted
+
+    monkeypatch.setattr(BayMorphRunner, "fit", stop)
+
+    for expected in ("Synthetic observation generated", "observation reused"):
+        runner = BayMorphRunner(_config(tmp_path, overwrite=False))
+
+        with pytest.raises(Interrupted):
+            runner.run()
+
+        assert expected in capsys.readouterr().out
+        assert runner.simulation.image.shape == (201, 201)
+        assert runner.image is not None

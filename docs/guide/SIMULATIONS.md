@@ -65,14 +65,17 @@ of it, to `psf/`; the corner plot of the fit marks the true values.
 The simulation renders only a Gaussian PSF: another `simulation.psf.type`,
 a `fwhm` that is not a positive number of pixels, or a kernel `size` that is
 not a positive odd number of pixels, is refused before anything is written.
-With `outputs.overwrite: false` the simulation also stops before writing
-when one of its files exists already: the image, the PSF, its metadata, its
-figure `psf/diagnostics/empirical_psf_diagnostic.pdf`, the truth or the
-`config_resolved.yaml` of the run. So a second realization never replaces
-the truth of the first; write it under a new `object.name` and
-`data.image_path`. With `true` they are replaced. The truth is written last,
-so a simulation stopped on the way leaves no truth beside an image that it
-does not describe.
+With `outputs.overwrite: false` the simulation replaces none of its files
+that already exist: the image, the PSF, its metadata, its figure
+`psf/diagnostics/empirical_psf_diagnostic.pdf`, the truth or the
+`config_resolved.yaml` of the run. When the configuration, with its `seed`,
+makes the saved image again, pixel by pixel, and the saved truth, the files
+are kept and the analysis goes on, so an interrupted one is simply run again.
+Otherwise the simulation stops before writing, so a second realization never
+replaces the truth of the first; write it under a new `object.name` and
+`data.image_path`. With `true` the files are replaced. The truth is written
+last, so a simulation stopped on the way leaves no truth beside an image that
+it does not describe.
 
 ```python
 runner = BayMorphRunner("configs/simulated_galaxy.yaml")

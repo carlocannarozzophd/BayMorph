@@ -411,7 +411,9 @@ every resolved configuration carries the default gradient priors, which
 Present only in a configuration that generates its own synthetic image, as
 the example `simulated_galaxy.yaml` does. `BayMorphRunner.simulate()` and
 `baymorph run` write the image to `data.image_path` and the truth to the
-`truth/` directory of the run.
+`truth/` directory of the run. Under `outputs.overwrite: false` they keep a
+saved image that the section makes again pixel by pixel, which needs a `seed`,
+and refuse to replace any other.
 
 | Key | Meaning |
 | --- | --- |

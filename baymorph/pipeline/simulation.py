@@ -8,6 +8,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+from astropy.io import fits
+
 from baymorph.pipeline.config import (
     load_resolved_config,
     resolve_config,
@@ -234,6 +237,42 @@ def _require_simulation_outputs_writable(
             + ". Write it under a new object.name and data.image_path, or set "
             "outputs.overwrite: true. Nothing was written."
         )
+
+
+def _is_saved_simulation(
+    config: dict[str, Any],
+    observation: SyntheticObservation,
+) -> bool:
+    """Return whether the saved files are those of this observation.
+
+    Every file must exist, and the image, pixel by pixel, and the truth must be
+    those that this observation would write. Without a seed the noise is drawn
+    anew, so the observation differs from the saved one.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved BayMorph configuration.
+    observation : SyntheticObservation
+        Observation that this configuration simulates.
+
+    Returns
+    -------
+    bool
+        Whether the files can be kept as they are.
+    """
+    outputs = _simulation_output_paths(config)
+
+    if not all(path.exists() for path in outputs):
+        return False
+
+    image_path, truth_path = outputs[0], outputs[-1]
+    truth = json.loads(truth_path.read_text(encoding="utf-8"))
+    expected = json.loads(json.dumps(_simulation_truth_payload(observation, config)))
+
+    return truth == expected and np.array_equal(
+        fits.getdata(image_path), observation.image
+    )
 
 
 def _simulation_noise_config(
@@ -503,6 +542,10 @@ def run_simulation_from_config(
 ) -> SyntheticObservation:
     """Generate and save a synthetic BayMorph observation.
 
+    With ``outputs.overwrite`` false an analysis can be run again: when the
+    configuration gives again the image and the truth already saved, which
+    needs a ``simulation.seed``, their files are kept as they are.
+
     Parameters
     ----------
     config : dict, str, or pathlib.Path
@@ -517,10 +560,11 @@ def run_simulation_from_config(
     Raises
     ------
     FileExistsError
-        If ``outputs.overwrite`` is false and a product exists already.
+        If ``outputs.overwrite`` is false and a product exists already, unless
+        the saved simulation is the one that this configuration makes.
     TypeError, ValueError
         If ``simulation.psf`` declares a PSF that the simulation cannot
-        render. Both are checked before the observation is generated.
+        render. It is checked before the observation is generated.
     """
     if isinstance(
         config,
@@ -538,21 +582,28 @@ def run_simulation_from_config(
         resolved
     )
 
-    _require_simulation_outputs_writable(
-        resolved
-    )
-
-    normalized = _normalized_simulation_config(
-        resolved
-    )
-
     observation = make_observation_from_config(
-        normalized
+        _normalized_simulation_config(
+            resolved
+        )
     )
 
-    save_simulation_products(
+    overwrite = bool(
+        resolved["outputs"].get(
+            "overwrite",
+            False,
+        )
+    )
+
+    # Files that hold another simulation are refused, not replaced, when they
+    # are saved.
+    if overwrite or not _is_saved_simulation(
         resolved,
         observation,
-    )
+    ):
+        save_simulation_products(
+            resolved,
+            observation,
+        )
 
     return observation

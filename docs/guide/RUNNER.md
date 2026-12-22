@@ -95,7 +95,9 @@ The preparation and PSF stages can be run again at no cost: when the
 products of the same configuration already exist and still match their
 inputs, the runner loads them and says so instead of rebuilding them; when
 they no longer match, it stops with an error rather than use them. An
-interrupted analysis therefore continues by running it again. A
+interrupted analysis therefore continues by running it again. So does that of
+a simulated galaxy: a saved simulation is kept when its configuration, which
+needs a `simulation.seed`, makes the same image again, pixel by pixel. A
 preparation that records another version of the identity of the prepared
 products is refused too, with an error that names both versions: a release
 raises that version when its preparation makes other products from the

@@ -33,7 +33,7 @@ from baymorph.pipeline.multi_observation_fit import (
     run_multi_observation_fit_from_config,
 )
 from baymorph.pipeline.multi_observation_outputs import multi_observation_paths
-from baymorph.pipeline.outputs import pipeline_paths
+from baymorph.pipeline.outputs import pipeline_paths, simulation_truth_path
 from baymorph.pipeline.psf_candidate_screen import (
     PointSourceScreenChangeError,
     PointSourceScreenError,
@@ -361,6 +361,10 @@ class BayMorphRunner:
     def simulate(self) -> Any:
         """Generate and persist the configured synthetic observation.
 
+        A saved simulation that this configuration makes again, pixel by pixel,
+        is kept, so this stage can be repeated safely; that needs a
+        ``simulation.seed``. Setting ``outputs.overwrite`` writes it again.
+
         Returns
         -------
         SyntheticObservation
@@ -370,6 +374,8 @@ class BayMorphRunner:
         ------
         ValueError
             If the configuration does not define a simulation.
+        FileExistsError
+            If another simulation is saved and ``outputs.overwrite`` is false.
         """
         self._require_single_observation("simulate")
 
@@ -378,9 +384,20 @@ class BayMorphRunner:
                 "simulate() requires a top-level 'simulation' " "configuration."
             )
 
+        # Another simulation is refused rather than replaced, so a truth present
+        # before a call that returned means that the saved one was kept.
+        reused = (
+            self._reuses_products(self.config)
+            and simulation_truth_path(self.config).exists()
+        )
+
         self.simulation_observation = run_simulation_from_config(self.config)
 
-        self._status("Synthetic observation generated")
+        self._status(
+            "Accepted synthetic observation reused"
+            if reused
+            else "Synthetic observation generated"
+        )
 
         return self.simulation_observation
 
