@@ -140,6 +140,14 @@ def _image_products(
     )
 
 
+def _noise(shape):
+    return SimpleNamespace(
+        noise=np.ones(shape),
+        correlation_kernel=np.ones((1, 1)),
+        effective_gain=None,
+    )
+
+
 def _config(
     tmp_path,
 ):
@@ -195,6 +203,10 @@ def test_multi_observation_radial_profiles_use_detector_geometries(
                     35,
                 )
             ),
+        },
+        likelihood_states={
+            "image_A": _noise((25, 27)),
+            "repeat_02": _noise((31, 35)),
         },
     )
 
@@ -262,8 +274,13 @@ def test_multi_observation_radial_profiles_use_detector_geometries(
         axis_ratio,
         position_angle,
         mask,
+        reference_image,
     ):
         del mask
+
+        # The best galaxy of each image, whose amplitude is 3 and 6.
+        assert np.all(reference_image == 3.0 * (1 + len(posterior_calls)))
+        assert reference_image.shape == image_shape
 
         model = model_factory(
             posterior[
@@ -398,6 +415,10 @@ def test_multi_observation_radial_profiles_use_detector_geometries(
     ][
         "profile_data"
     ].shape
+
+    # Data of 10 counts less a best galaxy of 3, and less one of 6.
+    for call, residual in zip(plot_calls, (7.0, 4.0), strict=True):
+        np.testing.assert_allclose(call["profile_residual"].median, residual)
 
     assert plot_calls[
         0

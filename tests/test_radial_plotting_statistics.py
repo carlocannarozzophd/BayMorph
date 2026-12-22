@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
+from baymorph.analysis.radial_profiles import RadialResidual
 from baymorph.plotting.radial import (
     plot_radial_profile_diagnostics,
 )
@@ -90,6 +91,7 @@ RADIUS = np.arange(1.0, 9.0)
 MODEL = 10.0 ** (2.0 - 0.5 * RADIUS)
 RING = 10.0 ** (1.0 - 3.0 * (RADIUS - 3.0) ** 2)
 """A ring at three pixels, which falls to 1e-74 of a unit at eight."""
+RESIDUAL = RadialResidual(0.0 * MODEL, 0.0 * MODEL, 0.1 * MODEL, 0.08 * MODEL)
 
 
 @pytest.fixture
@@ -167,7 +169,7 @@ def test_a_bar_without_a_lower_logarithm_goes_down_to_the_edge(draw):
 
 
 def test_the_legend_names_the_components_and_the_band_of_one_unit(draw):
-    labels = draw(profile_data_error=0.1 * MODEL)[0].get_legend_handles_labels()[1]
+    labels = draw(profile_residual=RESIDUAL)[0].get_legend_handles_labels()[1]
 
     assert {"Bulge", "Disk", "Point source", r"$\pm 1\,\sigma$"} <= set(labels)
     # Without errors the lower panel has no such band.
@@ -175,7 +177,7 @@ def test_the_legend_names_the_components_and_the_band_of_one_unit(draw):
 
 
 def test_the_ticks_of_the_two_panels_stay_away_from_their_common_edge(draw):
-    axes = draw(profile_data_error=0.1 * MODEL)
+    axes = draw(profile_residual=RESIDUAL)
 
     for axis in axes:
         lower, upper = axis.get_ylim()

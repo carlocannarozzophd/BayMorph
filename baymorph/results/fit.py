@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 from matplotlib.axes import Axes
 
+from baymorph.analysis.radial_profiles import RadialResidual
 from baymorph.plotting import corner_plot
 from baymorph.plotting.corner import recorded_ranges
 from baymorph.results.inference import InferenceResult
@@ -50,6 +51,8 @@ class RealFitProducts:
     profile_component : str, optional
         Component of the model whose ellipses the annuli of the profiles are,
         for a model with several components.
+    profile_residual : RadialResidual, optional
+        Data less the best model, measured on the same annuli, with its errors.
     """
 
     posterior: InferenceResult | None
@@ -70,6 +73,7 @@ class RealFitProducts:
     profile_data: np.ndarray | None = None
     profile_model: np.ndarray | None = None
     profile_component: str | None = None
+    profile_residual: RadialResidual | None = None
 
     @property
     def statistics(self) -> dict[str, float]:
@@ -217,6 +221,7 @@ class RealFitProducts:
             self.radius,
             self.profile_data,
             self.profile_model,
+            profile_residual=self.profile_residual,
             ellipse_component=self.profile_component,
             ax=ax,
         )

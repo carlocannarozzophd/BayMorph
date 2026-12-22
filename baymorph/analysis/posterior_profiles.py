@@ -24,11 +24,16 @@ class ProfileBand:
 
 @dataclass(frozen=True)
 class PosteriorProfileResult:
-    """Posterior radial-profile summaries."""
+    """Posterior radial-profile summaries.
+
+    ``residual`` is the band of the galaxy less a reference image, measured as
+    the residual of the data is; None when no reference was given.
+    """
 
     radius: np.ndarray
     total: ProfileBand
     components: dict[str, ProfileBand]
+    residual: ProfileBand | None = None
 
 
 def equal_weight_samples(posterior) -> np.ndarray:
@@ -193,6 +198,7 @@ def compute_posterior_profile_bands(
     axis_ratio: float = 1.0,
     position_angle: float = 0.0,
     mask: np.ndarray | None = None,
+    reference_image: np.ndarray | None = None,
     max_samples: int | None = 500,
     random_state: int | np.random.Generator | None = 0,
 ) -> PosteriorProfileResult:
@@ -229,6 +235,10 @@ def compute_posterior_profile_bands(
         the positive detector x-axis, in radians.
     mask : ndarray of bool, optional
         Pixels excluded from profile measurements.
+    reference_image : ndarray, optional
+        Galaxy of the best model, without its background. When given, it is
+        subtracted from the galaxy of every sample, and the medians of the
+        difference in the annuli give the band ``residual``.
     max_samples : int, optional
         Maximum number of posterior samples used for profile estimation.
     random_state : int or numpy.random.Generator, optional
@@ -271,6 +281,7 @@ def compute_posterior_profile_bands(
     )
 
     total_profiles = []
+    residual_profiles = []
     component_profiles: dict[
         str,
         list[np.ndarray],
@@ -344,6 +355,7 @@ def compute_posterior_profile_bands(
         if len(
             component_images
         ) == 1:
+            total_image = next(iter(component_images.values()))
             total_profiles.append(
                 next(
                     iter(
@@ -368,6 +380,15 @@ def compute_posterior_profile_bands(
                 )
             )
 
+        if reference_image is not None:
+            residual_profiles.append(
+                radial_profile_from_annuli(
+                    total_image - reference_image,
+                    image_shape=image_shape,
+                    annulus_indices=annulus_indices,
+                )
+            )
+
     return PosteriorProfileResult(
         radius=radius,
         total=_profile_band(
@@ -385,4 +406,5 @@ def compute_posterior_profile_bands(
             )
             for name, profiles in component_profiles.items()
         },
+        residual=_profile_band(residual_profiles) if residual_profiles else None,
     )

@@ -224,7 +224,7 @@ def plot_radial_profile_diagnostics(
     profile_data_p16=None,
     profile_data_p84=None,
     profile_data_mean=None,
-    profile_data_error=None,
+    profile_residual=None,
     ellipse_component=None,
     legend_title=None,
     title=None,
@@ -250,9 +250,12 @@ def plot_radial_profile_diagnostics(
         error bars around the median.
     profile_data_mean : array-like, optional
         Mean observed intensity in each annulus.
-    profile_data_error : array-like, optional
-        Standard error of the median observed intensity of each annulus.
-        When supplied, the residual panel is drawn in units of it.
+    profile_residual : RadialResidual, optional
+        The data less the maximum-likelihood model, measured on the same
+        annuli by
+        :func:`~baymorph.analysis.radial_profiles.radial_residual_from_image`,
+        with its errors. When supplied, the lower panel shows it in units of
+        them.
     ellipse_component : str, optional
         Component of the model whose ellipses the annuli are, named beside
         the unit on the radius axis. For a model with several components,
@@ -276,7 +279,9 @@ def plot_radial_profile_diagnostics(
     ValueError
         If ``radius``, ``profile_data`` or ``profile_model`` is not a
         non-empty one-dimensional array, as for a profile that was never
-        measured (None), or if their shapes differ.
+        measured (None), or if their shapes differ. If ``profile_residual``,
+        or the residual band of ``posterior_profiles`` drawn with it, has
+        another number of annuli.
 
     Notes
     -----
@@ -290,23 +295,24 @@ def plot_radial_profile_diagnostics(
     of a component that is fainter leaves the panel. Where the sixteenth
     percentile is at or below zero, its error bar goes down to the edge.
 
-    With ``profile_data_error``, the lower panel shows the residual of every
-    annulus in units of the error of its median, ``(I - I_ML) / sigma``,
-    whatever the sign of the data; the band marks one unit. The mean is drawn
-    in units of its own error, ``sigma`` divided by ``sqrt(pi / 2)``, and the
-    posterior band in units of ``sigma``. The range covers every residual, at
-    least 3.5 and at most 10 units. The residuals of a correct model scatter
-    about zero only where the model is constant along the annuli, as for one
-    component. Where it varies, as for a bulge on the ellipses of a disc, the
-    median and the mean of noisy pixels lie off the median of the model, by
-    more units the more pixels the annulus has.
+    With ``profile_residual``, the lower panel shows the median and the mean
+    of the residual image in every annulus, each in units of its own standard
+    error, whatever the sign of the data; the grey band marks one unit. The
+    residuals of a correct model scatter about zero by one unit, also where
+    the light of the model changes along an annulus. The band of the posterior
+    and its median are those of the model, measured in the same way, less the
+    maximum-likelihood model and in units of the error of the median; they
+    need ``posterior_profiles`` with a ``residual`` band. The range covers
+    every residual, at least 3.5 and at most 10 units.
 
-    Without it, the lower panel shows the fractional residual
-    ``(I - I_ML) / I_ML`` of every annulus where the model is positive. Its
-    range covers the residuals out to the largest radius where the model
-    exceeds the noise: half the p16--p84 pixel range of its annulus when
-    supplied, otherwise ten times the robust scatter of the median
-    residuals.
+    Without it, the lower panel shows the fractional residual of the medians,
+    ``(I - I_ML) / I_ML``, in every annulus where the model is positive. For a
+    model of several components, whose light changes along an annulus, the
+    median of the noisy pixels is not that of the model, and a correct model
+    does not lie at zero. The range covers the residuals out to the largest
+    radius where the model exceeds the noise: half the p16--p84 pixel range of
+    its annulus when supplied, otherwise ten times the robust scatter of the
+    median residuals.
 
     A residual beyond the range is marked by an open triangle on the edge it
     points to. The legend is drawn beside the panels, so it covers no data.
@@ -368,18 +374,16 @@ def plot_radial_profile_diagnostics(
             "shapes."
         )
 
-    in_error_units = profile_data_error is not None
+    in_error_units = profile_residual is not None
+    residual_band = getattr(posterior_profiles, "residual", None)
 
     if in_error_units:
-        profile_data_error = np.asarray(
-            profile_data_error,
-            dtype=float,
-        )
-
-        if profile_data_error.shape != radius.shape:
-            raise ValueError(
-                "profile_data_error must match the shape of radius."
-            )
+        for name, measured in (
+            ("profile_residual", profile_residual.median),
+            ("The residual band", getattr(residual_band, "p50", radius)),
+        ):
+            if np.shape(measured) != radius.shape:
+                raise ValueError(f"{name} must match the shape of radius.")
 
     log_data = _safe_log10(
         profile_data
@@ -531,23 +535,7 @@ def plot_radial_profile_diagnostics(
     )
 
     if in_error_units:
-        # The residual of an annulus needs a finite positive error.
-        residual_valid &= (
-            np.isfinite(
-                profile_data_error
-            )
-            & (
-                profile_data_error
-                > 0.0
-            )
-        )
-        median_scale = profile_data_error
-        mean_scale = profile_data_error / np.sqrt(
-            0.5 * np.pi
-        )
-    else:
-        median_scale = profile_model
-        mean_scale = profile_model
+        residual_valid = np.isfinite(profile_residual.median)
 
     radius_plot = radius[
         valid
@@ -918,24 +906,17 @@ def plot_radial_profile_diagnostics(
             alpha=0.65,
         )
 
-    # Residual of every annulus, in units of the error of its median or as a
-    # fraction of the model. It is linear in the data, so a median at or below
-    # zero keeps its place and its sign.
+    # Residual of every annulus: that of the residual image in units of its
+    # error, or that of the medians as a fraction of the model. It is linear in
+    # the data, so a median at or below zero keeps its place and its sign.
     radius_residual = radius[
-        residual_valid
-    ]
-    data_residual = (
-        profile_data[
-            residual_valid
-        ]
-        - profile_model[
-            residual_valid
-        ]
-    ) / median_scale[
         residual_valid
     ]
 
     if in_error_units:
+        data_residual = (profile_residual.median / profile_residual.median_error)[
+            residual_valid
+        ]
         ax2.axhspan(
             -1.0,
             1.0,
@@ -951,6 +932,17 @@ def plot_radial_profile_diagnostics(
             linewidth=0,
             label=r"$\pm 1\,\sigma$",
         )
+    else:
+        data_residual = (
+            profile_data[
+                residual_valid
+            ]
+            - profile_model[
+                residual_valid
+            ]
+        ) / profile_model[
+            residual_valid
+        ]
 
     ax2.axhline(
         0.0,
@@ -1038,18 +1030,17 @@ def plot_radial_profile_diagnostics(
 
     mean_residual = None
 
-    if profile_data_mean is not None:
+    if in_error_units and profile_data_mean is not None:
+        radius_mean = radius_residual
+        mean_residual = (profile_residual.mean / profile_residual.mean_error)[
+            residual_valid
+        ]
+        residual_values.append(mean_residual)
+    elif profile_data_mean is not None:
         mean_valid = (
             valid
             & np.isfinite(
                 profile_data_mean
-            )
-            & np.isfinite(
-                mean_scale
-            )
-            & (
-                mean_scale
-                > 0.0
             )
         )
         radius_mean = radius[
@@ -1062,7 +1053,7 @@ def plot_radial_profile_diagnostics(
             - profile_model[
                 mean_valid
             ]
-        ) / mean_scale[
+        ) / profile_model[
             mean_valid
         ]
 
@@ -1073,7 +1064,16 @@ def plot_radial_profile_diagnostics(
             ]
         )
 
-    if posterior_total is not None:
+    posterior_band = None
+
+    if in_error_units:
+        if residual_band is not None:
+            posterior_radius_res = radius_residual
+            posterior_band = [
+                (values / profile_residual.median_error)[residual_valid]
+                for values in (residual_band.p16, residual_band.p50, residual_band.p84)
+            ]
+    elif posterior_total is not None:
         if _same_radius_grid(
             posterior_total[
                 "radius"
@@ -1083,9 +1083,6 @@ def plot_radial_profile_diagnostics(
             posterior_residual_valid = valid
 
             posterior_model_reference = profile_model[
-                posterior_residual_valid
-            ]
-            posterior_scale = median_scale[
                 posterior_residual_valid
             ]
 
@@ -1122,29 +1119,6 @@ def plot_radial_profile_diagnostics(
                 radius_plot,
                 log_model_plot,
             )
-            if not in_error_units:
-                posterior_scale = posterior_model_reference
-            elif np.any(
-                residual_valid
-            ):
-                posterior_scale = np.interp(
-                    posterior_total[
-                        "radius"
-                    ][
-                        posterior_residual_valid
-                    ],
-                    radius[
-                        residual_valid
-                    ],
-                    median_scale[
-                        residual_valid
-                    ],
-                )
-            else:
-                posterior_scale = np.full(
-                    posterior_model_reference.shape,
-                    np.nan,
-                )
 
         posterior_radius_res = posterior_total[
             "radius"
@@ -1152,7 +1126,7 @@ def plot_radial_profile_diagnostics(
             posterior_residual_valid
         ]
 
-        posterior_low_residual, posterior_med_residual, posterior_high_residual = (
+        posterior_band = [
             (
                 10.0
                 ** posterior_total[
@@ -1162,18 +1136,19 @@ def plot_radial_profile_diagnostics(
                 ]
                 - posterior_model_reference
             )
-            / posterior_scale
+            / posterior_model_reference
             for key in (
                 "p16",
                 "p50",
                 "p84",
             )
-        )
+        ]
 
+    if posterior_band is not None:
         ax2.fill_between(
             posterior_radius_res,
-            posterior_low_residual,
-            posterior_high_residual,
+            posterior_band[0],
+            posterior_band[2],
             color=band_color,
             alpha=band_alpha,
             linewidth=0,
@@ -1181,7 +1156,7 @@ def plot_radial_profile_diagnostics(
 
         ax2.plot(
             posterior_radius_res,
-            posterior_med_residual,
+            posterior_band[1],
             color=posterior_color,
             lw=posterior_linewidth,
         )
@@ -1191,11 +1166,7 @@ def plot_radial_profile_diagnostics(
                 posterior_radius_res
                 <= range_radius
             ]
-            for values in (
-                posterior_low_residual,
-                posterior_med_residual,
-                posterior_high_residual,
-            )
+            for values in posterior_band
         )
 
     finite_residuals = [

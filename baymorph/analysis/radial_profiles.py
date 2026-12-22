@@ -44,6 +44,28 @@ class RadialProfileStatistics:
     n_pixels: np.ndarray
 
 
+@dataclass(frozen=True)
+class RadialResidual:
+    """Residual image measured in concentric elliptical annuli, with its errors.
+
+    Parameters
+    ----------
+    median, mean : ndarray
+        Median and mean of the residual pixels of each annulus.
+    median_error, mean_error : ndarray
+        Standard error of each of them, from the noise of the pixels.
+
+    Notes
+    -----
+    Every value of an annulus without pixels is NaN.
+    """
+
+    median: np.ndarray
+    mean: np.ndarray
+    median_error: np.ndarray
+    mean_error: np.ndarray
+
+
 def _validate_axis_ratio(
     axis_ratio: float,
 ) -> float:
@@ -580,6 +602,140 @@ def radial_profile_statistics_from_image(
         p84=p84,
         n_pixels=n_pixels,
     )
+
+
+def _sums_over_pairs(
+    annuli: tuple[np.ndarray, ...],
+    noise: np.ndarray,
+    kernel: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return two sums over the pairs of pixels of each annulus.
+
+    The sum of ``arcsin(rho_ij)`` and that of ``s_i s_j rho_ij``, over the
+    ordered pairs, each pixel with itself included.
+    """
+    margin = [(size // 2, size // 2) for size in kernel.shape]
+    owner = np.full(noise.size, -1)
+
+    for index, pixels in enumerate(annuli):
+        owner[pixels] = index
+
+    # The margin holds the pixels at every lag of the kernel, in no annulus.
+    padded = np.pad(owner.reshape(noise.shape), margin, constant_values=-1)
+    width = padded.shape[1]
+    owner = padded.ravel()
+    noise = np.pad(noise, margin).ravel()
+    pixels = np.flatnonzero(owner >= 0)
+    count = len(annuli)
+    signs = np.zeros(count)
+    products = np.zeros(count)
+
+    # A lag and its opposite join the same pairs: half of the lags are read,
+    # and count twice. The last one read is the lag zero.
+    for index, rho in enumerate(kernel.ravel()[: kernel.size // 2 + 1]):
+        rho = np.clip(rho, -1.0, 1.0)
+        row, column = divmod(index, kernel.shape[1])
+        lag = (row - margin[0][0]) * width + column - margin[1][0]
+        times = 1.0 if lag == 0 else 2.0
+        first = pixels[owner[pixels + lag] == owner[pixels]]
+        pairs = np.bincount(owner[first], minlength=count)
+        noises = noise[first] * noise[first + lag]
+        signs += times * np.arcsin(rho) * pairs
+        products += times * rho * np.bincount(owner[first], noises, minlength=count)
+
+    return signs, products
+
+
+def radial_residual_from_image(
+    residual: np.ndarray,
+    center_x: float,
+    center_y: float,
+    radii: np.ndarray,
+    *,
+    noise: np.ndarray,
+    correlation_kernel: np.ndarray | None = None,
+    mask: np.ndarray | None = None,
+    axis_ratio: float = 1.0,
+    position_angle: float = 0.0,
+) -> RadialResidual:
+    """Measure a residual image in concentric elliptical annuli, with its errors.
+
+    Parameters
+    ----------
+    residual : ndarray
+        The data less the model.
+    center_x, center_y : float
+        Ellipse centre in detector pixel coordinates.
+    radii : ndarray
+        Semi-major-axis radial-bin edges in pixels.
+    noise : ndarray
+        Standard deviation of the noise of each pixel, positive.
+    correlation_kernel : ndarray, optional
+        Correlation of the noise of two pixels by their lag ``[dy, dx]``, with
+        odd sides and the lag zero at the centre, symmetric about it. If None,
+        the noise of the pixels is independent.
+    mask : ndarray of bool, optional
+        Pixels excluded from the measurement.
+    axis_ratio : float, default=1
+        Minor-to-major axis ratio of the annuli.
+    position_angle : float, default=0
+        Counter-clockwise major-axis angle from the positive detector x-axis,
+        in radians.
+
+    Returns
+    -------
+    RadialResidual
+        Median and mean of each annulus, with their standard errors.
+
+    Notes
+    -----
+    For Gaussian noise of standard deviation ``s_i`` and correlation
+    ``rho_ij``, the variance of the mean of ``N`` pixels is the sum of
+    ``s_i s_j rho_ij`` over their pairs divided by ``N**2``, and that of their
+    median, for many pixels, the sum of ``arcsin(rho_ij)`` over the pairs
+    divided by the square of the sum of ``1 / s_i``. For independent pixels of
+    equal noise ``s`` they are ``s**2 / N`` and ``(pi / 2) s**2 / N``. The error
+    of the median is up to a quarter too large in an annulus of a few pixels.
+    """
+    residual = np.asarray(residual, dtype=float)
+    noise = np.asarray(noise, dtype=float)
+    kernel = np.ones((1, 1))
+
+    if correlation_kernel is not None:
+        kernel = np.asarray(correlation_kernel, dtype=float)
+
+    if noise.shape != residual.shape:
+        raise ValueError("noise must have the same shape as the residual image.")
+
+    if kernel.ndim != 2 or any(size % 2 == 0 for size in kernel.shape):
+        raise ValueError("correlation_kernel must be 2D, with odd sides.")
+
+    annuli = tuple(
+        pixels[np.isfinite(residual.ravel()[pixels])]
+        for pixels in elliptical_annulus_indices(
+            residual.shape,
+            radii,
+            center_x=center_x,
+            center_y=center_y,
+            axis_ratio=axis_ratio,
+            position_angle=position_angle,
+            mask=mask,
+        )
+    )
+    signs, products = _sums_over_pairs(annuli, noise, kernel)
+    measured = np.full((4, len(annuli)), np.nan)
+
+    for index, pixels in enumerate(annuli):
+        if pixels.size:
+            values = residual.ravel()[pixels]
+            measured[:, index] = (
+                np.median(values),
+                np.mean(values),
+                np.sqrt(signs[index]) / np.sum(1.0 / noise.ravel()[pixels]),
+                np.sqrt(products[index]) / pixels.size,
+            )
+
+    return RadialResidual(*measured)
 
 
 def radial_profile_from_image(

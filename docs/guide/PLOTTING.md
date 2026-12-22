@@ -198,33 +198,47 @@ where the 16th percentile is zero or negative. The panel ends one dex below
 the faintest median and the model: the curve of a component that is fainter,
 such as a ring away from its crest, leaves it.
 
-In the figure of `diagnostics()` the lower panel shows the residual of every
-annulus in units of the error of its median, `(I - I_ML) / sigma`, whatever
-the sign of the median; the grey band marks one unit, `±1σ` in the legend.
-The error is that of the median of the annulus
-pixels taken as independent, `sqrt(pi/2)` times half their 16-84 % range over
-the square root of their number: pixels correlated by the PSF or by the noise
-make it too small, and the light gradient across an inner annulus makes it
-too large. The residual of the mean of each annulus is drawn in units of its
-own error, `sigma / sqrt(pi/2)`, and the posterior band in units of `sigma`.
-The vertical range covers every residual, from 3.5 to at most 10 units.
+The lower panel shows the data less the best model. The residual image is
+measured on the same annuli as the upper panel, and the median and the mean of
+its pixels are drawn in units of their errors, whatever the sign of the median
+above; the grey band marks one unit, `±1σ` in the legend. A correct model lies
+at zero, also where its light changes along an annulus, as where a round bulge
+crosses the ellipses of an inclined disc. The posterior band, with its median
+in black, is that of the model, measured in the same way: the galaxy of every
+posterior sample less that of the best model, without the residual background,
+in units of the error of the median. The vertical range covers every residual,
+from 3.5 to at most 10 units.
 
-The residuals of a correct model scatter about zero where the model is
-constant along the annuli, as for a single Sérsic profile: on simulated
-galaxies they departed from it by at most 1 unit on average. Where the light
-changes along an annulus, as where a round bulge crosses the ellipses of an
-inclined disc, the median of the noisy pixels differs from that of the model,
-and the mean differs more: by up to 5 units in the median and 9 in the mean
-for a bulge, a disc and a ring. The departure grows with the pixels of the
-annuli, so with the size of the galaxy in pixels: for one galaxy with a bulge
-and a disc the largest was 0.8, 1.4, 2.6 and 4.5 units in the median when the
-half-light radius of the disc had 8, 16, 32 and 64 px. Judge a galaxy with
-several components on the residual image.
+`σ` is the standard error of the quantity drawn, for the noise of the
+likelihood. The noise `s` of a pixel is that of the sky and, with an effective
+gain, the Poisson noise of the best model, and the noise of two pixels has the
+correlation `ρ` of the sky (see [Sky and Noise](SKY_AND_NOISE.md)). For an
+annulus of `N` pixels, with the sums over all its pairs of pixels, each pixel
+with itself included:
 
-`fit.radial_profile()`, which has no pixel ranges, shows the fractional
-residual `(I - I_ML) / I_ML` of every annulus where the model is positive
-instead. A residual beyond the range is marked by an open triangle on the
-edge it points to, and the legend sits beside the panels.
+- the error of the mean is the square root of the sum of `s_i s_j ρ_ij`,
+  divided by `N`;
+- the error of the median is the square root of the sum of `arcsin(ρ_ij)`,
+  divided by the sum of `1/s_i`.
+
+For independent pixels of equal noise they are `s/√N` and `√(π/2) s/√N`. The
+second holds for many pixels, and is up to a quarter too large for a few. On
+simulated galaxies drawn with their true parameters, with one, two and three
+components and with white and correlated noise, the points scattered about zero
+by 0.99 to 1.02 units at small, middle and large radii. Two things that `σ`
+does not hold can move the points of a real galaxy: the uncertainty of the sky
+scale, of its correlation and of the gain, which the likelihood takes as fixed,
+and any structure that the model lacks, such as arms or dust, which is what
+the panel is there to show.
+
+`fit.radial_profile()` shows the same residuals, without the pixel ranges, the
+means and the posterior band. `plot_radial_profile_diagnostics` draws them when
+it is given `profile_residual`, which `radial_residual_from_image` of
+`baymorph.analysis.radial_profiles` measures. Without it, the lower panel is
+the fractional residual of the medians, `(I - I_ML) / I_ML`, which departs from
+zero also for a correct model of several components: judge such a galaxy on the
+residuals in units of their errors. A residual beyond the range is marked by an
+open triangle on the edge it points to, and the legend sits beside the panels.
 
 ## The BayMorph style
 

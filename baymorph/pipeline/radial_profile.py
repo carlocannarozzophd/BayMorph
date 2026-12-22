@@ -16,8 +16,10 @@ from baymorph.analysis import (
 )
 from baymorph.analysis.posterior_profiles import equal_weight_samples
 from baymorph.analysis.radial_profiles import (
+    RadialResidual,
     outskirts_light,
     radial_profile_statistics_from_image,
+    radial_residual_from_image,
 )
 from baymorph.models import get_model
 from baymorph.pipeline.diagnostics_common import (
@@ -27,6 +29,10 @@ from baymorph.pipeline.diagnostics_common import (
 )
 from baymorph.pipeline.image_preparation import (
     load_image_preparation_products,
+)
+from baymorph.pipeline.likelihood_state import (
+    RealFitLikelihoodState,
+    prepare_real_fit_likelihood_state,
 )
 from baymorph.pipeline.multi_observation_outputs import (
     multi_observation_paths,
@@ -198,6 +204,7 @@ def _compute_posterior_profiles(
     axis_ratio,
     position_angle,
     mask,
+    reference_image=None,
 ):
     """Compute single-observation posterior profiles on fixed annuli.
 
@@ -230,6 +237,7 @@ def _compute_posterior_profiles(
         axis_ratio=axis_ratio,
         position_angle=position_angle,
         mask=mask,
+        reference_image=reference_image,
     )
 
 
@@ -463,6 +471,32 @@ def _residual_background_image(
     return background
 
 
+def _measured_residual(
+    background_subtracted_data: np.ndarray,
+    galaxy_model_image: np.ndarray,
+    likelihood_state: RealFitLikelihoodState,
+    **annuli,
+) -> RadialResidual:
+    """Measure the data less the best model, with the noise of the likelihood.
+
+    The variance of a pixel is that of the sky and, with an effective gain,
+    the Poisson variance of the best model without its background; the
+    correlation is that of the sky.
+    """
+    variance = np.square(likelihood_state.noise)
+    gain = likelihood_state.effective_gain
+
+    if gain is not None and gain.value is not None:
+        variance = variance + np.clip(galaxy_model_image, 0.0, None) / gain.value
+
+    return radial_residual_from_image(
+        background_subtracted_data - galaxy_model_image,
+        noise=np.sqrt(variance),
+        correlation_kernel=likelihood_state.correlation_kernel,
+        **annuli,
+    )
+
+
 def _save_figure(
     figure,
     path: Path,
@@ -517,6 +551,11 @@ def _run_single_observation_radial_profiles(
 
     psf = _load_psf_from_config(
         config,
+    )
+
+    likelihood_state = prepare_real_fit_likelihood_state(
+        config,
+        image_products,
     )
 
     if single_input:
@@ -609,9 +648,19 @@ def _run_single_observation_radial_profiles(
                 for name, image in component_images.items()
             }
 
+        profile_residual = _measured_residual(
+            background_subtracted_data,
+            galaxy_model_image,
+            likelihood_state,
+            radii=radii,
+            mask=image_products.fitting_mask,
+            **annuli,
+        )
+
         fit.radius = radius
         fit.profile_data = profile_data
         fit.profile_model = profile_model
+        fit.profile_residual = profile_residual
         fit.profile_component = reference if component_profiles else None
 
         profile_bands = None
@@ -626,6 +675,7 @@ def _run_single_observation_radial_profiles(
                 image_shape=image_products.prepared_data.shape,
                 radii=radii,
                 mask=image_products.fitting_mask,
+                reference_image=galaxy_model_image,
                 **annuli,
             )
 
@@ -640,7 +690,7 @@ def _run_single_observation_radial_profiles(
             profile_data_p16=data_statistics.p16,
             profile_data_p84=data_statistics.p84,
             profile_data_mean=data_statistics.mean,
-            profile_data_error=_median_standard_error(data_statistics),
+            profile_residual=profile_residual,
             posterior_profiles=profile_bands,
             component_profiles=component_profiles,
             ellipse_component=fit.profile_component,
@@ -906,6 +956,7 @@ def _run_multi_observation_radial_profiles(
                     image_shape=image_products.prepared_data.shape,
                     radii=radii,
                     mask=image_products.fitting_mask,
+                    reference_image=galaxy_model_image,
                     **annuli,
                 )
 
@@ -920,7 +971,14 @@ def _run_multi_observation_radial_profiles(
                 profile_data_p16=data_statistics.p16,
                 profile_data_p84=data_statistics.p84,
                 profile_data_mean=data_statistics.mean,
-                profile_data_error=_median_standard_error(data_statistics),
+                profile_residual=_measured_residual(
+                    background_subtracted_data,
+                    galaxy_model_image,
+                    context.likelihood_states[observation_name],
+                    radii=radii,
+                    mask=image_products.fitting_mask,
+                    **annuli,
+                ),
                 posterior_profiles=profile_bands,
                 component_profiles=component_profiles,
                 ellipse_component=reference if component_profiles else None,
@@ -960,28 +1018,6 @@ def _run_multi_observation_radial_profiles(
     return results_by_model
 
 
-def _median_standard_error(statistics) -> np.ndarray:
-    """Return the standard error of the median intensity of each annulus.
-
-    The asymptotic error of the median of ``N`` independent pixels whose
-    scatter is ``sigma``: ``sqrt(pi / 2) * sigma / sqrt(N)``, with ``sigma``
-    the half-width of the 16--84 per cent pixel range of the annulus. Pixels
-    correlated by the PSF or by the noise make it smaller than the true
-    error, and the light gradient across an annulus makes ``sigma`` larger
-    than the noise near the centre. An annulus without pixels gets NaN.
-    """
-    n_pixels = np.asarray(statistics.n_pixels, dtype=float)
-    scatter = 0.5 * (
-        np.asarray(statistics.p84, dtype=float)
-        - np.asarray(statistics.p16, dtype=float)
-    )
-
-    with np.errstate(divide="ignore", invalid="ignore"):
-        error = np.sqrt(0.5 * np.pi) * scatter / np.sqrt(n_pixels)
-
-    return np.where(n_pixels > 0, error, np.nan)
-
-
 def run_radial_profile_diagnostics(
     config,
     fit_results,
@@ -1000,6 +1036,10 @@ def run_radial_profile_diagnostics(
     that gives the most light to the outskirts of the best model in that
     observation; the radius axis and the title in the metadata of the file
     name it.
+
+    The residual panel shows the data less the best model, measured on the
+    same annuli, in units of its error: that of the noise of the likelihood,
+    its Poisson variance and its correlation included.
 
     Parameters
     ----------

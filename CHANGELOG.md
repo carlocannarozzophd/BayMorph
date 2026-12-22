@@ -36,7 +36,12 @@ and the project follows Semantic Versioning in spirit.
   the samples of equal weight derived from them, as the corner plot of a fit
   does.
 * `RealFitProducts.profile_component` names the component whose ellipses the
-  radial profile of a model with several components follows.
+  radial profile of a model with several components follows, and
+  `profile_residual` holds the residual image measured on them, with its
+  errors. `radial_residual_from_image`, in
+  `baymorph.analysis.radial_profiles`, measures them on any residual image, and
+  `compute_posterior_profile_bands` takes a `reference_image` that it
+  subtracts from the galaxy of every sample, for the band `residual`.
 
 ### Changed
 
@@ -152,6 +157,22 @@ and the project follows Semantic Versioning in spirit.
   radii and a hundredth at 3, and a correct model showed false residuals of up
   to 8 units. The profiles of the other models and the parameters of every fit
   do not change.
+* The lower panel of the radial profile is measured on the residual image, the
+  data less the best model, on the annuli of the upper panel, so a correct
+  model lies at zero. It compared the median of the noisy pixels with that of
+  the model, which differ where the light changes along an annulus: a correct
+  model of a bulge, a disc and a ring showed residuals of up to 5 units in the
+  median and 9 in the mean. The posterior band is measured in the same way, and
+  `fit.radial_profile()` draws the same residuals in the same units instead of
+  fractional ones.
+* The unit of that panel is the error of the point drawn for the noise of the
+  likelihood, the Poisson noise of the galaxy and the correlation of the pixels
+  included. It was read from the scatter of the pixels of the annulus, taken as
+  independent: with noise whose neighbouring pixels have a correlation of 0.45
+  or 0.78, that error made the residuals of a correct model scatter by 1.2 to
+  2.4 units outside the inner annuli, and they scatter by 1 now. It was also
+  zero for an annulus of one pixel, so the quick start printed
+  `RuntimeWarning: divide by zero encountered in divide`.
 * The radial profile of a fit whose PSF file is missing now stops with an error
   that names the file.
 * The box of the cutout on the original image, in the figure of the data, the
@@ -217,6 +238,8 @@ and the project follows Semantic Versioning in spirit.
 * Remove `fit.sampler.run.resume_state_path` from a configuration of pocoMC.
 * Remove from the `fit.likelihood` of a joint configuration every entry that an
   observation declares with another value.
+* `plot_radial_profile_diagnostics` takes `profile_residual`, from
+  `radial_residual_from_image`, in place of `profile_data_error`.
 * In code that calls `compute_posterior_profile_bands` with the result of a
   sampler, pass its samples of equal weight, for example `samples_equal()` of
   a Dynesty result, or a `PosteriorSamples` with the samples and the weights.

@@ -144,12 +144,22 @@ def _products(image: np.ndarray) -> SimpleNamespace:
     )
 
 
+WHITE_NOISE = SimpleNamespace(
+    noise=np.ones(SHAPE), correlation_kernel=np.ones((1, 1)), effective_gain=None
+)
+
+
 def _measure(tmp_path, monkeypatch, model: str, parameters: dict) -> SimpleNamespace:
     """Draw the profile of the noiseless image of a galaxy on its own model."""
     monkeypatch.setattr(
         radial_pipeline,
         "load_image_preparation_products",
         lambda config: _products(_model(model, parameters).render(SHAPE)),
+    )
+    monkeypatch.setattr(
+        radial_pipeline,
+        "prepare_real_fit_likelihood_state",
+        lambda config, products: WHITE_NOISE,
     )
     seen = SimpleNamespace(saved={}, plotted={})
 
@@ -270,6 +280,7 @@ def test_each_image_of_a_joint_fit_takes_the_ellipses_of_its_own_outskirts(
             name: _products(_model("double_sersic", parameters).render(SHAPE))
             for name, parameters in images.items()
         },
+        likelihood_states=dict.fromkeys(images, WHITE_NOISE),
     )
     monkeypatch.setattr(
         radial_pipeline,
