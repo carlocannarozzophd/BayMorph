@@ -190,6 +190,13 @@ def test_evidence_estimate_preserves_method_semantics():
     }
 
 
+@pytest.mark.parametrize("logz", [np.inf, -np.inf, np.nan])
+def test_evidence_estimate_refuses_an_evidence_that_is_not_finite(logz):
+    """An infinite evidence would give infinite Bayes factors and no JSON."""
+    with pytest.raises(ValueError, match="logz must be finite, got -?(inf|nan)"):
+        EvidenceEstimate(logz=logz, method="dynesty", uncertainty=0.1)
+
+
 def test_evidence_estimate_rejects_negative_uncertainty():
     with pytest.raises(
         ValueError,

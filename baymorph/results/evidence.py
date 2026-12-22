@@ -15,7 +15,7 @@ class EvidenceEstimate:
     Parameters
     ----------
     logz : float
-        Estimated logarithmic marginal likelihood.
+        Estimated logarithmic marginal likelihood. It must be finite.
     uncertainty : float, optional
         Reported uncertainty on ``logz``.
     method : str
@@ -52,11 +52,11 @@ class EvidenceEstimate:
             self.logz
         )
 
-        if np.isnan(
+        if not np.isfinite(
             self.logz
         ):
             raise ValueError(
-                "logz cannot be NaN."
+                f"The log-evidence logz must be finite, got {self.logz}."
             )
 
         method = str(

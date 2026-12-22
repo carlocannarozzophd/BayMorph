@@ -19,6 +19,13 @@ and the project follows Semantic Versioning in spirit.
   `InferenceResult`, a `PosteriorSamples`, any object with
   `equal_weight_samples` and an array of samples of equal weight are read as
   before.
+* `PosteriorSamples` refuses a log-likelihood that is NaN or plus infinity and
+  a log-prior density that is NaN. A sample with such a likelihood was taken
+  as the one of highest likelihood, and so as the best parameters of the fit.
+
+### Fixed
+
+* `EvidenceEstimate` refuses an infinite log-evidence; it refused only NaN.
 
 ### Upgrading
 

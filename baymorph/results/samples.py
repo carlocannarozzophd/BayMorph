@@ -67,9 +67,12 @@ class PosteriorSamples:
     parameter_names : sequence of str
         Parameter names in sample-column order.
     log_likelihood : ndarray, optional
-        Log-likelihood value associated with each posterior sample.
+        Log-likelihood value associated with each posterior sample. NaN and
+        positive infinity are refused; negative infinity, a likelihood of
+        zero, is accepted.
     log_prior : ndarray, optional
-        Log-prior density associated with each posterior sample.
+        Log-prior density associated with each posterior sample. NaN is
+        refused.
 
     Notes
     -----
@@ -183,6 +186,13 @@ class PosteriorSamples:
             n_samples=n_samples,
         )
 
+        if self.log_likelihood is not None and np.any(
+            np.isposinf(self.log_likelihood)
+        ):
+            raise ValueError(
+                "log_likelihood must not contain positive infinity."
+            )
+
     @staticmethod
     def _validate_optional_sample_quantity(
         value: np.ndarray | None,
@@ -207,6 +217,13 @@ class PosteriorSamples:
         if array.shape[0] != n_samples:
             raise ValueError(
                 f"{name} must contain one value per posterior sample."
+            )
+
+        if np.any(
+            np.isnan(array)
+        ):
+            raise ValueError(
+                f"{name} must not contain NaN."
             )
 
         return array
