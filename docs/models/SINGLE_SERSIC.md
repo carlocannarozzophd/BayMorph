@@ -76,10 +76,12 @@ residuals and in the reduced chi-square, not in the posterior widths.
 
 ## Validation
 
-- **Rendering.** The pixel integrals agree with an independent reference
-  within 6e-9 of the total flux. With an empirical PSF, the effective-PSF
-  rendering recovers every parameter of simulated galaxies within 0.09
-  standard deviations of the truth.
+- **Rendering.** The pixel integrals agree with the semi-analytic ones within
+  1.6e-6 of the total flux for `q` of at least 0.5 and `re` of at least 1 px,
+  and within 4.7e-5 down to `q` = 0.25 (see
+  [Components](COMPONENTS.md#sersic-profile)). With an empirical PSF, the
+  effective-PSF rendering recovers every parameter of simulated galaxies
+  within 0.09 standard deviations of the truth.
 - **Very deep images.** Under an empirical PSF the rendering error is a
   fixed fraction of the profile, so it becomes comparable with the noise
   above a peak signal-to-noise that depends on n and Rₑ: from 1.2e3 for

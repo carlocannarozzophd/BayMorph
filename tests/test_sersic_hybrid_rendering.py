@@ -740,6 +740,60 @@ def test_the_refined_region_holds_the_integrals_of_its_rings(x0, y0):
     assert max(errors[-2:]) <= 1.0e-4
 
 
+def _exact(model, shape):
+    """Return the semi-analytic integral of the profile over every pixel."""
+    rows, columns = np.indices(shape, dtype=float)
+
+    return _semianalytic_pixel_integrals(
+        model, columns.ravel(), rows.ravel()
+    ).reshape(shape)
+
+
+@pytest.mark.parametrize("renderer", ["hybrid", "hybrid_cusp"])
+@pytest.mark.parametrize(
+    ("x0", "y0"),
+    [(-16.0, 10.0), (-17.3, 4.0), (-40.0, 9.0), (36.4, 10.0), (10.0, 60.0), (-30, -25)],
+)
+def test_an_image_far_from_the_centre_is_drawn_without_refinement(x0, y0, renderer):
+    # It starts 16 px or more from the pixel of the centre, so at most one of
+    # its rings lies where the refinement looks for two that need none.
+    model = SersicModel(flux=50.0, re=3.0, n=4.0, q=0.6, theta=0.4, x0=x0, y0=y0)
+    shape = (21, 21)
+
+    np.testing.assert_allclose(
+        model.render(shape, renderer=renderer),
+        _exact(model, shape),
+        rtol=0.0,
+        atol=1.0e-9 * model.flux,
+    )
+
+
+@pytest.mark.parametrize("x0", [-1.0, -2.0, -15.0])
+def test_an_image_near_the_centre_is_still_refined(x0):
+    # Without the refinement a pixel beside the centre of this compact profile
+    # is wrong by about 1e-2 of the flux.
+    model = SersicModel(flux=1.0, re=0.5, n=4.0, q=0.7, theta=0.3, x0=x0, y0=10.0)
+    shape = (21, 21)
+    error = np.abs(model.render(shape) - _exact(model, shape))
+
+    assert np.max(error) < 1.0e-6
+
+
+@pytest.mark.parametrize(
+    ("n", "re", "q", "documented"),
+    [(1.0, 2.0, 0.25, 4.7e-5), (0.5, 1.0, 0.5, 1.6e-6), (1.0, 1.0, 1.0, 4.0e-8)],
+)
+def test_the_documented_accuracy_of_the_integrator(n, re, q, documented):
+    # The largest error of a pixel, in units of the total flux, for the worst
+    # profile of each class of docs/models/COMPONENTS.md: with its centre on a
+    # corner of the pixels.
+    model = SersicModel(flux=1.0, re=re, n=n, q=q, theta=-1.2, x0=10.5, y0=10.5)
+    shape = (21, 21)
+    error = np.abs(model.render(shape) - _exact(model, shape))
+
+    assert np.max(error) == pytest.approx(documented, rel=0.05)
+
+
 @pytest.mark.parametrize(
     "tolerances",
     [{"epsabs": -1.0}, {"epsrel": np.nan}, {"epsabs": 0.0, "epsrel": 0.0}],

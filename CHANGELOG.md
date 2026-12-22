@@ -33,6 +33,15 @@ and the project follows Semantic Versioning in spirit.
   of an angle 25 widths away 0.87 instead of 25.2; near the end of the range an
   angle 5 widths away could have a distance of 153. Distances without a
   position angle, or with one far from the ends of its range, do not change.
+* A Sérsic profile whose centre lies 16 pixels or more outside the image is
+  drawn. `SersicModel.render` and `make_observation` stopped with "did not
+  converge", although nothing in such an image needs the refinement that had
+  not converged. Fits, whose models are drawn through a PSF, were not affected
+  and do not change.
+* The documentation gave the accuracy of the `hybrid` integrator as 6e-9 of
+  the total flux. Over 300 profiles the largest error of a pixel is 4.7e-5,
+  for a compact and flat profile, and 1.6e-6 for an axis ratio of at least 0.5
+  and an effective radius of at least 1 px.
 
 ### Upgrading
 

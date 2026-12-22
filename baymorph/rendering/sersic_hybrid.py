@@ -1108,6 +1108,23 @@ def _apply_automatic_semianalytic_region(
                 ),
             )
 
+    # An image that starts DEFAULT_MAX_HALF_WIDTH pixels or more from the pixel
+    # of the centre holds no pixel that needs the refinement, and too few of its
+    # rings to end the loop. The largest error of its quadrature is 3e-13 of the
+    # flux down to an axis ratio of 0.25, and 4e-7 at 0.05.
+    distance = max(
+        -central_x,
+        central_x - (output.shape[1] - 1),
+        -central_y,
+        central_y - (output.shape[0] - 1),
+    )
+
+    if (
+        distance >= DEFAULT_MAX_HALF_WIDTH
+        and consecutive_converged_rings == len(evaluated_ring_errors)
+    ):
+        return output, max_half_width, evaluated_pixels, tuple(evaluated_ring_errors)
+
     raise RuntimeError(
         "Automatic Sérsic semi-analytic refinement did not converge "
         f"within max_half_width={max_half_width}."
@@ -1266,7 +1283,9 @@ def render_sersic_hybrid(
     Successive Chebyshev rings around the Sérsic centre are then compared with
     semi-analytic detector-pixel integrals. Evaluated inner pixels are replaced
     by their semi-analytic values and refinement stops after the requested
-    number of consecutive converged guard rings.
+    number of consecutive converged guard rings. An image that starts
+    ``DEFAULT_MAX_HALF_WIDTH`` pixels or more from the centre has nothing to
+    refine and keeps the values of the quadrature.
 
     The default numerical controls correspond to the validated BayMorph
     Sérsic rendering rule.

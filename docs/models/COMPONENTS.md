@@ -85,11 +85,17 @@ a pixel is an integral of the profile, and the PSF decides which integral:
 - with a PSF that does not include the pixel response, which only the
   Python API can give, the profile is integrated over each pixel before
   convolution. The integrator, `hybrid`, uses Gauss-Legendre quadrature away
-  from the centre and semi-analytic pixel integrals about the cusp; it was
-  measured accurate to 6e-9 of the total flux. When the centre lies off the
-  line of a pixel edge but within 1e-3 px of it, the angular integrand of
-  the semi-analytic integral has a narrow layer, which the integral resolves
-  by splitting its angular intervals at points graded toward their ends;
+  from the centre and semi-analytic pixel integrals about the cusp, ring by
+  ring until two rings of pixels in a row change by less than 1e-4 of the
+  total flux. Against the semi-analytic integral of every pixel, over 300
+  profiles with `n` from 0.5 to 6, `re` from 0.5 to 8 px and `q` from 0.25 to
+  1, the largest error of a pixel was 4.7e-5 of the total flux, for a compact
+  and flat profile (`n` = 1, `re` = 2 px, `q` = 0.25); with `re` of at least
+  1 px it was 1.6e-6 for `q` of at least 0.5 and 4e-8 for round profiles.
+  When the centre lies off the line of a pixel edge but within 1e-3 px of it,
+  the angular integrand of the semi-analytic integral has a narrow layer,
+  which the integral resolves by splitting its angular intervals at points
+  graded toward their ends;
 - with an empirical or a Gaussian PSF, which contain the pixel response,
   the profile follows the effective-PSF rendering: within a smooth
   window about the centre it is integrated over cells eleven times finer and
