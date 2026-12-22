@@ -110,3 +110,18 @@ def test_pareto_fit_refuses_invalid_exceedances():
 
     with pytest.raises(ValueError):
         generalized_pareto_fit(np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]))
+
+
+def test_equal_weights_are_smoothed_in_the_order_of_the_draws():
+    # Weights on a coarse grid: many draws of the tail are tied, and each group
+    # of equal raw weights takes increasing smoothed values in the order given.
+    log_weights = np.round(_gaussian_log_weights(0.6, 4000, seed=11)[1], 1)
+    result = pareto_smoothed_log_weights(log_weights)
+    threshold = np.sort(log_weights)[-result.tail_length]
+    groups = [
+        result.log_weights[log_weights == value]
+        for value in np.unique(log_weights[log_weights > threshold])
+    ]
+
+    assert max(group.size for group in groups) > 16
+    assert all(np.all(np.diff(group) >= 0.0) for group in groups)

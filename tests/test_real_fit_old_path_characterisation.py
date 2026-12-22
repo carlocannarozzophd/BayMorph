@@ -98,7 +98,7 @@ PINS = {
         "f5b3e5e1332fadc38e257becf1146cf706486205f0d7fa24a7aa0db4a0dd0386"
     ),
     "summary_evidence": (
-        "a60bf7909a69bed269bd4d47be24237e9b14a29b293aa4c4193a93f8c3739285"
+        "60acc62aae492eca98511058b230373e2fc0a0d8897673e5b81cb06d5194e840"
     ),
     "summary_text_evidence": (
         "c309669d1bf8ebc6d3f66e9a660262450064f8656897c11eaeadb5fcc9f1ba03"
@@ -109,7 +109,7 @@ PINS = {
     "marker_digest_without_checkpoint": (
         "d9f02bfc61cd8dcebc0dfbb381236457dd94a3c689735be51fb2dcd1a16ae647"
     ),
-    "summary_fast": "f53717f704ff0e5011f8919cd39da779f7d06edea1c6ae1c3437c3c11980a081",
+    "summary_fast": "ef5b3b66c35fcd77cdb4714b5558d818dcdf43a1274ab8dabf10cee43794c9c4",
     "summary_text_fast": (
         "3d932af29a3b4024d7c67d4dff00996120d3a5a56ef4b93ac2f8cb11c16378a2"
     ),
@@ -124,10 +124,16 @@ PINS = {
     "noise.npy": "1ccd0a1ee857d6fd5e5273c74c9351fd744cff021e8e3279acbc23abd16245b4",
 }
 """SHA-256 digests of what the fit writes, normalized as the module docstring
-says. The signature and the text summaries were measured on 9196439, the
-records in JSON and YAML and the arrays on f7c4d6c, whose code of the fit is
-that of 9196439. The signature is the value the fit gives, its payload's
-digest after "sha256:"."""
+says, measured on macOS: the signature and the text summaries on 9196439, the
+resolved configuration, the markers and the arrays on f7c4d6c, whose code of
+the fit is that of 9196439. The two summaries in JSON were measured on 901d2f5
+with weighted quantiles that keep the order of equal draws. They hold the bin
+width of each parameter, which depends on those quantiles, and several of the
+stand-in draws are equal in one parameter and differ in weight. Before, equal
+draws were taken in the order in which the sort of the platform left them:
+901d2f5 gave on Ubuntu the two digests pinned here, and two others on macOS.
+The signature is the value the fit gives, its payload's digest after
+"sha256:"."""
 
 ARRAYS = ("best_model_image.npy", "residual.npy", "norm_residual.npy", "noise.npy")
 """The arrays that the fit writes into the folder of the model; the fits of

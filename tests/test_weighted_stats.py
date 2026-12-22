@@ -197,3 +197,23 @@ def test_weighted_quantile_large_gaussian_sample():
         tolerance = 5.0 * np.sqrt(level * (1.0 - level) / n) / norm.pdf(truth)
         result = weighted_quantile(values, level, weights)
         assert abs(result - truth) <= tolerance, level
+
+
+def test_weighted_quantile_keeps_the_order_of_equal_samples():
+    """Equal samples of different weight are taken in the order given.
+
+    Independent answer, by hand: the samples are 0, 1, 0, 1, ... with the
+    weights 1, 2, 3, ..., so that the level of the total weight of the zeros
+    falls between the last zero, of weight ``count - 1``, and the first one, of
+    weight 2. Their points sit at half their weight below and above that level,
+    where the interpolation gives ``(count - 1) / (count + 1)``. Another order
+    of the equal samples puts other weights beside the level. Tolerance:
+    ``1e-9``, the rounding of a cumulative sum of 4096 terms.
+    """
+    for count in (18, 64, 1000, 4096):
+        values = np.arange(count) % 2.0
+        weights = np.arange(1.0, count + 1.0)
+        level = np.sum(weights[values == 0.0]) / np.sum(weights)
+        result = weighted_quantile(values, level, weights)
+
+        assert abs(result - (count - 1.0) / (count + 1.0)) <= 1.0e-9, count

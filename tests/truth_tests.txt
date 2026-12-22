@@ -305,6 +305,7 @@ tests/test_vecchia_gaussian_likelihood.py::test_identity_kernel_matches_normaliz
 tests/test_weighted_stats.py::test_posterior_summary  f2b558aecccc
 tests/test_weighted_stats.py::test_weighted_quantile_equal_weights_match_hazen  803e78a474b6
 tests/test_weighted_stats.py::test_weighted_quantile_hand_computed_unequal_weights  b2d5bb113fca
+tests/test_weighted_stats.py::test_weighted_quantile_keeps_the_order_of_equal_samples  76575b050c9f
 tests/test_weighted_stats.py::test_weighted_quantile_large_gaussian_sample  cb67873cc698
 tests/test_weighted_stats.py::test_weighted_quantile_reflection_identity  39343f61a62d
 tests/test_weighted_stats.py::test_weighted_quantile_zero_weight_samples  f1950cba5cfd

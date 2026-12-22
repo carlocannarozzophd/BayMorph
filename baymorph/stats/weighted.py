@@ -316,7 +316,9 @@ def weighted_quantile(
     points ``(0, smallest sample)`` and ``(1, largest sample)``. Below the
     level of the smallest sample the result is therefore the smallest sample,
     and above the level of the largest sample it is the largest. With equal
-    weights this is the ``"hazen"`` method of :func:`numpy.quantile`.
+    weights this is the ``"hazen"`` method of :func:`numpy.quantile`. Equal
+    samples keep the order in which they are given, so that the result is the
+    same on every platform when their weights differ.
     """
     values = np.asarray(values, dtype=float)
     weights = np.asarray(weights, dtype=float)
@@ -349,7 +351,9 @@ def weighted_quantile(
 
     weights = weights / total
 
-    sorter = np.argsort(values)
+    # Equal samples keep the order in which they come: their weights may differ,
+    # and the default sort leaves them in an order that depends on the platform.
+    sorter = np.argsort(values, kind="stable")
     values = values[sorter]
     weights = weights[sorter]
 

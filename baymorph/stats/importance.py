@@ -178,7 +178,7 @@ def pareto_smoothed_log_weights(log_weights: FloatArray) -> SmoothedWeights:
         # Constant weights are bounded: nothing to smooth.
         pareto_k = 0.0
     else:
-        order = np.argsort(values)
+        order = np.argsort(values, kind="stable")
         cutoff = max(
             float(values[order[count - tail_length - 1]]),
             float(np.log(np.finfo(float).tiny)),
@@ -188,7 +188,9 @@ def pareto_smoothed_log_weights(log_weights: FloatArray) -> SmoothedWeights:
         if tail.size < _MINIMUM_TAIL:
             pareto_k = float("inf")
         else:
-            tail = tail[np.argsort(values[tail])]
+            # Equal weights take their smoothed values in the order of the draws,
+            # not in the one in which the sort of the platform leaves them.
+            tail = tail[np.argsort(values[tail], kind="stable")]
             exceedances = np.exp(values[tail]) - np.exp(cutoff)
             positive = exceedances > 0.0
 

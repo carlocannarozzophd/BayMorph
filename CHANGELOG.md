@@ -472,6 +472,9 @@ updated: see "Upgrading from 0.7.1" below.
 
 ### Fixed
 
+* The weighted quantiles of draws that hold equal values with different
+  weights, and the smoothed weights of draws of equal weight, no longer depend
+  on the platform: equal values keep the order of the draws.
 * BayMorph now requires Astropy 8.0.3 or later. Astropy 8.0.0 to 8.0.2, and
   the releases before 7.2.4, did not apply a `BLANK` of 0, nor the `BLANK` of
   unsigned integers stored with an offset `BZERO`, so the pixels that an image
