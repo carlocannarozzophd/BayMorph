@@ -6,10 +6,12 @@ import numpy as np
 import pytest
 
 from baymorph.models import SersicModel
+from baymorph.rendering import sersic_hybrid
 from baymorph.rendering.sersic_hybrid import (
     _apply_automatic_semianalytic_region,
     _semianalytic_central_pixel_integral,
     _semianalytic_pixel_integral,
+    _semianalytic_pixel_integrals,
     _split_central_pixel_integral,
     render_sersic_hybrid,
 )
@@ -589,3 +591,161 @@ def test_fast_outer_renderer_matches_independent_fixed_reference(
         rtol=5.0e-14,
         atol=1.0e-12,
     )
+
+
+def central_pixels(half_width):
+    """Return the coordinates of the pixels within a half-width of (10, 10)."""
+    offsets = np.arange(-half_width, half_width + 1.0)
+    rows, columns = np.meshgrid(offsets, offsets, indexing="ij")
+
+    return 10.0 + columns.ravel(), 10.0 + rows.ravel()
+
+
+def one_by_one(model, pixel_x, pixel_y):
+    """Return the integral of each pixel from its own quadrature."""
+    return np.array(
+        [
+            _semianalytic_pixel_integral(model, pixel_x=float(x), pixel_y=float(y))
+            for x, y in zip(pixel_x, pixel_y, strict=True)
+        ]
+    )
+
+
+def test_the_nodes_of_the_first_step_are_those_of_gauss_and_kronrod():
+    # Independent answers: the ten Gauss nodes and weights of NumPy, and the
+    # moments of (-1, 1), which the Kronrod rule gives exactly to degree 31.
+    nodes = sersic_hybrid._KRONROD_NODES
+    gauss = sersic_hybrid._GAUSS_WEIGHTS
+    expected_nodes, expected_weights = np.polynomial.legendre.leggauss(10)
+
+    assert np.all(np.diff(nodes) > 0.0)
+    np.testing.assert_allclose(nodes[gauss > 0.0], expected_nodes, atol=1.0e-15)
+    np.testing.assert_allclose(gauss[gauss > 0.0], expected_weights, atol=1.0e-15)
+
+    for degree in range(32):
+        moment = np.sum(sersic_hybrid._KRONROD_WEIGHTS * nodes**degree)
+        exact = 0.0 if degree % 2 else 2.0 / (degree + 1.0)
+
+        assert abs(moment - exact) <= 2.0e-15, degree
+
+
+def test_pixels_integrated_together_match_the_gaussian_closed_form():
+    pixel_x, pixel_y = central_pixels(6)
+
+    for re, x0, y0 in ((2.3, 10.37, 9.82), (0.6, 10.0, 10.5), (15.0, 10.49, 10.49)):
+        model = SersicModel(flux=3.7, re=re, n=0.5, q=1.0, theta=0.73, x0=x0, y0=y0)
+        expected = [
+            gaussian_exact_pixel(model, pixel_x=x, pixel_y=y)
+            for x, y in zip(pixel_x, pixel_y, strict=True)
+        ]
+
+        np.testing.assert_allclose(
+            _semianalytic_pixel_integrals(model, pixel_x, pixel_y),
+            expected,
+            rtol=5.0e-13,
+            atol=1.0e-15,
+        )
+
+
+def test_pixels_integrated_together_equal_their_own_quadratures():
+    # The centre lies anywhere in its pixel, on its own centre, on an edge, on
+    # a vertex and beside an edge, where the intervals must be graded.
+    rng = np.random.default_rng(20261222)
+    pixel_x, pixel_y = central_pixels(2)
+    centres = [(0.0, 0.0), (0.5, 0.2), (0.5, 0.5), (0.25, 0.25), (0.5 - 1.0e-6, 0.1)]
+    centres += list(rng.uniform(-0.5, 0.5, size=(20, 2)))
+
+    for x, y in centres:
+        model = SersicModel(
+            flux=2.0,
+            re=10.0 ** rng.uniform(0.0, 2.0),
+            n=rng.uniform(0.3, 8.0),
+            q=rng.uniform(0.2, 1.0),
+            theta=rng.uniform(-0.5 * np.pi, 0.5 * np.pi),
+            x0=10.0 + x,
+            y0=10.0 + y,
+        )
+
+        np.testing.assert_allclose(
+            _semianalytic_pixel_integrals(model, pixel_x, pixel_y),
+            one_by_one(model, pixel_x, pixel_y),
+            rtol=1.0e-13,
+            atol=2.0e-15,
+        )
+
+
+def test_an_interval_that_does_not_pass_its_test_is_left_to_quad(monkeypatch):
+    model = SersicModel(flux=1.0, re=3.0, n=4.0, q=0.4, theta=0.6, x0=10.3, y0=9.9)
+    pixel_x, pixel_y = central_pixels(1)
+    expected = one_by_one(model, pixel_x, pixel_y)
+    left = []
+
+    def recorded(model, *, pixel_x, pixel_y, **tolerances):
+        left.append((pixel_x, pixel_y))
+
+        return _semianalytic_pixel_integral(
+            model, pixel_x=pixel_x, pixel_y=pixel_y, **tolerances
+        )
+
+    monkeypatch.setattr(sersic_hybrid, "_semianalytic_pixel_integral", recorded)
+    together = _semianalytic_pixel_integrals(model, pixel_x, pixel_y)
+
+    assert left == []
+
+    monkeypatch.setattr(sersic_hybrid, "_MAXIMUM_HALVINGS", 0)
+    first_step_only = _semianalytic_pixel_integrals(model, pixel_x, pixel_y)
+
+    assert (10.0, 10.0) in left
+    np.testing.assert_allclose(together, expected, rtol=1.0e-13)
+    np.testing.assert_allclose(first_step_only, expected, rtol=1.0e-13)
+
+
+@pytest.mark.parametrize(
+    ("x0", "y0"),
+    [(10.2, 9.7), (0.1, 0.3), (-0.8, 6.0), (20.4, 20.2)],
+)
+def test_the_refined_region_holds_the_integrals_of_its_rings(x0, y0):
+    # The centre in the image, at its corner and just outside: the refinement
+    # replaces the pixels within its half-width, counts them, and records the
+    # largest change of each ring that holds pixels.
+    model = SersicModel(flux=50.0, re=1.5, n=4.0, q=0.6, theta=0.4, x0=x0, y0=y0)
+    shape = (21, 21)
+    baseline = model.render(shape=shape, renderer="fixed", integration_order=4)
+    image, half_width, count, errors = _apply_automatic_semianalytic_region(
+        model,
+        baseline,
+        origin=(0.0, 0.0),
+        unit_flux_pixel_tolerance=1.0e-4,
+        guard_rings=2,
+        max_half_width=16,
+        epsabs=1.0e-13,
+        epsrel=1.0e-12,
+    )
+    rows, columns = np.indices(shape)
+    ring = np.maximum(
+        np.abs(columns - np.floor(x0 + 0.5)), np.abs(rows - np.floor(y0 + 0.5))
+    )
+    inside = ring <= half_width
+    expected = one_by_one(model, columns[inside], rows[inside])
+    changes = np.abs(image - baseline) / model.flux
+
+    assert count == np.count_nonzero(inside)
+    np.testing.assert_array_equal(image[~inside], baseline[~inside])
+    np.testing.assert_allclose(image[inside], expected, rtol=1.0e-13, atol=1.0e-15)
+    np.testing.assert_allclose(
+        errors,
+        [np.max(changes[ring == width]) for width in np.unique(ring[inside])],
+        rtol=1.0e-12,
+    )
+    assert max(errors[-2:]) <= 1.0e-4
+
+
+@pytest.mark.parametrize(
+    "tolerances",
+    [{"epsabs": -1.0}, {"epsrel": np.nan}, {"epsabs": 0.0, "epsrel": 0.0}],
+)
+def test_hybrid_renderer_rejects_invalid_quadrature_tolerances(tolerances):
+    model = SersicModel(flux=1.0, re=3.0, n=2.0, q=0.8, theta=0.2, x0=10.0, y0=10.0)
+
+    with pytest.raises(ValueError, match="epsabs|epsrel|tolerance"):
+        render_sersic_hybrid(model, shape=(21, 21), **tolerances)

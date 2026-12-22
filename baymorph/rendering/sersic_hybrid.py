@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from functools import lru_cache
+from itertools import chain
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -45,6 +47,32 @@ within it is at most about 2e-13 of the flux."""
 
 _LAYER_GRADING_RATIO = 8.0
 """Ratio of two successive angular offsets of the graded points."""
+
+_KRONROD_HALF = np.array(
+    [
+        (0.9956571630258081, 0.011694638867371874, 0.0),
+        (0.9739065285171717, 0.032558162307964725, 0.06667134430868814),
+        (0.9301574913557082, 0.054755896574351995, 0.0),
+        (0.8650633666889845, 0.07503967481091996, 0.1494513491505806),
+        (0.7808177265864169, 0.0931254545836976, 0.0),
+        (0.6794095682990244, 0.10938715880229764, 0.21908636251598204),
+        (0.5627571346686047, 0.12349197626206584, 0.0),
+        (0.4333953941292472, 0.13470921731147334, 0.26926671930999635),
+        (0.2943928627014602, 0.14277593857706009, 0.0),
+        (0.14887433898163122, 0.14773910490133849, 0.29552422471475287),
+        (0.0, 0.1494455540029169, 0.0),
+    ]
+)
+"""Half of the first step of QUADPACK's QAGS, the routine behind ``quad``: the
+nodes of the 21-point Kronrod rule on (-1, 1), their weights, and their weights
+in the 10-point Gauss rule that estimates its error."""
+
+_KRONROD_NODES, _KRONROD_WEIGHTS, _GAUSS_WEIGHTS = np.concatenate(
+    (_KRONROD_HALF * (-1.0, 1.0, 1.0), _KRONROD_HALF[-2::-1])
+).T
+
+_MAXIMUM_HALVINGS = 50
+"""Halvings of an angular interval after which its pixel is left to ``quad``."""
 
 
 @lru_cache(maxsize=None)
@@ -440,6 +468,33 @@ def _graded_points(
     )
 
 
+def _validate_tolerances(
+    epsabs: float,
+    epsrel: float,
+) -> None:
+    """Raise if the tolerances of the angular quadrature are not usable."""
+    if (
+        not np.isfinite(epsabs)
+        or epsabs < 0.0
+    ):
+        raise ValueError(
+            "epsabs must be finite and non-negative."
+        )
+
+    if (
+        not np.isfinite(epsrel)
+        or epsrel < 0.0
+    ):
+        raise ValueError(
+            "epsrel must be finite and non-negative."
+        )
+
+    if epsabs == 0.0 and epsrel == 0.0:
+        raise ValueError(
+            "At least one integration tolerance must be positive."
+        )
+
+
 def _semianalytic_pixel_integral(
     model: SersicModel,
     *,
@@ -463,26 +518,7 @@ def _semianalytic_pixel_integral(
     directions of the vertices; any other pixel is integrated over each
     interval at once.
     """
-    if (
-        not np.isfinite(epsabs)
-        or epsabs < 0.0
-    ):
-        raise ValueError(
-            "epsabs must be finite and non-negative."
-        )
-
-    if (
-        not np.isfinite(epsrel)
-        or epsrel < 0.0
-    ):
-        raise ValueError(
-            "epsrel must be finite and non-negative."
-        )
-
-    if epsabs == 0.0 and epsrel == 0.0:
-        raise ValueError(
-            "At least one integration tolerance must be positive."
-        )
+    _validate_tolerances(epsabs, epsrel)
 
     bn = model.bn
     gamma_shape = 2.0 * model.n
@@ -601,6 +637,211 @@ def _semianalytic_pixel_integral(
         * angular_integral
         / _TWO_PI
     )
+
+
+def _vertex_directions(
+    model: SersicModel,
+    edges: FloatArray,
+) -> FloatArray:
+    """Return the angular breakpoints of several pixels, sorted in each column.
+
+    ``edges`` holds one row for each edge of a pixel (left, right, bottom,
+    top), from the centre, and one column per pixel. The four breakpoints are
+    those of :func:`_pixel_angular_breakpoints`; two coincident ones, merged
+    there, are here both equal to their mean.
+    """
+    cos_theta = np.cos(model.theta)
+    sin_theta = np.sin(model.theta)
+    dx = edges[[0, 0, 1, 1]]
+    dy = edges[[2, 3, 2, 3]]
+    angles = np.arctan2(
+        (-dx * sin_theta + dy * cos_theta) / model.q,
+        dx * cos_theta + dy * sin_theta,
+    )
+    angles = np.mod(np.where(angles < 0.0, angles + _TWO_PI, angles), _TWO_PI)
+    angles[_TWO_PI - angles <= _ANGULAR_BREAKPOINT_ATOL] = 0.0
+    angles[angles <= _ANGULAR_BREAKPOINT_ATOL] = 0.0
+    angles.sort(axis=0)
+
+    # At most two vertices of a pixel lie on one ray.
+    middle = 0.5 * (angles[:-1] + angles[1:])
+    close = np.diff(angles, axis=0) <= _ANGULAR_BREAKPOINT_ATOL
+    angles[:-1] = np.where(close, middle, angles[:-1])
+    angles[1:] = np.where(close, middle, angles[1:])
+
+    return angles
+
+
+def _ray_pixel_intervals(
+    model: SersicModel,
+    phi: FloatArray,
+    edges: FloatArray,
+) -> tuple[FloatArray, FloatArray]:
+    """Return the elliptical radii where many rays enter and leave their pixels.
+
+    ``phi`` holds one row of directions for each column of ``edges``, the edges
+    of its pixel as in :func:`_vertex_directions`. The radii are those of
+    :func:`_ray_pixel_interval`; a ray that misses its pixel leaves it no
+    later than it enters it.
+    """
+    left, right, bottom, top = edges[:, :, None]
+    cos_phi = np.cos(phi)
+    sin_phi = np.sin(phi)
+    cos_theta = np.cos(model.theta)
+    sin_theta = np.sin(model.theta)
+    dx_per_radius = cos_phi * cos_theta - model.q * sin_phi * sin_theta
+    dy_per_radius = cos_phi * sin_theta + model.q * sin_phi * cos_theta
+
+    # A ray parallel to an edge meets it at infinity, and the undefined ratio
+    # of an edge that passes through the centre bounds nothing.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        x_first, x_second = left / dx_per_radius, right / dx_per_radius
+        y_first, y_second = bottom / dy_per_radius, top / dy_per_radius
+
+    entry = np.maximum(np.fmin(x_first, x_second), np.fmin(y_first, y_second))
+    leave = np.minimum(np.fmax(x_first, x_second), np.fmax(y_first, y_second))
+
+    return np.maximum(entry, 0.0), leave
+
+
+def _semianalytic_pixel_integrals(
+    model: SersicModel,
+    pixel_x: FloatArray,
+    pixel_y: FloatArray,
+    *,
+    epsabs: float = DEFAULT_EPSABS,
+    epsrel: float = DEFAULT_EPSREL,
+) -> FloatArray:
+    """Return the semi-analytic Sérsic integrals over several detector pixels.
+
+    The integral of each pixel is that of :func:`_semianalytic_pixel_integral`,
+    over the same angular intervals. The first step of ``quad`` on an interval,
+    the 21-point Kronrod rule with its estimate of the error and its test, is
+    evaluated here on all the intervals at once; an interval that does not pass
+    the test is halved, and each half goes through the same step.
+
+    A pixel is left to :func:`_semianalytic_pixel_integral` when the centre
+    lies close to, but off, the line of one of its edges, where the intervals
+    must be graded, or when one of its intervals has not passed the test after
+    ``_MAXIMUM_HALVINGS`` halvings.
+
+    Parameters
+    ----------
+    model : SersicModel
+        Profile to integrate.
+    pixel_x, pixel_y : ndarray
+        Coordinates of the centres of the pixels, one-dimensional.
+    epsabs, epsrel : float
+        Absolute and relative tolerances of the angular quadrature.
+
+    Returns
+    -------
+    ndarray
+        The integral over each pixel, in the order of the pixels.
+    """
+    _validate_tolerances(epsabs, epsrel)
+    edges = np.stack(
+        (
+            pixel_x - 0.5 - model.x0,
+            pixel_x + 0.5 - model.x0,
+            pixel_y - 0.5 - model.y0,
+            pixel_y + 0.5 - model.y0,
+        )
+    )
+    distances = np.abs(edges)
+    single = np.any(
+        (distances > 0.0) & (distances < _EDGE_LINE_LAYER_DISTANCE),
+        axis=0,
+    )
+    count = single.size
+    bounds = np.concatenate(
+        (
+            np.zeros((1, count)),
+            _vertex_directions(model, edges),
+            np.full((1, count), _TWO_PI),
+        )
+    )
+    lower = bounds[:-1].ravel()
+    upper = bounds[1:].ravel()
+    pixel = np.tile(np.arange(count), len(bounds) - 1)
+    entry, leave = _ray_pixel_intervals(
+        model,
+        0.5 * (lower + upper)[:, None],
+        edges[:, pixel],
+    )
+    crossed = (upper > lower) & (leave > entry)[:, 0] & ~single[pixel]
+    lower, upper, pixel = lower[crossed], upper[crossed], pixel[crossed]
+
+    def cumulative_flux_fraction(radius: FloatArray) -> FloatArray:
+        return gammainc(
+            2.0 * model.n,
+            model.bn * (radius / model.re) ** (1.0 / model.n),
+        )
+
+    def weighted_sums(rows: FloatArray, weights: FloatArray) -> FloatArray:
+        # Not a matrix product, whose last bits depend with some libraries on
+        # the alignment of the arrays in memory and on the other rows.
+        return np.einsum("ij,j->i", rows, weights)
+
+    epsilon = np.finfo(float).eps
+    angular_integrals = np.zeros(count)
+
+    for _ in range(_MAXIMUM_HALVINGS + 1):
+        half = 0.5 * (upper - lower)
+        middle = 0.5 * (lower + upper)
+        entry, leave = _ray_pixel_intervals(
+            model,
+            middle[:, None] + half[:, None] * _KRONROD_NODES,
+            edges[:, pixel],
+        )
+        crossed = leave > entry
+        integrand = cumulative_flux_fraction(np.where(crossed, leave, 0.0))
+        integrand -= cumulative_flux_fraction(np.where(crossed, entry, 0.0))
+
+        # The error of QUADPACK's 21-point step, and the test of QAGS on it.
+        mean = weighted_sums(integrand, _KRONROD_WEIGHTS)
+        value = mean * half
+        size = weighted_sums(np.abs(integrand), _KRONROD_WEIGHTS) * half
+        deviation = np.abs(integrand - 0.5 * mean[:, None])
+        spread = weighted_sums(deviation, _KRONROD_WEIGHTS) * half
+        error = np.abs(mean - weighted_sums(integrand, _GAUSS_WEIGHTS)) * half
+        ratio = 200.0 * error / np.where(spread > 0.0, spread, 1.0)
+        error = np.where(spread > 0.0, spread * np.minimum(1.0, ratio**1.5), error)
+        error = np.maximum(error, 50.0 * epsilon * size)
+        accepted = np.where(
+            error > np.maximum(epsabs, epsrel * np.abs(value)),
+            error <= 100.0 * epsilon * size,
+            (error != spread) | (error == 0.0),
+        )
+        angular_integrals += np.bincount(
+            pixel[accepted],
+            weights=value[accepted],
+            minlength=count,
+        )
+        left = ~accepted
+        lower, middle, upper = lower[left], middle[left], upper[left]
+        lower, upper = (
+            np.concatenate((lower, middle)),
+            np.concatenate((middle, upper)),
+        )
+        pixel = np.tile(pixel[left], 2)
+
+        if not pixel.size:
+            break
+
+    integrals = model.flux * angular_integrals / _TWO_PI
+    single[pixel] = True
+
+    for index in np.flatnonzero(single):
+        integrals[index] = _semianalytic_pixel_integral(
+            model,
+            pixel_x=float(pixel_x[index]),
+            pixel_y=float(pixel_y[index]),
+            epsabs=epsabs,
+            epsrel=epsrel,
+        )
+
+    return integrals
 
 
 def _semianalytic_central_pixel_integral(
@@ -776,66 +1017,59 @@ def _apply_automatic_semianalytic_region(
         dtype=float,
     ).copy()
 
+    def ring_integrals(
+        half_widths: range,
+    ) -> Iterator[tuple[int, NDArray[np.int_], FloatArray]]:
+        """Yield the rings that hold pixels: half-width, pixels and integrals."""
+        rings = {}
+
+        for half_width in half_widths:
+            pixels = _ring_pixels(
+                output.shape,
+                central_x=central_x,
+                central_y=central_y,
+                half_width=half_width,
+            )
+
+            if pixels:
+                rings[half_width] = np.array(pixels).T
+
+        if not rings:
+            return
+
+        local_y, local_x = np.concatenate(tuple(rings.values()), axis=1)
+        integrals = _semianalytic_pixel_integrals(
+            model,
+            x_origin + local_x,
+            y_origin + local_y,
+            epsabs=epsabs,
+            epsrel=epsrel,
+        )
+
+        for half_width, ring in rings.items():
+            count = ring.shape[1]
+            yield half_width, ring, integrals[:count]
+            integrals = integrals[count:]
+
+    # The refinement needs the first ``guard_rings`` rings in any case, so
+    # their pixels are integrated together; then it goes ring by ring.
+    first = min(guard_rings, max_half_width + 1)
+    batches = [range(first)] + [
+        range(half_width, half_width + 1)
+        for half_width in range(first, max_half_width + 1)
+    ]
+
     consecutive_converged_rings = 0
     evaluated_pixels = 0
     evaluated_ring_errors: list[float] = []
 
-    for half_width in range(
-        max_half_width + 1
+    for half_width, (local_y, local_x), semi in chain.from_iterable(
+        ring_integrals(batch) for batch in batches
     ):
-        pixels = _ring_pixels(
-            output.shape,
-            central_x=central_x,
-            central_y=central_y,
-            half_width=half_width,
-        )
-
-        if not pixels:
-            continue
-
-        ring_max_error = 0.0
-
-        for local_y, local_x in pixels:
-            pixel_x = (
-                x_origin
-                + local_x
-            )
-            pixel_y = (
-                y_origin
-                + local_y
-            )
-
-            semi = _semianalytic_pixel_integral(
-                model,
-                pixel_x=float(pixel_x),
-                pixel_y=float(pixel_y),
-                epsabs=epsabs,
-                epsrel=epsrel,
-            )
-
-            numerical = float(
-                output[
-                    local_y,
-                    local_x,
-                ]
-            )
-
-            normalized_error = (
-                abs(semi - numerical)
-                / flux_scale
-            )
-
-            ring_max_error = max(
-                ring_max_error,
-                normalized_error,
-            )
-
-            output[
-                local_y,
-                local_x,
-            ] = semi
-
-        evaluated_pixels += len(pixels)
+        numerical = output[local_y, local_x]
+        ring_max_error = float(np.max(np.abs(semi - numerical)) / flux_scale)
+        output[local_y, local_x] = semi
+        evaluated_pixels += semi.size
         evaluated_ring_errors.append(
             ring_max_error
         )

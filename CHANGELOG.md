@@ -376,6 +376,11 @@ updated: see "Upgrading from 0.7.1" below.
 
 ### Changed
 
+* The central pixels of a Sérsic profile are integrated many at a time: an
+  evaluation of the likelihood of an 81 x 81 px image takes less time with the
+  models that use this integration, from 13.7 to 8.8 ms for `single_sersic` and
+  from 21.9 to 11.5 ms for `bulge_disk` on an Apple M2 Pro. The images are the
+  same to rounding.
 * The reliability of a fast fit now rests on a precision rule for the ends
   of its credible intervals. A bootstrap of the weighted draws estimates the
   Monte Carlo error of the ends of the 68 % and 95 % intervals of every
