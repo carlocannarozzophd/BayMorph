@@ -263,6 +263,11 @@ class InferenceResult:
         one-parameter offsets of a correlated posterior double-counts a single
         shared displacement and overstates the tension.
 
+        A parameter recorded under ``diagnostics["periodic_parameters"]`` is
+        measured on the branch of its posterior, as in :meth:`summary`, from
+        the turn of its reference value nearest to its weighted mean there:
+        an angle written with another number of turns gives the same distance.
+
         ``p_value`` is the chi-squared survival probability at ``dof`` degrees
         of freedom. It assumes an approximately Gaussian posterior. The
         distance itself remains defined for a non-Gaussian posterior, but its
@@ -277,6 +282,7 @@ class InferenceResult:
 
         from baymorph.stats.weighted import (
             mahalanobis_distance_squared,
+            periodic_branch_values,
         )
 
         names = [
@@ -297,18 +303,36 @@ class InferenceResult:
             for name in names
         ]
 
+        samples = self.samples[:, indices]
+        point = np.asarray(
+            [
+                float(
+                    reference[name]
+                )
+                for name in names
+            ],
+            dtype=float,
+        )
+
+        periodic = self.diagnostics.get("periodic_parameters", {})
+
+        for column, name in enumerate(names):
+            if name in periodic and np.isfinite(point[column]):
+                period = float(periodic[name]["period"])
+                samples[:, column] = periodic_branch_values(
+                    samples[:, column],
+                    self.weights,
+                    period=period,
+                    lower=float(periodic[name]["lower"]),
+                )
+                centre = self.weights @ samples[:, column]
+                turns = np.round((centre - point[column]) / period)
+                point[column] += period * turns
+
         distance_squared = mahalanobis_distance_squared(
-            self.samples[:, indices],
+            samples,
             self.weights,
-            np.asarray(
-                [
-                    float(
-                        reference[name]
-                    )
-                    for name in names
-                ],
-                dtype=float,
-            ),
+            point,
         )
 
         dof = len(names)

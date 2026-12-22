@@ -361,3 +361,73 @@ def test_negative_weights_are_rejected() -> None:
             result.samples,
             weights,
         )
+
+
+HALF_TURN = {"theta": {"period": np.pi, "lower": -0.5 * np.pi}}
+"""The record of a position angle whose prior is uniform over a half turn."""
+
+
+def _flux_and_angle(centre: float, *, diagnostics: dict) -> InferenceResult:
+    """Return four weighted samples of a flux and an angle about ``centre``.
+
+    In units of 40 for the flux and of 0.02 rad for the angle, they lie at
+    (1, 1), (-1, -1), (0.5, -0.5) and (-0.5, 0.5) from the centre, with the
+    weights 0.3, 0.3, 0.2 and 0.2: both variances are 0.7 and the covariance
+    is 0.5. The angles are written in the range [-pi/2, pi/2).
+    """
+    offsets = np.array([[1.0, 1.0], [-1.0, -1.0], [0.5, -0.5], [-0.5, 0.5]])
+    angles = centre + 0.02 * offsets[:, 1]
+    wrapped = -0.5 * np.pi + np.mod(angles + 0.5 * np.pi, np.pi)
+
+    return InferenceResult(
+        posterior=PosteriorSamples(
+            samples=np.column_stack((1000.0 + 40.0 * offsets[:, 0], wrapped)),
+            weights=np.array([0.3, 0.3, 0.2, 0.2]),
+            parameter_names=["flux", "theta"],
+        ),
+        diagnostics=diagnostics,
+    )
+
+
+@pytest.mark.parametrize("turns", [0, 1, -2])
+@pytest.mark.parametrize(("flux", "angle"), [(0, 0), (2, 1), (0, 25), (1, -7)])
+@pytest.mark.parametrize("centre", [0.5 * np.pi - 0.004, 0.5 * np.pi - 0.1, 0.3])
+def test_the_distance_of_an_angle_does_not_depend_on_how_it_is_written(
+    centre: float, flux: float, angle: float, turns: int
+) -> None:
+    """The distance is that of the offsets, wherever the range of the angle ends.
+
+    The closed form of two parameters of variance 0.7 and covariance 0.5, for
+    a reference ``flux`` and ``angle`` units from the centre, whether the
+    posterior lies across the end of the range, near it or far from it, and
+    whichever turn of the angle the reference is written on.
+    """
+    result = _flux_and_angle(centre, diagnostics={"periodic_parameters": HALF_TURN})
+    before = result.samples.copy()
+    outcome = result.mahalanobis_distance(
+        {"flux": 1000.0 + 40.0 * flux, "theta": centre + 0.02 * angle + np.pi * turns}
+    )
+    expected = (0.7 * flux**2 - 2 * 0.5 * flux * angle + 0.7 * angle**2) / (
+        0.7**2 - 0.5**2
+    )
+
+    assert outcome["distance_squared"] == pytest.approx(expected, rel=1e-9, abs=1e-9)
+    assert np.array_equal(result.samples, before)
+
+
+def test_the_distance_far_from_the_end_of_the_range_is_the_linear_one() -> None:
+    """Recording the period changes no bit of a distance that needs no turn."""
+    reference = {"flux": 1012.0, "theta": 0.33}
+    periodic = _flux_and_angle(0.3, diagnostics={"periodic_parameters": HALF_TURN})
+    linear = _flux_and_angle(0.3, diagnostics={})
+
+    assert periodic.mahalanobis_distance(reference) == (
+        linear.mahalanobis_distance(reference)
+    )
+
+
+def test_a_reference_angle_that_is_not_finite_is_refused() -> None:
+    result = _flux_and_angle(0.3, diagnostics={"periodic_parameters": HALF_TURN})
+
+    with pytest.raises(ValueError, match="reference must be finite"):
+        result.mahalanobis_distance({"flux": 1000.0, "theta": np.inf})

@@ -184,6 +184,10 @@ posterior.mahalanobis_distance(truth)
 #  'dof': 3, 'p_value': ...}
 ```
 
+A position angle whose period the fit records is measured on the branch of its
+posterior, as in `summary()`, so its true value may be written with any number
+of half turns.
+
 ## Reading results later
 
 Every fit writes its products to `fits/<model>/` in the run directory

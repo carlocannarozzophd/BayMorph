@@ -26,6 +26,13 @@ and the project follows Semantic Versioning in spirit.
 ### Fixed
 
 * `EvidenceEstimate` refuses an infinite log-evidence; it refused only NaN.
+* `InferenceResult.mahalanobis_distance` measures a position angle, and the
+  phase of the spiral arms, on the branch of its posterior and from the nearest
+  turn of the reference value. For a posterior 0.02 rad wide across the end of
+  the range, the distance of the true angle was 0.85 instead of 0.01, and that
+  of an angle 25 widths away 0.87 instead of 25.2; near the end of the range an
+  angle 5 widths away could have a distance of 153. Distances without a
+  position angle, or with one far from the ends of its range, do not change.
 
 ### Upgrading
 
