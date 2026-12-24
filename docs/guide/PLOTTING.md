@@ -178,17 +178,18 @@ the component that gives the most light to the outskirts, the pixels outside
 the isophote that holds 90 per cent of the light of the best model on the
 image. The light decides and not the radius, because a larger component, such
 as a ring, may be too faint to dominate there. When two components are nearly
-equal there, a larger cutout can change the choice. The right component is the
-brightest one at most radii, from the half-light radius of the galaxy to twice
-the radius that holds 90 per cent of its light. On simulated galaxies, without
-PSF and noise, the rule takes it in 92.9 per cent of 532 with a bulge and a
-disc, and in 89.35 per cent of 10640 with a ring too, just below the 90 per
-cent asked of each kind before the test. The radius axis names the
-component, as in `(disk ellipses)`, and so does `fit.profile_component`; the
-title in the metadata of the PDF, PNG or SVG file of `diagnostics()` gives it
-with the centre, the axis ratio and the position angle. In a joint fit each
-image has its own choice, since the light of the components changes with the
-band.
+equal there, a larger cutout can change the choice. The rule was tested on
+simulated galaxies without PSF and noise, against the component that is the
+brightest at most radii between the half-light radius of the galaxy and twice
+the radius that holds 90 per cent of its light. It chose that component in
+92.9 per cent of 532 galaxies with a bulge and a disc, and in 89.35 per cent of
+10640 with a ring too, just below the target of 90 per cent.
+
+The radius axis names the component, as in `(disk ellipses)`, and so does
+`fit.profile_component`; the title in the metadata of the PDF, PNG or SVG file
+of `diagnostics()` gives it with the centre, the axis ratio and the position
+angle. In a joint fit each image has its own choice, since the light of the
+components changes with the band.
 
 The upper panel shows the median of each annulus on a logarithmic scale; an
 annulus whose median is zero or negative, common in the outskirts where the

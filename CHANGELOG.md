@@ -149,10 +149,10 @@ and the project follows Semantic Versioning in spirit.
   `bulge_disk_bar`, `bulge_disk_ring` and `bulge_disk_spiral` was measured on
   circles, although its axis said ellipses. It is now measured on the ellipses
   of the component that gives the most light to the outskirts of the best
-  model, which the radius axis and the metadata of the file name. The rule
-  takes the brightest component of the outskirts in 92.9 per cent of the
-  simulated galaxies with a bulge and a disc and in 89.35 per cent of those
-  with a ring too. For an inclined disc of axis ratio 0.35 the profile on
+  model, which the radius axis and the metadata of the file name. In 92.9 per
+  cent of the simulated galaxies with a bulge and a disc, and in 89.35 per cent
+  of those with a ring too, it is the brightest component at most radii of the
+  outskirts. For an inclined disc of axis ratio 0.35 the profile on
   circles was a quarter of the brightness on the major axis at 0.8 half-light
   radii and a hundredth at 3, and a correct model showed false residuals of up
   to 8 units. The profiles of the other models and the parameters of every fit
