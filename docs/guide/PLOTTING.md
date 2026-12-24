@@ -197,7 +197,12 @@ noise dominates, cannot be drawn there and is marked by an open triangle
 just above its lower edge. The bar of the pixel range goes down to that edge
 where the 16th percentile is zero or negative. The panel ends one dex below
 the faintest median and the model: the curve of a component that is fainter,
-such as a ring away from its crest, leaves it.
+such as a ring away from its crest, leaves it. The curve of the best model is
+its median in each annulus. Where the light changes along an annulus the mean
+lies off that curve, also for a correct model: above it by up to 0.1 dex for a
+simulated bulge on the ellipses of an inclined disc. Compare the data with the
+model in the lower panel, whose points are measured on the residual image and
+are not the distances between the points and the curve above.
 
 The lower panel shows the data less the best model. The residual image is
 measured on the same annuli as the upper panel, and the median and the mean of
@@ -227,11 +232,39 @@ For independent pixels of equal noise they are `s/√N` and `√(π/2) s/√N`. 
 second holds for many pixels, and is up to a quarter too large for a few. On
 simulated galaxies drawn with their true parameters, with one, two and three
 components and with white and correlated noise, the points scattered about zero
-by 0.99 to 1.02 units at small, middle and large radii. Two things that `σ`
-does not hold can move the points of a real galaxy: the uncertainty of the sky
-scale, of its correlation and of the gain, which the likelihood takes as fixed,
-and any structure that the model lacks, such as arms or dust, which is what
-the panel is there to show.
+by 0.99 to 1.02 units at small, middle and large radii.
+
+The figure is drawn at the best fit, which follows part of the noise: in the
+first annuli the points of a correct model scatter by 0.5 to 0.9 units, less
+than one. The posterior band measures that same part, so do not add its width
+to `σ`. With some fifty annuli, one of the means lies beyond 3 units by chance
+in about one figure of seven. With correlated noise neighbouring points are
+correlated too, by 0.25 to 0.5 in simulations, so several in a row on the same
+side are not independent signs of a wrong model.
+
+Three things that `σ` does not hold move the points of a real galaxy:
+
+- a component that the model lacks. In three images of a simulated bulge and
+  disc, each with a quarter of the sky noise of the one before, the best single
+  Sérsic profile left points at up to 3, 9 and 19 units;
+- structure of the sky wider than its correlation kernel, which ends at 8
+  pixels. With an rms of a tenth of the noise of a pixel it raised the scatter
+  of the outer points to 1.2 units in the median and 1.3 in the mean; with half
+  of that, to 1.05 at most;
+- the uncertainty of the sky scale, of its correlation and of the gain, which
+  the likelihood takes as fixed.
+
+Points at zero do not prove that the model is right: look at the residual image
+too. An annulus averages over its whole ellipse, and what is brighter on one
+side and fainter on the other cancels: at the noise of the second image, two
+spiral arms of 30 per cent of the disc, or a dust lane on one side, moved no
+point by more than 3 units, although the arms were visible in the residual
+image. Nor do they prove the PSF: one 3 per cent too wide moved no point by more
+than 2 units, because the radius, the index and the light of a nucleus take up
+the difference.
+
+In a paper, give the figure the full width of the page (`figure*`): its text is
+then about 7 pt high, and 3.5 pt in one column.
 
 `fit.radial_profile()` shows the same residuals, without the pixel ranges, the
 means and the posterior band. `plot_radial_profile_diagnostics` draws them when

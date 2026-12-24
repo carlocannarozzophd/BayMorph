@@ -199,6 +199,41 @@ def test_the_residuals_of_a_correct_model_scatter_about_zero_by_their_errors(
         assert np.max(np.abs(np.mean(values, axis=0))) < 4.5 / np.sqrt(12)
 
 
+def test_a_missing_component_shows(tmp_path, monkeypatch) -> None:
+    """The single Sérsic profile nearest to a bulge and a disc, without noise.
+
+    Its parameters are those of a least-squares fit to the image.
+    """
+    galaxy = _make_model_factory("bulge_disk", GaussianPSF(fwhm=3.0))(
+        **GALAXIES["bulge_disk"]
+    ).render(SHAPE)
+    nearest = {"flux": 35659.0, "re": 21.39, "n": 1.955, "q": 0.43, "theta": 0.589}
+    drawn = {}
+
+    for model, parameters in (
+        ("bulge_disk", GALAXIES["bulge_disk"]),
+        ("single_sersic", nearest | CENTRE | {"background_level": -0.028}),
+    ):
+        _, (_, axis), _ = _diagnose(
+            monkeypatch,
+            tmp_path,
+            galaxy,
+            model=model,
+            parameters=parameters,
+            correlation=_smoothing(0.6)[1],
+        )
+        drawn[model] = [
+            np.abs(_points(axis, "o", "royalblue")[1]),
+            np.abs(_points(axis, "D", "darkorange")[1]),
+        ]
+
+    assert np.max(drawn["bulge_disk"]) < 1.0e-6
+
+    for heights in drawn["single_sersic"]:
+        assert np.max(heights) > 5.0
+        assert np.sum(heights > 3.0) >= 10
+
+
 def test_an_annulus_of_one_pixel_has_an_error(tmp_path, monkeypatch) -> None:
     """The scatter of one pixel is zero: it gave a division by zero.
 

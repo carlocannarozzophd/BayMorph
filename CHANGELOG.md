@@ -168,7 +168,9 @@ and the project follows Semantic Versioning in spirit.
   model of a bulge, a disc and a ring showed residuals of up to 5 units in the
   median and 9 in the mean. The posterior band is measured in the same way, and
   `fit.radial_profile()` draws the same residuals in the same units instead of
-  fractional ones.
+  fractional ones. The documentation says what the panel shows, such as a
+  missing component, and what it cannot, such as spiral arms, which cancel along
+  an annulus, or a PSF slightly too wide.
 * The unit of that panel is the error of the point drawn for the noise of the
   likelihood, the Poisson noise of the galaxy and the correlation of the pixels
   included. It was read from the scatter of the pixels of the annulus, taken as

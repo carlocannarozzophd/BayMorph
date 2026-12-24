@@ -248,16 +248,22 @@ def plot_radial_profile_diagnostics(
     Its range ends one dex below the faintest median and the model; the curve
     of a component that is fainter leaves the panel. Where the sixteenth
     percentile is at or below zero, its error bar goes down to the edge.
+    The curve of the model is its median in each annulus. Where the light
+    changes along an annulus the mean lies off that curve, also for a correct
+    model: the data are to be compared with the model in the lower panel.
 
     With ``profile_residual``, the lower panel shows the median and the mean
     of the residual image in every annulus, each in units of its own standard
     error, whatever the sign of the data; the grey band marks one unit. The
-    residuals of a correct model scatter about zero by one unit, also where
-    the light of the model changes along an annulus. The band of the posterior
-    and its median are those of the model, measured in the same way, less the
-    maximum-likelihood model and in units of the error of the median; they
-    need ``posterior_profiles`` with a ``residual`` band. The range covers
-    every residual, at least 3 and at most 10 units.
+    residuals of a correct model scatter about zero by about one unit, also
+    where the light of the model changes along an annulus, and by less in the
+    innermost annuli, whose noise the best fit follows in part. What is
+    brighter on one side of an annulus and fainter on the other cancels, so
+    spiral arms hardly show. The band of the posterior and its median are those
+    of the model, measured in the same way, less the maximum-likelihood model
+    and in units of the error of the median; they need ``posterior_profiles``
+    with a ``residual`` band. The range covers every residual, at least 3 and
+    at most 10 units.
 
     Without it, the lower panel shows the fractional residual of the medians,
     ``(I - I_ML) / I_ML``, in every annulus where the model is positive. For a
