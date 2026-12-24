@@ -136,82 +136,36 @@ def _plot_residual_points(
     residual,
     limit,
     *,
-    edge_color,
+    marker,
     **marker_style,
 ) -> bool:
-    """Plot residual points, marking those beyond the axis range on its edge.
+    """Plot residual points, those beyond the limit as triangles at the limit.
+
+    A triangle points outwards and has the colour, the fill and the size of the
+    point it stands for.
 
     Returns
     -------
     bool
-        Whether any point lies beyond the range and was marked on the edge.
+        Whether any point lies beyond the limit.
     """
-    inside = (
-        np.abs(
-            residual
-        )
-        <= limit
-    )
+    beyond = np.abs(residual) > limit
 
-    ax.plot(
-        radius[
-            inside
-        ],
-        residual[
-            inside
-        ],
-        linestyle="none",
-        **marker_style,
-    )
-
-    clipped = False
-
-    for sign, marker in (
-        (
-            1.0,
-            "^",
-        ),
-        (
-            -1.0,
-            "v",
-        ),
+    for drawn, height, symbol in (
+        (np.abs(residual) <= limit, residual, marker),
+        (beyond & (residual > 0.0), np.full_like(residual, limit), "^"),
+        (beyond & (residual < 0.0), np.full_like(residual, -limit), "v"),
     ):
-        beyond = (
-            sign
-            * residual
-            > limit
-        )
+        if np.any(drawn):
+            ax.plot(
+                radius[drawn],
+                height[drawn],
+                marker=symbol,
+                linestyle="none",
+                **marker_style,
+            )
 
-        if not np.any(
-            beyond
-        ):
-            continue
-
-        clipped = True
-
-        ax.plot(
-            radius[
-                beyond
-            ],
-            np.full(
-                int(
-                    np.sum(
-                        beyond
-                    )
-                ),
-                sign
-                * limit,
-            ),
-            marker=marker,
-            linestyle="none",
-            markerfacecolor="none",
-            markeredgecolor=edge_color,
-            markeredgewidth=2,
-            ms=14,
-            clip_on=False,
-        )
-
-    return clipped
+    return bool(np.any(beyond))
 
 
 def plot_radial_profile_diagnostics(
@@ -303,7 +257,7 @@ def plot_radial_profile_diagnostics(
     and its median are those of the model, measured in the same way, less the
     maximum-likelihood model and in units of the error of the median; they
     need ``posterior_profiles`` with a ``residual`` band. The range covers
-    every residual, at least 3.5 and at most 10 units.
+    every residual, at least 3 and at most 10 units.
 
     Without it, the lower panel shows the fractional residual of the medians,
     ``(I - I_ML) / I_ML``, in every annulus where the model is positive. For a
@@ -314,8 +268,9 @@ def plot_radial_profile_diagnostics(
     its annulus when supplied, otherwise ten times the robust scatter of the
     median residuals.
 
-    A residual beyond the range is marked by an open triangle on the edge it
-    points to. The legend is drawn beside the panels, so it covers no data.
+    A residual beyond the range is drawn at its end, as a triangle that points
+    outwards with the colour and the fill of its point. The legend is drawn
+    beside the panels, so it covers no data.
     """
 
     label_size = 35
@@ -944,13 +899,6 @@ def plot_radial_profile_diagnostics(
             residual_valid
         ]
 
-    ax2.axhline(
-        0.0,
-        color=ml_color,
-        linestyle=ml_linestyle,
-        lw=ml_linewidth,
-    )
-
     # The vertical range covers the residuals out to the largest radius where
     # the model exceeds the noise: half the 16--84% pixel range of its
     # annulus when it is supplied, otherwise ten times the robust scatter of
@@ -1169,6 +1117,14 @@ def plot_radial_profile_diagnostics(
             for values in posterior_band
         )
 
+    # Over the posterior band and its median, as the curve of the upper panel.
+    ax2.axhline(
+        0.0,
+        color=ml_color,
+        linestyle=ml_linestyle,
+        lw=ml_linewidth,
+    )
+
     finite_residuals = [
         values[
             np.isfinite(
@@ -1186,35 +1142,15 @@ def plot_radial_profile_diagnostics(
     residual_limit = np.inf
 
     if finite_residuals:
-        ymax = np.nanmax(
-            np.abs(
-                np.concatenate(
-                    finite_residuals
-                )
-            )
-        )
+        ymax = np.max(np.abs(np.concatenate(finite_residuals)))
 
-        if (
-            np.isfinite(
-                ymax
-            )
-            and ymax > 0.0
-        ):
-            residual_limit = 1.05 * ymax
+        if in_error_units:
+            ymax = min(max(ymax, 3.0), 10.0)
 
-            if in_error_units:
-                residual_limit = min(
-                    max(
-                        residual_limit,
-                        3.5,
-                    ),
-                    10.0,
-                )
-
-            ax2.set_ylim(
-                -residual_limit,
-                residual_limit,
-            )
+        if ymax > 0.0:
+            # The rest of the panel holds the marker of the farthest point.
+            residual_limit = ymax
+            ax2.set_ylim(-1.15 * residual_limit, 1.15 * residual_limit)
 
     clipped = _plot_residual_points(
         ax2,
@@ -1227,7 +1163,6 @@ def plot_radial_profile_diagnostics(
         markeredgewidth=1.5,
         alpha=observed_alpha,
         ms=observed_marker_size,
-        edge_color="royalblue",
     )
 
     if (
@@ -1329,7 +1264,6 @@ def plot_radial_profile_diagnostics(
             markeredgecolor="darkorange",
             markeredgewidth=2,
             ms=14,
-            edge_color="darkorange",
         )
 
     if clipped:
@@ -1338,11 +1272,16 @@ def plot_radial_profile_diagnostics(
             [],
             marker="^",
             linestyle="none",
-            markerfacecolor="none",
-            markeredgecolor="royalblue",
-            markeredgewidth=2,
-            ms=14,
-            label="Residual beyond the axis",
+            markerfacecolor="royalblue",
+            markeredgecolor="white",
+            markeredgewidth=1.5,
+            alpha=observed_alpha,
+            ms=observed_marker_size,
+            label=(
+                r"Residual beyond $10\,\sigma$"
+                if in_error_units
+                else "Residual beyond the range"
+            ),
         )
 
     ax1.set_ylabel(
@@ -1397,11 +1336,15 @@ def plot_radial_profile_diagnostics(
             steps=[1, 2, 2.5, 5, 10],
         )
     )
+    # Steps that give whole numbers, and a minor tick at one, for every range
+    # of the residuals in units of their errors.
     ax2.yaxis.set_major_locator(
         InnerLocator(
             5,
+            steps=[1, 2, 4, 5, 10],
         )
     )
+    fig.align_ylabels((ax1, ax2))
 
     # Beside the panels, so that the legend covers no data point.
     ax1.legend(

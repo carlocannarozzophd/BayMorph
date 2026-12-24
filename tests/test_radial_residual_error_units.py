@@ -139,12 +139,13 @@ def _diagnose(
 
 
 def _points(axis, marker: str, colour: str) -> np.ndarray:
-    """Return the radius and the height of the points drawn, on the edges too."""
+    """Return the radius and the height of the points drawn, triangles included."""
     lines = [
         line
         for line in axis.lines
         if line.get_marker() == marker
-        or (line.get_marker() in ("^", "v") and line.get_markeredgecolor() == colour)
+        or line.get_marker() in ("^", "v")
+        and colour in (line.get_markerfacecolor(), line.get_markeredgecolor())
     ]
     points = np.concatenate([np.asarray(line.get_data()) for line in lines], axis=1)
 

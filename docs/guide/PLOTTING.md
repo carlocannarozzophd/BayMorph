@@ -207,8 +207,9 @@ at zero, also where its light changes along an annulus, as where a round bulge
 crosses the ellipses of an inclined disc. The posterior band, with its median
 in black, is that of the model, measured in the same way: the galaxy of every
 posterior sample less that of the best model, without the residual background,
-in units of the error of the median. The vertical range covers every residual,
-from 3.5 to at most 10 units.
+in units of the error of the median. The vertical range covers every residual
+up to 10 units, and never less than 3. A larger residual is drawn at 10, as a
+triangle that points outwards with the colour and the fill of its point.
 
 `σ` is the standard error of the quantity drawn, for the noise of the
 likelihood. The noise `s` of a pixel is that of the sky and, with an effective
@@ -238,8 +239,7 @@ it is given `profile_residual`, which `radial_residual_from_image` of
 `baymorph.analysis.radial_profiles` measures. Without it, the lower panel is
 the fractional residual of the medians, `(I - I_ML) / I_ML`, which departs from
 zero also for a correct model of several components: judge such a galaxy on the
-residuals in units of their errors. A residual beyond the range is marked by an
-open triangle on the edge it points to, and the legend sits beside the panels.
+residuals in units of their errors.
 
 ## The BayMorph style
 

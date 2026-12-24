@@ -23,7 +23,7 @@ CENTRE = 100.0
 def _residual_points(axis) -> tuple[np.ndarray, np.ndarray]:
     """Radii and values of the observed-median residuals drawn on an axis.
 
-    A residual beyond the axis range is drawn on the edge with its sign.
+    A residual beyond the range is drawn at its end, as a triangle.
     """
     radii = []
     values = []
@@ -32,7 +32,7 @@ def _residual_points(axis) -> tuple[np.ndarray, np.ndarray]:
         is_point = line.get_marker() == "o"
         is_edge = (
             line.get_marker() in ("^", "v")
-            and line.get_markeredgecolor() == "royalblue"
+            and line.get_markerfacecolor() == "royalblue"
         )
 
         if is_point or is_edge:
@@ -124,7 +124,7 @@ def test_the_residual_range_is_set_where_the_model_exceeds_the_noise() -> None:
     bright = model > 0.5 * (statistics.p84 - statistics.p16)
     reach = np.max(statistics.radius[bright])
     inner = statistics.radius <= reach
-    expected = 1.05 * np.max(
+    expected = 1.15 * np.max(
         np.abs((statistics.median[inner] - model[inner]) / model[inner])
     )
 
@@ -163,7 +163,7 @@ def test_without_pixel_ranges_the_range_follows_the_scatter_of_the_medians() -> 
     scatter = 1.4826 * np.median(np.abs(statistics.median - model))
     reach = np.max(statistics.radius[model > 10.0 * scatter])
     inner = statistics.radius <= reach
-    expected = 1.05 * np.max(
+    expected = 1.15 * np.max(
         np.abs((statistics.median[inner] - model[inner]) / model[inner])
     )
 

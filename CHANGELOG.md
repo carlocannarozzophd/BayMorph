@@ -96,6 +96,10 @@ and the project follows Semantic Versioning in spirit.
   and the model instead of following a faint ring down to 1e-20, the bar of an
   annulus whose 16th percentile is zero or negative goes down to its edge
   instead of being left out, and the legend names the grey band of one unit.
+  The lower panel holds the whole marker of its farthest point, which its frame
+  cut in half, and has its labels at whole units. A residual beyond 10 units is
+  drawn as a triangle with the colour and the fill of its point: all were open
+  triangles, and that of the mean covered that of the median.
 
 ### Removed
 
