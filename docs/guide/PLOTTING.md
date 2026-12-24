@@ -31,12 +31,68 @@ diagnostics:
 
 `runner.corner()`, `runner.residual_maps()` and `runner.radial_profile()`
 draw one figure each. All of them need a fit run in the same session; a
-fit loaded from disk is plotted with the functions below. Every call draws
-the figures again from the fit that it is given and replaces the earlier
-files, whatever `outputs.overwrite` says. `build_psf()`
-draws the diagnostics of the PSF by itself, in `psf/diagnostics/`, when it
-builds a PSF rather than loading an accepted one, and `simulate()` draws
-there the profile of the Gaussian PSF of a simulation.
+saved one is [drawn again](#drawing-a-saved-fit-again) by the functions of the
+next section. Every call draws the figures again from the fit that it is
+given and replaces the earlier files, whatever `outputs.overwrite` says.
+`build_psf()` draws the diagnostics of the PSF by itself, in
+`psf/diagnostics/`, when it builds a PSF rather than loading an accepted one,
+and `simulate()` draws there the profile of the Gaussian PSF of a simulation.
+
+## Drawing a saved fit again
+
+The figures of a finished fit of one image are drawn again without fitting it
+again, also those of a fit made by version 0.8.0:
+
+```python
+from baymorph.pipeline import (
+    load_real_fit_products,
+    run_corner_diagnostics,
+    run_radial_profile_diagnostics,
+    run_residual_map_diagnostics,
+)
+
+config = "configs/galaxy.yaml"
+fit = load_real_fit_products(config, "single_sersic")
+
+run_corner_diagnostics(config, fit)
+run_residual_map_diagnostics(config, fit)
+run_radial_profile_diagnostics(config, fit)
+```
+
+Each function replaces its figure in the folder of the fit and touches none of
+the results. `config` is the configuration of the fit (see
+[Results](RESULTS.md#reading-results-later)). For a fit made with
+`baymorph run --mode fast` give the `config_resolved.yaml` saved in its folder,
+which records the mode; `allow_unreliable=True` reads a fast fit that failed its
+checks. `baymorph run` does not draw the fit of another version again: it
+stops, or fits the model again when `outputs.overwrite` is true.
+
+A fit made before version 0.8.1 does not record the bounds of its priors, so
+the contours of a posterior that presses on one of them go on a little beyond
+it. Give the bounds to `fit.corner`, one pair or None for each parameter in the
+order of `fit.posterior.parameter_names`; the centre is in pixels of the cutout:
+
+```python
+bounds = {"n": (0.5, 6.0)}
+
+fig, axes, _ = fit.corner(
+    bounds=[bounds.get(name) for name in fit.posterior.parameter_names]
+)
+fig.savefig("corner_with_bounds.pdf", bbox_inches="tight")
+```
+
+Three kinds of fit have only their corner plot drawn again. For a joint fit of
+several images, and for a fit of version 0.7.0 or earlier, whose preparation is
+refused, use `corner_plot` with their `posterior.npz`, as below; the
+hierarchical and wavelength parameters of a joint fit are then drawn in their
+sampled coordinates. For the fit of a project that was moved to another
+directory, whose preparation is refused too, load it with
+`allow_other_configuration=True` and call `fit.corner()`.
+
+The radial profile of a fit of version 0.7.1 with a Gaussian PSF must not be
+drawn again: its model would be drawn with the present PSF, which includes the
+response of the pixel, and would not be the model that was fitted. Fit such an
+image again.
 
 ## Plotting in a notebook
 
@@ -80,7 +136,7 @@ or, from any posterior, including one loaded from disk:
 ```python
 from baymorph.plotting import corner_plot
 
-bounds = posterior.diagnostics["prior_bounds"]
+bounds = posterior.diagnostics.get("prior_bounds", {})
 
 fig, axes, _ = corner_plot(
     posterior.equal_weight_samples.T,
@@ -167,9 +223,9 @@ wavelength parameter once per image, as `<name>__<image>` (see
 fig, axes = fit.radial_profile()
 ```
 
-Before either has run, and for products loaded with
-`load_real_fit_products`, `fit.radial_profile()` raises an error that names
-the two methods.
+Before either has run, `fit.radial_profile()` raises an error that names the two
+methods. For products loaded with `load_real_fit_products`, call
+`run_radial_profile_diagnostics` first, which measures it too.
 
 The annuli are ellipses about the centre of the best model, and the radius is
 their semi-major axis. Each component of a model has its own ellipse. When

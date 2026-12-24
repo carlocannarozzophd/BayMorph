@@ -6,8 +6,8 @@ names the entries that differ, and reads the fit of another configuration, or
 of a project that was moved, only when told to. The fit is made here as the
 runner makes it from a file in ``configs/``, with the paths of the project made
 absolute, and read back with the relative ones of the file. The products of
-the preparation are stand-ins, except in the last test, where only the sampler
-is one.
+the preparation are stand-ins, except in the last two tests, where only the
+sampler is one.
 """
 
 from __future__ import annotations
@@ -21,8 +21,14 @@ import pytest
 import yaml
 from astropy.io import fits
 
-from baymorph import BayMorphRunner
-from baymorph.pipeline import load_real_fit_products, real_fit
+from baymorph import BayMorphRunner, InferenceResult
+from baymorph.pipeline import (
+    load_real_fit_products,
+    real_fit,
+    run_corner_diagnostics,
+    run_radial_profile_diagnostics,
+    run_residual_map_diagnostics,
+)
 
 from stand_in_fit import configuration, install, sampler
 from test_noise_model_workflow import _config as simulated_configuration
@@ -297,3 +303,42 @@ def test_a_fit_on_the_products_of_the_package_is_reused_and_read_back(
 
     with pytest.raises(RuntimeError, match="do not match the current immutable inputs"):
         load_real_fit_products("configs/workflow.yaml", "single_sersic")
+
+
+def test_a_fit_of_an_earlier_version_is_drawn_again_without_a_sampler(
+    tmp_path, monkeypatch
+) -> None:
+    """Its three figures are made from the saved products, which do not change.
+
+    A fit made before version 0.8.1 does not record the bounds of its priors.
+    """
+    config = simulated_configuration()
+    config["outputs"] = {"root": "runs", "overwrite": False}
+    monkeypatch.chdir(tmp_path)
+    Path("configs").mkdir()
+    path = Path("configs/workflow.yaml")
+    path.write_text(yaml.safe_dump(config, sort_keys=False))
+    sampled: list[str] = []
+    monkeypatch.setattr(real_fit, "make_sampler", sampler(sampled))
+    runner = BayMorphRunner(path, verbose=False)
+    runner.simulate()
+    runner.prepare_image()
+    runner.fit()
+
+    folder = Path("runs") / config["object"]["name"] / "fits/single_sersic"
+    posterior = InferenceResult.load(folder / "posterior.npz")
+    del posterior.diagnostics["prior_bounds"]
+    posterior.save(folder / "posterior.npz")
+    saved = {file: file.read_bytes() for file in folder.iterdir()}
+
+    fit = load_real_fit_products(path, "single_sersic")
+    run_corner_diagnostics(path, fit)
+    run_residual_map_diagnostics(path, fit)
+    run_radial_profile_diagnostics(path, fit)
+
+    files = {file: file.read_bytes() for file in folder.iterdir()}
+    drawn = {file.name for file in files if file not in saved}
+
+    assert drawn == {"corner.pdf", "data_model_residual.pdf", "radial_profile.pdf"}
+    assert {file: files[file] for file in saved} == saved
+    assert sampled == ["single_sersic"]

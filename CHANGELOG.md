@@ -9,6 +9,28 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
+---
+
+## [0.8.1] - 2026-12-24
+
+This release corrects two figures of a fit, the corner plot and the radial
+profile. The contours of every corner plot made by an earlier version do not
+hold 68.27, 95.45 and 99.73 per cent of the samples, the probabilities of one,
+two and three standard deviations: on four simulated posteriors the first held
+between 38 and 61 per cent. The contours now hold these shares. The radial
+profile of `double_sersic` and of the models with a bulge and a disc is now
+measured on the ellipses of one of their components instead of circles, and the
+lower panel of every radial profile on the residual image, so that the points
+of a correct model scatter about zero. The posterior of a fit does not change,
+nor do the medians and the intervals of its tables, and the figures of a saved
+fit of one image can be drawn again without fitting it again. The release also
+stops a fit from being taken for that of other data: a finished fit is not
+reused when the preparation or the PSF was built again with another result, a
+saved fit is read only with the configuration it was made with, and a joint fit
+does not resume a checkpoint made under another astrometry. Any two or more
+models can now be compared by their evidences. Some configurations and some
+code must be updated: see "Upgrading from 0.8.0" below.
+
 ### Added
 
 * `fit.comparison.enabled: true` compares any two or more models of
@@ -227,14 +249,52 @@ and the project follows Semantic Versioning in spirit.
   alone changed that image or not, depending on the order of the entries, and
   one for an image that does not exist was ignored.
 
-### Upgrading
+### Upgrading from 0.8.0
 
-* A script that reads a fit with a configuration changed after the fit, or
-  the fit of a project moved to another directory, passes
-  `allow_other_configuration=True`. A fit of an earlier version is read as
-  before when its configuration, completed with the present defaults, is the
-  same. Products written by `save_real_fit_products` alone, without the run of
-  a fit, are no longer read: they have no `COMPLETE.json`.
+* Draw every corner plot again before you read its contours as probabilities
+  or publish it. The contours of the corner plots made by 0.8.0 and by every
+  earlier version do not hold 68.27, 95.45 and 99.73 per cent of the samples:
+  the first held between 38 and 61 per cent on four simulated posteriors, and
+  between 36 and 64 in the 94 panels of the fits of two simulated galaxies. The
+  medians and the intervals in the tables of a fit of 0.8.0 do not change. Draw
+  the radial profiles again too: those of `double_sersic` and of the models
+  with a bulge and a disc were measured on circles, and the lower panel has
+  changed for every model. A saved fit of one image is not fitted again for
+  that: it is read from its folder, and its figures there are replaced:
+
+  ```python
+  from baymorph.pipeline import (
+      load_real_fit_products,
+      run_corner_diagnostics,
+      run_radial_profile_diagnostics,
+  )
+
+  config = "configs/galaxy.yaml"
+  fit = load_real_fit_products(config, "single_sersic")
+
+  run_corner_diagnostics(config, fit)
+  run_radial_profile_diagnostics(config, fit)
+  ```
+
+  For a fit made with `baymorph run --mode fast`, give the
+  `config_resolved.yaml` saved in its folder in place of the configuration.
+  `baymorph run` does not draw a saved fit again: as after every change of
+  version, it stops at a finished fit made by another one, and with
+  `outputs.overwrite: true` it fits the model again. See
+  [Drawing a saved fit again](docs/guide/PLOTTING.md#drawing-a-saved-fit-again)
+  for a joint fit, a project that was moved and a posterior that presses on a
+  bound of its prior.
+* Finish an interrupted fit with the version that began it: a checkpoint of
+  Nautilus made by 0.8.0 is refused, as after every change of version.
+* `load_real_fit_products` stops when the configuration was changed after the
+  fit, or when the project was moved to another directory: pass
+  `allow_other_configuration=True` to read the fit. Of the fit of a moved
+  project only the corner plot can be drawn again, with `fit.corner()`: the
+  other two figures need the preparation, which is refused there. A fit of an
+  earlier version is read as before when its configuration, completed with the
+  present defaults, is the same. Products written by `save_real_fit_products`
+  alone, without the run of a fit, are no longer read: they have no
+  `COMPLETE.json`.
 * `save_bayesian_model_comparison`, in `baymorph.pipeline.real_fit`, is
   replaced by `save_model_comparison`, in `baymorph.pipeline.outputs`, which
   takes the path of the file and `overwrite`.
@@ -2692,7 +2752,8 @@ products of 0.3.0 must be updated: see "Upgrading from 0.3.0" below.
 
 ---
 
-[Unreleased]: https://github.com/carlocannarozzophd/BayMorph/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/carlocannarozzophd/BayMorph/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.8.1
 [0.8.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.8.0
 [0.7.1]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.7.1
 [0.7.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.7.0
