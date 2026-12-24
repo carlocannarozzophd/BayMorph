@@ -100,6 +100,8 @@ and the project follows Semantic Versioning in spirit.
   cut in half, and has its labels at whole units. A residual beyond 10 units is
   drawn as a triangle with the colour and the fill of its point: all were open
   triangles, and that of the mean covered that of the median.
+* The band of the posterior in the radial profile is darker, so that it stands
+  out from the light grey band of one unit.
 
 ### Removed
 

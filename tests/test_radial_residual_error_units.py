@@ -397,6 +397,37 @@ def test_the_band_is_that_of_the_model_measured_as_the_residual_of_the_data(
     assert np.min(vertices[:, 1]) == pytest.approx(-np.max(top))
 
 
+def test_the_band_of_the_posterior_stands_out_from_that_of_one_unit(
+    tmp_path, monkeypatch
+) -> None:
+    """Also in black and white: two greys of a contrast below 1.5 look the same."""
+    model, parameters = "single_sersic", GALAXIES["single_sersic"]
+    _, (upper, axis), _ = _diagnose(
+        monkeypatch,
+        tmp_path,
+        np.zeros(SHAPE),
+        model=model,
+        parameters=parameters,
+        correlation=np.ones((1, 1)),
+        samples=np.array([list(parameters.values())] * 3),
+    )
+    unit = axis.patches[0].get_facecolor()
+    band = axis.collections[-1].get_facecolor()[0]
+    handles, _ = upper.get_legend_handles_labels()
+    named = [h.get_facecolor()[0] for h in handles if hasattr(h, "get_facecolor")]
+    np.testing.assert_array_equal(named, [band, unit])
+
+    def luminance(grey: float) -> float:
+        """Relative luminance of a grey of the sRGB space."""
+        return ((grey + 0.055) / 1.055) ** 2.4
+
+    # In the panel the band lies on that of one unit, in the legend on white.
+    for under in (unit[0], 1.0):
+        drawn = band[3] * band[0] + (1.0 - band[3]) * under
+        contrast = (luminance(unit[0]) + 0.05) / (luminance(drawn) + 0.05)
+        assert contrast > 1.5
+
+
 def test_the_figure_of_a_fit_shows_the_same_residuals_as_the_saved_one(
     tmp_path, monkeypatch
 ) -> None:

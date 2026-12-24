@@ -207,14 +207,15 @@ are not the distances between the points and the curve above.
 The lower panel shows the data less the best model. The residual image is
 measured on the same annuli as the upper panel, and the median and the mean of
 its pixels are drawn in units of their errors, whatever the sign of the median
-above; the grey band marks one unit, `±1σ` in the legend. A correct model lies
-at zero, also where its light changes along an annulus, as where a round bulge
-crosses the ellipses of an inclined disc. The posterior band, with its median
-in black, is that of the model, measured in the same way: the galaxy of every
-posterior sample less that of the best model, without the residual background,
-in units of the error of the median. The vertical range covers every residual
-up to 10 units, and never less than 3. A larger residual is drawn at 10, as a
-triangle that points outwards with the colour and the fill of its point.
+above; the light grey band marks one unit, `±1σ` in the legend. A correct model
+lies at zero, also where its light changes along an annulus, as where a round
+bulge crosses the ellipses of an inclined disc. The darker band, with its median
+in black, is that of the posterior, measured in the same way: the galaxy of
+every posterior sample less that of the best model, without the residual
+background, in units of the error of the median. The vertical range covers every
+residual up to 10 units, and never less than 3. A larger residual is drawn at
+10, as a triangle that points outwards with the colour and the fill of its
+point.
 
 `σ` is the standard error of the quantity drawn, for the noise of the
 likelihood. The noise `s` of a pixel is that of the sky and, with an effective

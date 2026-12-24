@@ -293,7 +293,7 @@ def plot_radial_profile_diagnostics(
     posterior_color = "black"
     posterior_linewidth = 3
 
-    band_color = "0.75"
+    band_color = "0.55"
     band_alpha = 0.75
 
     radius = np.asarray(
