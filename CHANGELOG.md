@@ -9,6 +9,16 @@ and the project follows Semantic Versioning in spirit.
 
 ## [Unreleased]
 
+---
+
+## [0.8.2] - 2026-12-25
+
+This release corrects one fault: on a Mac, a fit with two or more processes
+could stop for ever, without a message, before its first result, as the fast
+mode did with NumPy as pip installs it. On every system, a worker process that
+dies now ends the fit with an error, instead of leaving it waiting. The results
+of a fit do not change.
+
 ### Fixed
 
 * On a Mac, a fit with two or more processes no longer stops for ever, without
@@ -17,6 +27,15 @@ and the project follows Semantic Versioning in spirit.
   macOS 15 nothing has to be set. On any system, a worker process that dies,
   for lack of memory for example, now ends the fit with an error that says so,
   instead of leaving it waiting.
+
+### Upgrading from 0.8.1
+
+* No configuration and no code has to be changed. A finished fit does not have
+  to be made again: `load_real_fit_products` reads it. `baymorph run` does not
+  reuse it, as after every change of version: it stops, or fits the model again
+  when `outputs.overwrite` is true.
+* Finish an interrupted fit with the version that began it: a checkpoint of
+  Nautilus made by 0.8.1 is refused, as after every change of version.
 
 ---
 
@@ -2761,7 +2780,8 @@ products of 0.3.0 must be updated: see "Upgrading from 0.3.0" below.
 
 ---
 
-[Unreleased]: https://github.com/carlocannarozzophd/BayMorph/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/carlocannarozzophd/BayMorph/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.8.2
 [0.8.1]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.8.1
 [0.8.0]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.8.0
 [0.7.1]: https://github.com/carlocannarozzophd/BayMorph/releases/tag/v0.7.1
