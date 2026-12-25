@@ -423,7 +423,8 @@ package, the PSF and the factorization of the noise: as a whole it reached 450 M
 `processes: auto` starts up to ten such processes: ten of the second kind would need up
 to 7.6 GB. On a large image, set `fit.fast.execution.processes` so that they fit
 together in the memory of the computer: with fewer processes the fit takes longer and
-gives the same result.
+gives the same result. If the system kills one of them because the memory ran out, the
+fit stops with an error that says so.
 
 ## The sampler
 
