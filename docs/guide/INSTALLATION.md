@@ -32,10 +32,11 @@ empirical PSF it builds.
 [The BayMorph style](PLOTTING.md#the-baymorph-style) describes the
 typesetting.
 
-Before macOS 15 the parallel processes of a fit can crash or never end, because
-the linear algebra of the system does not let BayMorph set its threads. A
-warning then asks to run `export VECLIB_MAXIMUM_THREADS=1` in the terminal
-before starting Python. From macOS 15 there is nothing to set.
+Before macOS 15 the parallel processes of a fit can crash, and the fit then
+stops with an error, because the linear algebra of the system does not let
+BayMorph set its threads. A warning asks to run
+`export VECLIB_MAXIMUM_THREADS=1` in the terminal before starting Python. From
+macOS 15 there is nothing to set.
 
 ## Install the package
 

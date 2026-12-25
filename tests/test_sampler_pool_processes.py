@@ -7,10 +7,12 @@ variables that set the number of threads, as in the shell of a user.
 
 from __future__ import annotations
 
+import gc
 import os
 import signal
 import subprocess
 import sys
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -39,7 +41,7 @@ def factorize(rows):
 matrix = np.random.default_rng(0).normal(size=(1500, 1500))
 np.linalg.cholesky(matrix @ matrix.T + 1500.0 * np.eye(1500))
 
-with sampler_pool(2) as pool:
+with sampler_pool(2, **OPTIONS) as pool:
     found = pool.map(factorize, [26000, 26001], chunksize=1)
 
 np.testing.assert_allclose(found, [factorize(26000), factorize(26001)], rtol=1e-9)
@@ -98,9 +100,19 @@ def _run_alone(code: str) -> str:
     return output
 
 
-def test_workers_factorize_large_arrays_after_a_parent_that_used_threads() -> None:
-    """A worker of a parent that used several threads must not crash on a Mac."""
-    assert "both factorized" in _run_alone(LARGE_ARRAYS)
+@pytest.mark.parametrize(
+    "options",
+    ["{}", "{'initializer': factorize, 'initargs': (26002,)}"],
+    ids=["plain", "initializer"],
+)
+def test_workers_factorize_large_arrays_after_a_parent_that_used_threads(
+    options: str,
+) -> None:
+    """A worker of a parent that used several threads must not crash on a Mac.
+
+    The fast mode and Nautilus open the pool with an initializer, the others without.
+    """
+    assert "both factorized" in _run_alone(LARGE_ARRAYS.replace("OPTIONS", options))
 
 
 @pytest.mark.parametrize("victim", ["busy", "idle"])
@@ -109,6 +121,29 @@ def test_a_worker_that_is_killed_stops_the_pool_with_an_error(victim: str) -> No
     output = _run_alone(f"VICTIM = {victim!r}\n{DEAD_WORKER}")
 
     assert "stopped with an error" in output
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_finished_pool_is_let_go(fails: bool) -> None:
+    """Its open files and its problem do not wait for the garbage collector."""
+    gc.disable()
+
+    try:
+        try:
+            with execution.sampler_pool(2) as pool:
+                assert pool.map(abs, [-1]) == [1]
+
+                if fails:
+                    raise ValueError
+        except ValueError:
+            pass
+
+        kept = weakref.ref(pool)
+        del pool
+
+        assert kept() is None
+    finally:
+        gc.enable()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Accelerate is only on a Mac.")

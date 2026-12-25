@@ -12,11 +12,11 @@ and the project follows Semantic Versioning in spirit.
 ### Fixed
 
 * On a Mac, a fit with two or more processes no longer stops for ever, without
-  a message, before its first result. It happened in the fast mode, on cutouts
-  of 121 and 161 pixels a side, with NumPy as pip installs it, unless the
-  terminal set `VECLIB_MAXIMUM_THREADS=1`; from macOS 15 nothing has to be set.
-  On any system, a worker process that dies, for lack of memory for example,
-  now ends the fit with an error that says so, instead of leaving it waiting.
+  a message, before its first result. It happened in the fast mode, with NumPy
+  as pip installs it, unless the terminal set `VECLIB_MAXIMUM_THREADS=1`; from
+  macOS 15 nothing has to be set. On any system, a worker process that dies,
+  for lack of memory for example, now ends the fit with an error that says so,
+  instead of leaving it waiting.
 
 ---
 

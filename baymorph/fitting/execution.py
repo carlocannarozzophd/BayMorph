@@ -325,8 +325,9 @@ def sampler_pool(
         and os.environ.get("VECLIB_MAXIMUM_THREADS") != "1"
     ):
         warnings.warn(
-            "Before macOS 15 a fit with several processes can crash or never end. "
-            "Run 'export VECLIB_MAXIMUM_THREADS=1' in the terminal before starting "
+            "Before macOS 15 a fit with several processes can stop with an error, "
+            "because its worker processes crash. Run "
+            "'export VECLIB_MAXIMUM_THREADS=1' in the terminal before starting "
             "Python.",
             RuntimeWarning,
             stacklevel=3,
@@ -358,6 +359,10 @@ def sampler_pool(
         raise
     else:
         _stop_pool(pool, workers, pool.close)
+    finally:
+        # This attribute refers to the pool, which would keep its open files and
+        # the problem of the fit until the garbage collector runs.
+        del pool.map
 
 
 __all__ = [
